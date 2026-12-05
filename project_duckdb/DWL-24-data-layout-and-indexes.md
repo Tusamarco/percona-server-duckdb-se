@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-12-04, revised 2026-12-05; measurement spike done 2026-12-05, design note next) — Target: Beta
+Affects: Percona Server 9.7 — Status: measured; indexes deferred, clustering and IN-list batches planned after DWL#9 (decided with Marco 2026-12-05) — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -142,6 +142,42 @@ clustered scan and f is the point of the spike).
 4. Exactness unchanged: an index, a layout or a rewrite never changes a
    result (MTR: every query of the offload tests run with and without
    them).
+
+## Decision (Marco and Clio, 2026-12-05)
+
+After the spike (numbers below, one table per choice):
+
+1. **Indexes: deferred, not implemented now.** No automatic ART on the
+   primary key, no mirroring of InnoDB's secondary indexes, and the opt-in
+   ART with its generator rewrite (Choices 4 and 5) postponed. The only
+   case where an ART helps is a needle in long history, and at our scales
+   a scan already answers it fast (about 40 ms at 20M rows through MySQL,
+   about 110 ms at 100M warm); 3-7 ms instead rarely matters, against an
+   attribute, a rewrite, rebuilds on reload and DDL, visibility in
+   INFORMATION_SCHEMA, 1.6-5x the space and a slower applier on slow
+   storage.
+   - Reopen when: history tables of billions of rows (a scan grows with
+     the rows: about 1 s warm per needle, more cold), or a workload with
+     many concurrent needle lookups. Choices 3 to 5 have the numbers and
+     the design (opt-in attribute, the indexed filter first behind a
+     MATERIALIZED CTE) to start from.
+2. **Clustering at load: to implement** (Choice 6), as a small item after
+   DWL#9: a table attribute (`"duckdb_cluster_by": "<column>"`) and
+   SECONDARY_LOAD (and reload, resync) writing the copy in that order. The
+   largest measured gain (a month of 1997 3.8 ms against 200 ms when the
+   primary key is not in time order), the only help for two-bounded
+   ranges, no cost on the applier. Limit accepted: rows appended by the
+   applier drift from the order until a reload or the compaction of
+   DWL#13.
+3. **IN-list batches in the applier: to implement** (Choice 2), small item
+   after DWL#9, local to `commit_batch()`: small batches of keys as a
+   constant IN list, large ones and recent keys with the join (100 random
+   keys 66 ms against 365 ms). Kept only if sysbench-tpcc confirms it.
+4. **Live and archived rows apart** (Choice 7): with the compaction of
+   DWL#13 (rewrite ordered by `__archived_at`), only for archives purged by
+   criteria other than age; nothing to do for archives by age.
+5. **YEAR() / MONTH() rewrite** (Choice 8) and **own index tables**
+   (Choice 9): not planned.
 
 ## Spike results (2026-12-05)
 

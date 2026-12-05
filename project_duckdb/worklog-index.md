@@ -41,7 +41,7 @@ with Marco on indexes in the DuckDB copies.
 | [DWL#21](DWL-21-packaging.md) | Packaging: packages, container image, size, ICU | Planned — target GA | DWL#1, DWL#16 |
 | [DWL#22](DWL-22-upgrade-policy.md) | Upgrade policy: repository version, DuckDB upgrades, server upgrades | Planned — target GA | DWL#1, DWL#2 |
 | [DWL#23](DWL-23-operations-guide.md) | Operations guide: sizing, monitoring, runbooks | Planned — target GA | all |
-| [DWL#24](DWL-24-data-layout-and-indexes.md) | Data layout and indexes for every selective access (equality, IN, ranges, several columns, joins), on live and archived rows: zone maps, DuckDB ART indexes (within their limits), clustering, live and archived rows apart, generator rewrites, own key-to-rowid tables if needed | Planned (created 2026-12-04, revised 2026-12-05) — target Beta; measurement spike done 2026-12-05 (perf/results-2026-12-05-dwl24-spike.txt), design note next | DWL#3, DWL#4, DWL#5, DWL#7, DWL#9, DWL#11, DWL#12, DWL#13 |
+| [DWL#24](DWL-24-data-layout-and-indexes.md) | Data layout and indexes for every selective access (equality, IN, ranges, several columns, joins), on live and archived rows: zone maps, DuckDB ART indexes (within their limits), clustering, live and archived rows apart, generator rewrites, own key-to-rowid tables if needed | Measured 2026-12-05 (perf/results-2026-12-05-dwl24-spike.txt): indexes deferred; clustering at load and IN-list applier batches to implement after DWL#9; live / archived apart with DWL#13 — target Beta | DWL#3, DWL#4, DWL#5, DWL#7, DWL#9, DWL#11, DWL#12, DWL#13 |
 
 Done 2026-11-15/16: replica test (test plan section 18, with the guard and
 super_read_only fixes), `INFORMATION_SCHEMA.DUCKDB_TABLES` (the registry as a
