@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-12-04; measurement spike after DWL#9) — Target: Beta
+Affects: Percona Server 9.7 — Status: planned (created 2026-12-04, revised 2026-12-05; measurement spike done 2026-12-05, design note next) — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -8,24 +8,48 @@ Copyright (c) 2026-present, Marco Tusa.
 
 ### GENERAL IDEA
 
-Make the DuckDB copies fast for the accesses that do not read a whole
-table: a report on one month of twenty years, the history of one
-customer, the rows a binlog batch changes in a large copy. Three tools,
-chosen per case by measurement, not by mirroring InnoDB's indexes:
+Make the DuckDB copies fast for every access that does not need a whole
+table, not only time windows: needle lookups, IN lists, ranges on any
+column, filters on several columns, selective joins, on live rows and on
+archived rows. History is where it matters most: InnoDB keeps the live
+rows and its own indexes, but the archived rows exist only in DuckDB,
+grow for years, and a FULL scope query always runs in DuckDB (the guard
+sends it there whatever its cost, DWL#7), so finding a few rows of 1997 in
+thirty years of history is a scan of the whole copy today.
 
-1. **Zone maps used well**: DuckDB keeps min / max per row group and skips
-   row groups that cannot match. They work when the data is laid out in
-   the order of the filtered column (clustering) and when the filter is
-   written on the column itself (a range), not through a function.
-2. **ART indexes** (DuckDB's own, `CREATE INDEX` on the copy, kept in
-   memory, used by DuckDB's planner): for needle lookups on scattered
-   values. Opt-in per column; an index the plugin kept on its own side
-   would be invisible to DuckDB's planner.
-3. **Predicate rewrite** in the generator: `YEAR(d) = 2000 AND MONTH(d) =
-   9` written as `d >= '2000-09-01' AND d < '2000-10-01'`, exactly
-   equivalent, so the zone maps can prune.
+DuckDB's index support is much narrower than InnoDB's (next section), so
+"general index use" cannot mean mirroring InnoDB's indexes and expecting
+the same effect. We measure several mechanisms per filter shape and
+choose by the numbers:
 
-Discussed with Marco on 2026-12-04.
+| | Mechanism | What it gives |
+|---|---|---|
+| a | Zone maps only (today) | min / max per row group; prunes when the data is laid out in the filtered column's order |
+| b | DuckDB ART indexes (`CREATE INDEX` on the copy) | point lookups within DuckDB's limits |
+| c | Clustering: the copy written in the order of a chosen column (load, reload, compaction) | zone maps prune for ranges and equality on that column |
+| d | Live and archived rows apart (two physical tables, or archived rows moved at compaction) | LIVE queries never read history; history laid out in archive order |
+| e | Generator rewrites | filters DuckDB can prune or index: `YEAR(d) = 1997` as a range, a filter on several columns split so one ART applies (`rowid IN (SELECT rowid ... WHERE a = ?)`), the live filter placed so it does not stop an ART |
+| f | Our own key-to-rowid tables, sorted by key, kept by the applier | general secondary access (several columns, ranges, joins) through zone maps on a small sorted table; the expensive option, only if a to e fall short |
+
+Discussed with Marco on 2026-12-04 and 2026-12-05 ("we should consider a
+more general index use", "especially when data refers to historical data
+not present in InnoDB").
+
+### WHAT DUCKDB v2.0 DOES WITH AN ART (read in our submodule, 2026-12-05)
+
+- An index scan is tried only when the table scan has exactly one pushed
+  filter (`src/function/table/table_scan.cpp`: "We currently only support
+  scanning one ART with one filter"; `a = 11 AND b = 24` scans the table).
+- Only when few rows match: fewer than `MAX(index_scan_max_count,
+  index_scan_percentage * rows)`, defaults 2048 and 0.001 (0.1 %)
+  (`settings.hpp`); otherwise the table is scanned.
+- No index join operator: a join (the applier's batch keys, a star join)
+  never probes an ART.
+- ORDER BY, GROUP BY and ranges beyond the single-filter case get nothing.
+- Consequence to verify: a LIVE query on a history copy reads it as
+  `SELECT ... FROM t WHERE "__archived_at" IS NULL` (`duckdb_offload_blocks.cc`),
+  so `customer_id = 42` under LIVE has two filtered columns, and an ART on
+  `customer_id` may never be used; under FULL it has one.
 
 ### CURRENT STATE
 
@@ -35,78 +59,283 @@ Discussed with Marco on 2026-12-04.
   auto-increment key close to time order; with a composite key such as
   TPC-C's `(o_w_id, o_d_id, o_id)` every row group holds all the dates of
   a district, so the zone maps of a date column prune nothing.
-- The applier appends inserts and archived rows in commit order (mostly
-  time order), and finds the rows a batch deletes or archives with
-  `DELETE ... WHERE EXISTS (SELECT 1 FROM <batch keys> ...)` /
-  `UPDATE ... FROM <batch keys>` (`duckdb_applier.cc`, `commit_batch()`):
-  DuckDB joins the batch keys with the whole copy; with keys scattered
-  over a large table the cost follows the table's size, not the batch's.
+- Archiving is an in-place `UPDATE ... SET __archived_at` (`duckdb_applier.cc`):
+  archived and live rows stay interleaved in the row groups, so the zone
+  maps of `__archived_at` prune nothing, and every LIVE query reads all the
+  history to drop it. The cost of LIVE queries grows with the history
+  although their answers do not.
+- The applier appends inserts in commit order (mostly time order), and
+  finds the rows a batch deletes or archives with `DELETE ... WHERE EXISTS
+  (SELECT 1 FROM <batch keys> ...)` / `UPDATE ... FROM <batch keys>`
+  (`commit_batch()`): a join of the batch keys with the whole copy, whose
+  cost follows the table's size, not the batch's.
 - The generator translates `YEAR(d)`, `MONTH(d)`, `DATE(ts)`,
-  `DATE_FORMAT(d, ...)` as functions of the column: correct, but no
-  pruning.
+  `DATE_FORMAT(d, ...)` as functions of the column: correct, never pruned.
 
 ## Cases
 
+Organized by filter shape; each user case is measured on live rows (LIVE)
+and on archived rows (FULL).
+
+### Filter shapes (user queries)
+
+| # | Shape | Example | Candidates |
+|---|---|---|---|
+| S1 | Equality, one value, few rows | every order of customer 42 in 30 years | b (FULL; LIVE only with e), c if it is the main access, f |
+| S2 | IN list | `customer_id IN (42, 77, 1003)` | b (does DuckDB's ART take IN?), c, f |
+| S3 | Range on any type | `price BETWEEN 100 AND 110`, `d BETWEEN '1997-01-01' AND '1997-12-31'`, `name >= 'M'` | c, f; b only below the selectivity limit |
+| S4 | Filters through functions | `YEAR(d) = 1997`, `DATE(ts) = '1997-09-15'`, `DATE_FORMAT(d, '%Y-%m') = '1997-09'` | e (exact ranges under MySQL's semantics, TIMESTAMP in the session zone) then c |
+| S5 | Several columns | `customer_id = 42 AND status = 'paid'`, `warehouse = 3 AND d >= ...` | e (one ART for the most selective column, the rest after), c on a composite order, f |
+| S6 | Selective join | sales of the stores of one city (star join) | DuckDB's join filter pushdown (min / max of the build side into the fact scan) + c by the key; f |
+| S7 | Top-N | `ORDER BY order_date DESC LIMIT 10` | c (does DuckDB read the last row groups first?) |
+| S8 | `_ci` string equality | `name = 'José'` (compared on `__w_name`) | b / c / f on the weight column, not the value |
+| S9 | Point lookup by primary key | one archived order by id (FULL) | b on the primary key (shared with I1) |
+
+Selectivities measured for S1 to S5: 1 row, 0.01 %, 0.1 %, 1 %, 10 %
+(DuckDB's ART limit is 0.1 % or 2048 rows; the crossover with a scan, a
+clustered scan and f is the point of the spike).
+
 ### Internal (the plugin's own data management)
 
-| # | Case | Today | Candidate |
+| # | Case | Today | Candidates |
 |---|---|---|---|
-| I1 | Applier deletes and archive marks: the rows of a batch's keys in a large copy | semi-join of the batch keys with the whole copy (DuckDB may push the keys' min / max into the scan: prunes only when the keys are clustered, e.g. recent auto-increment ids) | ART on the primary key, if DuckDB uses it for the `EXISTS` / `UPDATE ... FROM` join; measure the write cost too |
-| I2 | Applier updates of random keys (TPC-C: stock, customer) | the same semi-join, per batch | the same |
-| I3 | History maintenance (DWL#8): `rowid IN (SELECT ... WHERE <condition>)` | a scan with the translated condition | the user-side tools (clustering, ART on the filtered column) |
-| I4 | Undo of an update (DWL#8): old values written back by primary key and `__archived_at` | a join on the key | ART on the primary key |
-| I5 | Load, reload after DDL, resync: the order the rows are written | InnoDB's primary key order | "cluster by" a column: the copy sorted at load, so the zone maps of that column prune |
+| I0 | LIVE queries on a history copy read the archived rows to drop them | the live filter over the whole copy | d; c by `__archived_at` at compaction |
+| I1 | Applier deletes and archive marks: the rows of a batch's keys in a large copy | semi-join of the batch keys with the whole copy | b on the primary key cannot help a join (no index join): e (a lookup per key, or keys sent as an IN list below the ART limit), c by the key, f |
+| I2 | Applier updates of random keys (TPC-C: stock, customer) | the same | the same |
+| I3 | History maintenance (DWL#8): `rowid IN (SELECT ... WHERE <condition>)` | a scan with the condition | the user-side tools (c, b, f on the filtered column) |
+| I4 | Undo of an update (DWL#8): old values written back by key and `__archived_at` | a join on the key | as I1 |
+| I5 | Load, reload after DDL, resync: the order rows are written | InnoDB's primary key order | c: sorted at load by the chosen column |
 | I6 | The order drifting after months of applied changes | not handled | re-cluster with a reload, or with the compaction of DWL#13 |
-
-### User queries
-
-| # | Case | Example | Candidate |
-|---|---|---|---|
-| U1 | A time window in long history | orders of September 2000 in 20 years | clustering by date + predicate rewrite; an ART is expected to lose here (1/240 of the rows read row by row) |
-| U2 | A needle in the history (FULL scope: only DuckDB has the archived rows) | every order of customer 42 over 5 years | ART on `customer_id` (opt-in) |
-| U3 | A range on a non-time column | `price BETWEEN 100 AND 110` | clustering if it is the main access, else a scan |
-| U4 | Star joins: a selective dimension filter, then the fact table | sales of the stores of one city | DuckDB's join filter pushdown (min / max of the build side into the fact scan) + clustering of the fact by the key; ART on the foreign key to measure |
-| U5 | Point lookups under FORCED / FULL | one archived order by id | ART on the primary key (shared with I1) |
-| U6 | Top-N of the newest | `ORDER BY order_date DESC LIMIT 10` | clustering by date (DuckDB's top-N reads the last row groups first?) |
-| U7 | Filters through functions | `YEAR(d) = 2000`, `DATE(ts) = '2000-09-15'`, `DATE_FORMAT(d, '%Y-%m') = '2000-09'`, `d BETWEEN ...` on a DATETIME with a DATE | predicate rewrite into ranges, exact under MySQL's semantics (time zones for TIMESTAMP: done in the session zone as today) |
-| U8 | `_ci` string equality | `name = 'José'` (compared on the weight column `__w_name`) | an ART on the weight column, not on the value |
 
 ## Requirements
 
-1. **Measurement spike first** (release build, `duckq` and the plugin;
-   100 million rows over 20 years; sysbench-tpcc for the applier):
-   - U1 with and without clustering, with `YEAR() / MONTH()` against the
-     range;
-   - U2, U5, U8 with and without an ART index;
-   - I1, I2 with and without an ART on the primary key: apply throughput
-     and lag, at scales where the copy does not fit the cache;
-   - memory of each ART (and whether DuckDB can evict it under
-     `duckdb_memory_limit`), load time with clustering and with indexes,
-     write cost of the indexes on the applier.
-2. Then a design note for Marco's review, per tool:
+1. **Measurement spike first** (release build, throwaway instance, the
+   plugin and `duckq` on the same repository file):
+   - data: one history table, 100 million rows over 32 years, archived by
+     age (94 %, clustered) and scattered (30 %), with columns for each
+     shape (date, customer id, columns of fixed selectivity, price,
+     status, name);
+   - each shape S1 to S9 at each selectivity, under LIVE and FULL, with a,
+     b, c, d and e (f only designed if a to e fall short): time, rows read
+     (EXPLAIN ANALYZE), and whether DuckDB used the ART;
+   - I0: a LIVE query as history grows (0 %, 30 %, 70 % archived),
+     interleaved against separated (d);
+   - I1, I2: apply throughput and lag with sysbench-tpcc, with and without
+     b, with the e variants, at a scale where the copy is far bigger than
+     a batch;
+   - costs: memory of each ART (and whether it can be evicted under
+     `duckdb_memory_limit`), load time with c and with b, write cost of b
+     on the applier, size on disk.
+2. Then a design note for Marco's review, per mechanism that pays:
    - table attributes, e.g. `"duckdb_cluster_by": "order_date"`,
      `"duckdb_indexes": ["customer_id"]`, checked at SECONDARY_LOAD like
      `retain_history`;
-   - whether the primary key ART is automatic (if I1 / I2 show it pays);
-   - the predicate rewrites (U7), which need no attribute.
+   - whether InnoDB's secondary indexes are mirrored automatically (the
+     user has declared the access paths already) or chosen per column;
+   - whether a primary key ART is automatic (if I1 / I2 / S9 show it pays);
+   - the generator rewrites (S4, S5, the live filter), which need no
+     attribute;
+   - the split of live and archived rows (I0), if it pays.
 3. Visible: the indexes and the clustering of each copy in
    `INFORMATION_SCHEMA.DUCKDB_TABLES`, their memory in the status
    variables (DWL#12, DWL#20).
-4. Exactness unchanged: an index or a layout never changes a result
-   (MTR: every query of the offload tests run with and without them).
+4. Exactness unchanged: an index, a layout or a rewrite never changes a
+   result (MTR: every query of the offload tests run with and without
+   them).
+
+## Spike results (2026-12-05)
+
+Numbers, method and caveats: `perf/results-2026-12-05-dwl24-spike.txt`;
+scripts and the `duckbench` tool: `perf/dwl24/`.
+
+- **Phase 1, DuckDB alone** (DuckDB v2.0.0, the plugin's library): one
+  history table of 100 million rows, 1995-2026, in three layouts (time
+  order, random order, sorted by customer), on the HDD; queries written
+  as the plugin writes them. "Warm" is the median of runs 2 and 3, "cold"
+  the first run in a new process.
+- **Phase 2, through the plugin** (release build, throwaway instance):
+  `spike.hist`, 20 million rows with `retain_history`, purged by year
+  1995-2024 (18.75 million archived, 1.25 million live); an ART added to
+  the copy with the server stopped; queries timed in a MySQL session,
+  applier batches timed until `duckdb_apply_lag_bytes` is 0. The
+  repository of that instance is on tmpfs (RAM).
+
+The synthetic columns of phase 1 are computed from the id and some are
+correlated; scan times are not affected, some counts are (details in the
+results file).
+
+### Choice 1: no automatic ART on the primary key
+
+The applier's writes find their rows with a join on the batch keys
+(`UPDATE ... FROM`, `DELETE ... WHERE EXISTS`), and DuckDB has no index
+join: an ART on the key is never used by them. Point lookups on a key in
+insert order are already cheap through the zone maps.
+
+| Measure (100M rows, HDD) | No index | ART on the key |
+|---|---|---|
+| `id = 12345678`, key in insert order (warm) | 2.9 ms | 2.5 ms |
+| insert 10k rows | 17-53 ms | 32-34 ms |
+| archive marks, 1000 random keys | 793-1,684 ms | 829-939 ms |
+| delete 1000 random keys | 372 ms | 717-934 ms |
+| checkpoint after these writes | 279 ms | 1,847 ms |
+| index size, build | - | about 2.4 GB, 19 s |
+
+The cost is moderate (about 2x on inserts and deletes), the gain nil.
+
+### Choice 2: in the applier, small key batches as an IN list
+
+Without any index, recent keys are cheap (the zone maps and DuckDB's join
+filter pushdown prune); random keys cost a scan per batch. For small
+batches of random keys a constant IN list is evaluated faster than the
+join with a temporary table:
+
+| Applier batch (100M rows, no index) | Join (today) | IN list |
+|---|---|---|
+| archive marks, 100 random keys | 357-376 ms | 65-66 ms |
+| archive marks, 1000 random keys | 838-999 ms | 804-827 ms |
+| archive marks, 100 recent keys | 9-11 ms | 8-10 ms |
+| delete 1000 random keys | 312-381 ms | 303-332 ms |
+| delete 1000 recent keys | 6-9 ms | 31-36 ms |
+
+The IN list pays (5x) for small batches of scattered keys; the join stays
+for large batches and recent keys. To confirm with sysbench-tpcc when it
+is implemented.
+
+### Choice 3: no automatic mirroring of InnoDB's secondary indexes
+
+An ART is used by DuckDB only for one filtered column, with equality, IN
+or a one-sided range, and only when few rows match (fewer than
+max(2048, 0.1 %)); it costs more space than the table and, when it is
+non-unique on scattered values, slows the applier a lot on slow storage.
+
+| What the ART does (100M rows, warm) | Plan | Time | Without ART |
+|---|---|---|---|
+| `cust = 42`, 100 rows | Index Scan | 3.5 ms | 113 ms |
+| 10,000 rows match | Index Scan | 34 ms | 128-168 ms |
+| 100,000 rows match | Index Scan | 216 ms | 195-306 ms |
+| `cust IN (...)` 100 values (10k rows) | Index Scan | 36-37 ms | - |
+| `cust IN (...)` 1000 values (100k rows) | Sequential | 574-581 ms | - |
+| `cust BETWEEN 42 AND 51` (1000 rows) | Sequential | 150-159 ms | - |
+| `cust = 42 AND status = 'paid'` | Sequential | 110-124 ms | - |
+| join of 100 keys on `cust` | Sequential | 201-207 ms | - |
+
+| What the ART costs | ART on `cust` (non-unique, scattered) |
+|---|---|
+| size, build (100M rows) | about 2.4 GB (the table: 1.5 GB), 42-44 s |
+| size, build (20M rows, phase 2) | 643 MB (the copy: 135 MB), 7 s |
+| applier on HDD, 100M rows | inserts 150-210 ms against 17-53 ms; archive marks 2,355-8,501 against 793-1,684 ms; deletes 2,002-2,910 against 372 ms; checkpoint 35 s against 0.3 s |
+| applier through the plugin, RAM storage, 20M rows | +5 to +20 % per batch (one purge batch 2x) |
+| memory for a lookup | paged and loaded lazily: 127 MB RSS for a fresh process |
+
+Most InnoDB secondary indexes serve accesses DuckDB answers by a scan
+anyway (ranges, several columns, joins, sorting); mirroring them would add
+the costs without the gains.
+
+### Choice 4: ART opt-in per column, for history read by needle
+
+Where it does apply, the gain is large, and largest on history: archived
+rows are only in DuckDB, and a FULL query runs there whatever its cost.
+
+| Needle query | No index | ART |
+|---|---|---|
+| FULL `cust = 42`, 100M rows, warm (cold) | 113 ms (797 ms) | 3.5 ms (383 ms) |
+| FULL `cust IN (42, 77, 1003)`, 100M rows, warm | - | 6.0 ms |
+| FULL `cust = 42` through MySQL, 20M rows | 38-48 ms | 6.4-6.9 ms |
+| FULL `cust IN (42, 77, 1003)` through MySQL, 20M rows | 136-181 ms | 4.8-5.4 ms |
+| the same LIVE needle on InnoDB (no InnoDB index on cust), 20M rows | 429-491 ms | - |
+
+Opt-in, documented with Choice 3's costs (space; applier slower on slow
+storage, mostly at checkpoint).
+
+### Choice 5: the generator writes the indexed filter first
+
+The plugin's LIVE form puts the live filter next to the user's filter: two
+filtered columns, so an ART is never used under LIVE (phase 2 plan:
+`Filters: __archived_at IS NULL, cust = 42`). The same for any filter on
+several columns. Evaluated behind an optimizer barrier, the indexed filter
+uses the ART:
+
+| Query (100M rows, ART on cust, warm) | Plan | Time |
+|---|---|---|
+| LIVE `cust = 42`, the plugin's form, archive by age | Sequential | 11 ms |
+| the same, archive scattered | Sequential | 108 ms |
+| LIVE index first (`OFFSET 0`), archive scattered | Index Scan | 3.3 ms |
+| LIVE index first (MATERIALIZED CTE), archive scattered | Index Scan | 4.1-5.2 ms |
+| `cust = 42 AND status = 'paid'`, as written | Sequential | 110-124 ms |
+| the same, index first (`OFFSET 0` / MATERIALIZED CTE) | Index Scan | 3.9-5.7 ms |
+| `rowid IN (SELECT rowid ... WHERE cust = 42)` | Index + Sequential | 42-49 ms |
+
+Only for tables with an opt-in ART, only for an equality or IN on the
+indexed column; exactness unchanged (the same predicates, evaluated in
+two steps).
+
+### Choice 6: clustering by a chosen column
+
+Sorting the copy by a column makes its zone maps prune: as fast as an ART
+for that column, with no index to keep, and the only tool for
+two-bounded ranges. The biggest win is a table whose primary key is not
+in time order (TPC-C style composite keys), where time windows otherwise
+read every row group.
+
+| Query (100M rows, warm) | Time order | Random order | Sorted by cust |
+|---|---|---|---|
+| a month of 1997 (`d BETWEEN`) | 3.8 ms | 200 ms | 168 ms |
+| `cust = 42` | 113 ms | 128 ms | 2.8 ms |
+| cost of sorting 100M rows (load, reload, compaction) | - | - | 115-131 s |
+
+One column per table; the applier's appends drift from the order, so it
+is restored at reload or compaction (DWL#13).
+
+### Choice 7: live and archived rows apart, only for scattered archives
+
+When history is purged by age (Marco's case: InnoDB has 2026, the copy
+1995-2026) the archived rows are clustered and the null statistics of
+`__archived_at` let LIVE queries skip them. Purged by other criteria
+(status, TPC-C deletes) they are scattered and every LIVE query reads the
+whole history:
+
+| LIVE count + sum of the live rows | Time |
+|---|---|
+| FULL, all 100M rows | 91 ms |
+| LIVE, archive by age (6.2M live rows) | 11 ms |
+| LIVE, archive scattered (70M live rows) | 191-224 ms |
+| LIVE, archive by age but table in random order | 185 ms |
+| through MySQL, 20M rows, LIVE archive by age / on InnoDB | 7-8 ms / 484-554 ms |
+
+A rewrite ordered by `__archived_at` at compaction (DWL#13) is the
+candidate; nothing to do for archives by age.
+
+### Choice 8: YEAR() / MONTH() rewrite, low priority
+
+DuckDB already prunes through date-part functions:
+
+| A month of 1997 | Time order | Random order | Through MySQL, 20M |
+|---|---|---|---|
+| `d >= ... AND d < ...` | 3.8 ms | 200 ms | 5.4-6.5 ms |
+| `YEAR(d) = 1997 AND MONTH(d) = 9` | 14 ms | 283 ms | 21-22 ms |
+
+### Choice 9: no key-to-rowid tables of our own (for now)
+
+Choices 4 to 6 cover needles, several-column filters and ranges; joins are
+covered by DuckDB's join filter pushdown and clustering. Our own secondary
+structures would only be worth their maintenance if a workload shows a
+gap.
 
 ## Open questions (to verify in DuckDB v2.0, not assumed)
 
-- Which filters DuckDB's planner answers with an ART: equality, IN,
-  ranges, joins; in particular the applier's `EXISTS` semi-join and
-  `UPDATE ... FROM`.
-- ART memory: per row, and whether it can be evicted to disk.
-- Whether an ART slows bulk appends and deletes enough to hurt the apply
-  lag.
-- Whether DuckDB's join filter pushdown already makes I1 cheap when the
-  batch keys are recent.
+- Answered by the spike: an ART scan takes equality, IN and one-sided
+  ranges, not two-bounded ranges in any form tried; `rowid IN (subquery)`
+  is a scan again; an ART is 24-32 bytes per row, paged and loaded
+  lazily; a non-unique one on scattered values slows the applier a lot on
+  slow storage (mostly at checkpoint), a unique one on the insert-order
+  key about 2x; recent batch keys are cheap without any index.
+- Still open: the applier cost of an opt-in ART at 100M rows through the
+  plugin on the HDD (the phase 2 instance was on RAM storage); the IN-list
+  applier batches with sysbench-tpcc.
+- How DuckDB orders the row groups it reads for a top-N (S7).
 
 ## Dependent Tasks
 
-- DWL#3 (load), DWL#4 (applier), DWL#6 / DWL#9 (generator), DWL#11 (apply
-  throughput), DWL#12 (memory), DWL#13 (compaction, re-clustering).
+- DWL#3 (load), DWL#4 (applier), DWL#5 / DWL#7 (history scope, guard),
+  DWL#6 / DWL#9 (generator), DWL#11 (apply throughput), DWL#12 (memory),
+  DWL#13 (compaction, re-clustering).
