@@ -343,6 +343,101 @@ analytic set extended with a few ranking queries.
 - Item 1 is complete apart from JSON_ARRAYAGG / JSON_OBJECTAGG over a
   window (with item 11) and two-unit intervals (with item 3).
 
+### Item 3: TIMESTAMPDIFF, STR_TO_DATE, intervals (design note, 2026-12-05, for Marco's review)
+
+#### TIMESTAMPDIFF(unit, a, b)
+
+MySQL (`Item_func_timestamp_diff::val_int`): both arguments as DATETIME
+(DATE at midnight, TIMESTAMP in the session time zone, a string constant
+parsed by MySQL); NULL if either is NULL or not a valid date (the copies
+hold no zero or invalid dates: the load refuses them).
+
+- MICROSECOND to WEEK: the difference in microseconds, truncated toward
+  zero to whole units (`seconds / 86400 / 7` for WEEK).
+- MONTH, QUARTER, YEAR: complete months by MySQL's own algorithm: from the
+  earlier to the later value, months = 12 x years + month difference,
+  minus 1 when the later day of month is smaller, or the same day with an
+  earlier time of day; QUARTER and YEAR are months / 3 and months / 12,
+  truncated; the sign of the difference applied at the end.
+- DuckDB's `date_diff` counts boundaries crossed and its `date_sub`
+  counts complete parts with its own end-of-month rule; neither is
+  MySQL's (checked in DuckDB v2.0.0, 2026-12-05):
+
+  | From, to | MySQL TIMESTAMPDIFF(MONTH) | DuckDB date_diff | DuckDB date_sub |
+  |---|---|---|---|
+  | 2024-01-31, 2024-02-01 | 0 | 1 | - |
+  | 2024-01-31, 2024-02-29 | 0 | - | 1 |
+  | 2024-03-31, 2025-02-28 | 10 | - | 11 |
+
+Proposal: written out in SQL, exactly MySQL's algorithm: the microsecond
+difference (`epoch_us(b) - epoch_us(a)`) for the small units; for months
+`year()`, `month()`, `day()`, the time of day and the microseconds of both
+values, ordered by the sign, in one CASE expression. No new function.
+Refused: TIME arguments (MySQL puts them on the current date), strings
+that are not constants.
+
+#### STR_TO_DATE(str, format)
+
+MySQL (`Item_func_str_to_temporal`, `extract_date_time()`, 311 lines):
+its own lenient parser (`'2024-1-5'` matches `%Y-%m-%d`, English month
+and day names, `%U %u %V %v %X %x %j` week and day-of-year codes, `%p`,
+literal characters, trailing text ignored with a warning); the result
+type from a constant format (DATE with date codes only, TIME with time
+codes only, DATETIME with both; DATETIME when the format is not a
+constant); NULL with a warning for a value that does not parse, or a zero
+date under NO_ZERO_DATE / NO_ZERO_IN_DATE. DuckDB's `strptime` is strict
+and its codes differ: not usable.
+
+Proposal: as `mysql_like()` / `mysql_locate()`, a function registered in
+DuckDB, `mysql_str_to_date(str, format, result_type, sql_mode_flags)`,
+running a port of `extract_date_time()` and `date_should_be_null()` in
+the plugin (`duckdb_mysql_functions.cc`; MySQL's code, GPL like the
+plugin, credited in the comment), returning DATE, TIMESTAMP or the
+microseconds of a TIME as the result type asks. Any format, constant or a
+column. The session's `sql_mode` flags are passed as a constant, so the
+NULL rules are the session's.
+
+#### Intervals of two units and non-integer values
+
+`DATE_ADD(d, INTERVAL '1:30' HOUR_MINUTE)`, `INTERVAL '1-6' YEAR_MONTH`,
+`INTERVAL 1.5 DAY`, `INTERVAL '2' DAY` (and the same in window frames)
+are refused today: only an integer count of one unit is translated.
+
+Proposal: for a constant interval (literal, parameter, user variable),
+MySQL's own `get_interval_value()` computes its parts (years, months,
+days, hours, minutes, seconds, microseconds, sign) with MySQL's parsing
+and rounding; the plugin adds them as MySQL's `date_add_interval()` does:
+YEAR / QUARTER / MONTH / YEAR_MONTH as a number of months (clamped to the
+month's end), every other unit as one exact number of microseconds. A
+non-constant interval keeps today's rule (an integer column of one unit),
+otherwise refused.
+
+#### Warnings
+
+MySQL raises warnings where these functions give NULL (a string that
+does not parse, a date out of range); DuckDB cannot raise them, so the
+offloaded query gives the same rows without the warnings. The plugin
+already behaves so for DATE_ADD beyond year 9999. In a SELECT warnings
+never change the rows (strict mode turns them into errors only for
+writes, which never run in DuckDB).
+
+#### Steps
+
+| Step | Content | Test |
+|---|---|---|
+| 3a | TIMESTAMPDIFF, every unit, DATE / DATETIME / TIMESTAMP (session zone), month-end and time-of-day edges, negative differences | `offload_date_fn` (new) |
+| 3b | Constant intervals of any unit through `get_interval_value()`: DATE_ADD / DATE_SUB / ADDDATE / SUBDATE / TIMESTAMPADD and `+ INTERVAL`, window frames | `offload_date_fn`, `offload_window` |
+| 3c | STR_TO_DATE through `mysql_str_to_date()`: every format code, lenient input, week codes, TIME results, NULL rules per sql_mode | `offload_date_fn` |
+
+#### Decisions for Marco
+
+1. TIMESTAMPDIFF written out in SQL with MySQL's algorithm (not DuckDB's
+   date_diff / date_sub).
+2. STR_TO_DATE through a port of MySQL's parser registered in DuckDB.
+3. Constant intervals of any unit through MySQL's `get_interval_value()`.
+4. Rows identical, warnings not raised (as DATE_ADD today), documented.
+5. The order 3a, 3b, 3c.
+
 ### duckdb_grouped_spelling (decided 2026-12-02)
 
 A grouped `_ci` or PAD SPACE string whose group holds values equal under
