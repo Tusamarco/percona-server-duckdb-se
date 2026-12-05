@@ -652,8 +652,9 @@ otherwise it runs on InnoDB:
   scalar subqueries the server turns into joins, and UNION, INTERSECT,
   EXCEPT (DISTINCT or ALL, nested, with ORDER BY / LIMIT), window
   functions (ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE;
-  COUNT, SUM, AVG, MIN, MAX over a window with ROWS / RANGE frames; DWL-09
-  1a, 1b). The columns of a
+  COUNT, SUM, AVG, MIN, MAX over a window; LEAD / LAG, FIRST / LAST /
+  NTH_VALUE; ROWS and RANGE frames, also with an INTERVAL; DWL-09 1a to
+  1c). The columns of a
   set operation must not mix kinds (number with string, TIMESTAMP with
   DATETIME: refused). On `_ci` and PAD SPACE strings UNION DISTINCT,
   INTERSECT and EXCEPT (DISTINCT and ALL) compare the collation keys, as
@@ -976,11 +977,43 @@ under `duckdb_offload_float_aggregates` as for GROUP BY.
   spelled differently tie; `duckdb_grouped_spelling = ANY` shows one of
   them, `STRICT` refuses (`padded_min_max_in_window`).
 
-Stays on InnoDB until step 1c (`window_function:<name>`, `window_interval`):
-LEAD / LAG, FIRST_VALUE / LAST_VALUE / NTH_VALUE, RANGE frames with an
-INTERVAL. JSON_ARRAYAGG / JSON_OBJECTAGG over a window wait for the JSON
-functions (DWL-09 item 11). A JSON or spatial column in a window's
-PARTITION BY or ORDER BY: `json_or_geometry_in_window`.
+### LEAD / LAG, FIRST / LAST / NTH_VALUE, INTERVAL frames (since DWL-09 step 1c, 2026-12-05)
+
+- LEAD / LAG(expr [, offset [, default]]): the offset a non-negative
+  integer constant or parameter; the default only for rows beyond the
+  partition (a NULL value stays NULL), as in DuckDB's lead / lag; the
+  frame does not apply.
+- The result type is MySQL's (the type of IFNULL(expr, default)), and
+  the expression and the default are converted to it as MySQL converts
+  them: numbers to the result's number type (`LAG(int_col, 1, 2.5)` is a
+  DECIMAL), DATE to DATETIME at midnight, TIMESTAMP to the session time
+  zone, and in a text result numbers and dates as MySQL prints them
+  (integers, DECIMAL with its scale, DATE, DATETIME / TIMESTAMP without
+  fractional seconds), ENUM / SET values as their text. Refused
+  (`window_default_type`): a text result that would hold the text of a
+  DOUBLE or of fractional seconds (MySQL prints them its own way), TIME,
+  YEAR, BIT mixed with another type.
+- FIRST_VALUE / LAST_VALUE / NTH_VALUE(expr, n) over the frame, as in
+  MySQL: with ORDER BY and no frame written, up to the current row's last
+  peer (LAST_VALUE then gives the last peer, not the partition's last
+  row); n a positive integer constant or parameter. RESPECT NULLS and FROM
+  FIRST only, as MySQL itself.
+- RANGE frames with `INTERVAL n unit PRECEDING / FOLLOWING` on a DATE,
+  DATETIME or TIMESTAMP ORDER BY: units YEAR, QUARTER, MONTH, WEEK, DAY,
+  HOUR, MINUTE, SECOND, MICROSECOND with an integer count; months clamp to
+  the month's end, as MySQL's date arithmetic; a DATE key is compared as a
+  timestamp (an INTERVAL of hours on a DATE works as in MySQL); a
+  TIMESTAMP in the session time zone (a fixed offset; a zone with daylight
+  saving waits for DWL-09 item 4). Two-unit intervals (`'1:30'
+  HOUR_MINUTE`): `window_interval_unit`, with DWL-09 item 3.
+- Window functions over a derived table's or CTE's columns, computed ones
+  included (`LAG(tot) OVER (...) FROM (SELECT ..., SUM(x) AS tot ...) t`):
+  the plan hands them through a temporary table, and the plugin finds the
+  derived table's column again.
+
+JSON_ARRAYAGG / JSON_OBJECTAGG over a window wait for the JSON functions
+(DWL-09 item 11). A JSON or spatial column in a window's PARTITION BY or
+ORDER BY: `json_or_geometry_in_window`.
 
 ### When MySQL uses DuckDB: changing the thresholds
 
@@ -1729,8 +1762,7 @@ such a CHAR value then misses them).
 - Offload covers the queries and constructs in section 6 (DWL#6 steps 6a
   to 6d, T1 to T3 step 3, weight strings, the types of section 6, the
   reviewed date, number and string functions); everything else runs on
-  InnoDB: LEAD / LAG, FIRST / LAST / NTH_VALUE, RANGE frames with an
-  INTERVAL, ROLLUP, UPPER / LOWER, STR_TO_DATE, functions on
+  InnoDB: window frames with an INTERVAL of two units, ROLLUP, UPPER / LOWER, STR_TO_DATE, functions on
   TIMESTAMP columns under a time zone with daylight saving, CAST of
   strings, GROUP_CONCAT, LIKE and string functions
   on non-binary collations, a grouped string in a join whose groups mix

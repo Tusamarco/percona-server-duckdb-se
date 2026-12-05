@@ -19,6 +19,8 @@
 #include "storage/duckdb/duckdb_offload_internal.h"
 
 #include <cstring>
+#include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -94,27 +96,63 @@ Item_field *Generator::source_column(Item_field *f) {
   const Field *tf = f->field;
   if (tf == nullptr || tf->table == nullptr ||
       tf->table->s->tmp_table == NO_TMP_TABLE || tf->orig_table_name == nullptr ||
-      tf->orig_db_name == nullptr || tf->field_name == nullptr)
+      tf->field_name == nullptr)
     return nullptr;
   Field *found = nullptr;
   int found_n = 0;
   Field *by_alias = nullptr;
   int alias_n = 0;
+  // A field of a table of this block or an enclosing one with the same
+  // origin: database, table and column (a base table's own fields carry
+  // its name; a materialized derived table's or view's fields the origin of
+  // the column they were made from, DWL#9 1c).
+  const auto same = [](const char *x, const char *y) {
+    return x != nullptr && y != nullptr && strcmp(x, y) == 0;
+  };
+  // The alias the query used: the table's own, or that of a merged derived
+  // table or view defined over it (`(SELECT ... FROM ws) b`: after the
+  // merge only ws is in the plan; b is still in the query block's table
+  // list, with ws among its underlying tables).
+  std::set<const TABLE *> under_alias;
+  const std::function<void(const Table_ref *)> leaves =
+      [&](const Table_ref *d) {
+        for (const Table_ref *u = d->merge_underlying_list; u != nullptr;
+             u = u->next_local) {
+          if (u->merge_underlying_list != nullptr)
+            leaves(u);
+          else if (u->table != nullptr)
+            under_alias.insert(u->table);
+        }
+      };
+  if (f->table_name != nullptr)
+    for (const Block *b = m_block; b != nullptr; b = b->parent)
+      if (b->qb != nullptr)
+        for (const Table_ref *d = b->qb->get_table_list(); d != nullptr;
+             d = d->next_local)
+          if (d->is_merged() && same(d->alias, f->table_name)) leaves(d);
+  const auto named = [&](const Table_ref *tr) {
+    return same(tr->alias, f->table_name) || under_alias.count(tr->table) > 0;
+  };
   for (const Block *b = m_block; b != nullptr; b = b->parent) {
     for (const TABLE *t : b->tables) {
       const Table_ref *tr = t->pos_in_table_list;
-      if (tr == nullptr || tr->db == nullptr || tr->table_name == nullptr ||
-          strcmp(tr->db, tf->orig_db_name) != 0 ||
-          strcmp(tr->table_name, tf->orig_table_name) != 0)
-        continue;
+      if (tr == nullptr) continue;
       for (Field **fp = t->field; *fp != nullptr; fp++) {
-        if (my_strcasecmp(system_charset_info, (*fp)->field_name,
+        const Field *c = *fp;
+        const bool base_column =
+            !tr->is_view_or_derived() && same(tr->db, tf->orig_db_name) &&
+            same(tr->table_name, tf->orig_table_name);
+        const bool derived_column =
+            tr->is_view_or_derived() &&
+            same(c->orig_table_name, tf->orig_table_name) &&
+            same(c->orig_db_name, tf->orig_db_name);
+        if ((!base_column && !derived_column) ||
+            my_strcasecmp(system_charset_info, c->field_name,
                           tf->field_name) != 0)
           continue;
         found = *fp;
         found_n++;
-        if (f->table_name != nullptr && tr->alias != nullptr &&
-            strcmp(tr->alias, f->table_name) == 0) {
+        if (named(tr)) {
           by_alias = *fp;
           alias_n++;
         }
@@ -124,6 +162,24 @@ Item_field *Generator::source_column(Item_field *f) {
   if (found_n > 1) {
     if (alias_n != 1) return nullptr;  // the table twice: ambiguous
     found = by_alias;
+  }
+  // No origin (a derived table's computed column, `SUM(x) AS tot`): the
+  // column the query names, alias and column, in the nearest block that
+  // has the alias (DWL#9 1c).
+  if (found == nullptr && f->table_name != nullptr && f->field_name != nullptr) {
+    for (const Block *b = m_block; b != nullptr && found == nullptr;
+         b = b->parent) {
+      for (const TABLE *t : b->tables) {
+        const Table_ref *tr = t->pos_in_table_list;
+        if (tr == nullptr || !named(tr)) continue;
+        for (Field **fp = t->field; *fp != nullptr; fp++)
+          if (my_strcasecmp(system_charset_info, (*fp)->field_name,
+                            f->field_name) == 0) {
+            if (found != nullptr) return nullptr;  // ambiguous
+            found = *fp;
+          }
+      }
+    }
   }
   if (found == nullptr) return nullptr;
   return new (m_thd->mem_root) Item_field(found);
@@ -409,6 +465,16 @@ bool Generator::output_kind(Item *item, Kind *kind, std::string *cast) {
       return false;
     case MYSQL_TYPE_ENUM:
     case MYSQL_TYPE_SET:
+      // A window function returning an ENUM / SET column's value (LAG,
+      // FIRST_VALUE ..., DWL#9 1c): MySQL types it as the column's ENUM
+      // and sends its text, which the copy stores.
+      if (item->real_item()->type() == Item::SUM_FUNC_ITEM &&
+          down_cast<Item_sum *>(item->real_item())->m_is_window_function) {
+        *kind = Kind::STRING;
+        *cast = "VARCHAR";
+        return false;
+      }
+      return refuse("unsupported_result_type");
     case MYSQL_TYPE_VECTOR:
       return refuse("unsupported_result_type");
     default:

@@ -25,7 +25,7 @@ InnoDB today.
 
 | # | Item | Priority | Phase | Notes |
 |---|---|---|---|---|
-| 1 | Window functions: ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames | high | Beta | ordering and peers under MySQL collations (weight columns), NULL ordering, frame semantics; **1a (ranking) and 1b (aggregates over a window, frames) done 2026-12-04** |
+| 1 | Window functions: ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames | high | Beta | ordering and peers under MySQL collations (weight columns), NULL ordering, frame semantics; **done: 1a, 1b 2026-12-04, 1c 2026-12-05** (JSON_ARRAYAGG / JSON_OBJECTAGG over a window with item 11, two-unit intervals with item 3) |
 | 2 | LIKE and string functions on `_ci` and other non-binary collations; GROUP BY a string expression, IN, DISTINCT / UNION DISTINCT on such strings | high | Beta | most schemas use `utf8mb4_0900_ai_ci`; may stay partial |
 | 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
@@ -299,6 +299,49 @@ analytic set extended with a few ranking queries.
 - BIT_AND / OR / XOR and STD / VARIANCE over a window come with item 6
   (those aggregates are not translated without a window either): through
   `aggregate_call()` they get the window form at the same time.
+
+### Step 1c as implemented (2026-12-05)
+
+- LEAD / LAG: `lead(v, n[, d]) OVER (...)` without frame; n the value of a
+  non-negative integer constant or parameter (`lead_lag_offset`
+  otherwise). DuckDB, like MySQL, gives the default only beyond the
+  partition.
+- `window_value()` converts the value and the default to the function's
+  result type (MySQL types LEAD / LAG as IFNULL(expr, default),
+  `Item_lead_lag::resolve_type`): numbers cast to the result's number type
+  (BIGINT / UBIGINT, DECIMAL(p,s), DOUBLE); DATE / DATETIME / TIMESTAMP
+  (in the session zone, `temporal_arg()`) cast to DATE or TIMESTAMP; in a
+  text result integers and DECIMAL as `CAST(... AS VARCHAR)` (MySQL's
+  text), DATE / DATETIME / TIMESTAMP without fractional seconds through
+  `strftime`; ENUM / SET values as their text (the read-back accepts an
+  ENUM / SET result from a window function, `output_kind()`). Refused
+  `window_default_type`: a DOUBLE or fractional seconds as text (MySQL
+  prints them its own way), TIME, YEAR, BIT mixed with another type, JSON.
+  Decision 4 of the design note is met: every other pair is converted, and
+  the test compares each with InnoDB.
+- FIRST_VALUE / LAST_VALUE / NTH_VALUE(v, n) with the window and its frame;
+  n a positive integer constant or parameter (`nth_value_argument`).
+- RANGE with `INTERVAL n unit`: `window_over()` reads the frame before the
+  ORDER BY keys; the single key is the value itself, a DATE as TIMESTAMP,
+  a TIMESTAMP in the session zone (`local_timestamp()`, fixed offsets);
+  the border `to_<unit>s(n)` (QUARTER as 3 months), units YEAR to
+  MICROSECOND; two-unit intervals refused `window_interval_unit` (item 3).
+- Columns handed to window functions through the plan's temporary tables,
+  now mapped back in more cases (`source_column()`): a derived table's or
+  view's column by the origin of its fields (database, table, column), a
+  computed column of a derived table by the alias and name the query
+  uses, and a merged derived table's alias through the query block's
+  table list (`merge_underlying_list`), for a join of two derived tables
+  over the same base table. Aggregates over a window (1b) gain the same
+  cases.
+- Test `offload_window`: 59 queries against InnoDB, all run in DuckDB,
+  plus the parameter case and 5 refusals.
+- Release build, 300,000 rows (TUTORIAL 4.9): day-over-day LAG 0.03 s
+  (InnoDB 0.35 s), rolling week with RANGE INTERVAL 0.02 s (0.35 s), best
+  and second customer per region with FIRST_VALUE / NTH_VALUE over a
+  derived table 0.04 s (0.66 s).
+- Item 1 is complete apart from JSON_ARRAYAGG / JSON_OBJECTAGG over a
+  window (with item 11) and two-unit intervals (with item 3).
 
 ### duckdb_grouped_spelling (decided 2026-12-02)
 

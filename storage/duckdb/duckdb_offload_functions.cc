@@ -659,9 +659,54 @@ bool Generator::window_over(const Window *w, bool with_frame,
       partition += (partition.empty() ? "" : ", ") + k;
     }
   }
+  // The frame, read first: RANGE with an offset changes the ORDER BY key.
+  const PT_frame *f = with_frame ? w->frame() : nullptr;
+  if (f != nullptr && f->m_originally_absent) f = nullptr;
+  const auto offset = [](const PT_border *b) {
+    return b->m_border_type == WBT_VALUE_PRECEDING ||
+           b->m_border_type == WBT_VALUE_FOLLOWING;
+  };
+  const bool range = f != nullptr && f->m_query_expression == WFU_RANGE;
+  const bool range_offset =
+      range && (offset(f->m_from) || offset(f->m_to));
+  const bool range_interval =
+      range_offset && ((offset(f->m_from) && f->m_from->m_date_time) ||
+                       (offset(f->m_to) && f->m_to->m_date_time));
   std::string order;
   if (const PT_order_list *ob = w->effective_order_by(); ob != nullptr) {
-    for (ORDER *o = ob->value.first; o != nullptr; o = o->next) {
+    if (range_offset) {
+      // RANGE with an offset: MySQL requires one ORDER BY item, numeric
+      // for a number, DATE / DATETIME / TIMESTAMP for an INTERVAL (step
+      // 1c). The offset is added to the value itself, so the key is the
+      // value: a number, or the date as a timestamp (MySQL's DATE minus
+      // an INTERVAL of hours is a DATETIME), a TIMESTAMP in the session
+      // time zone (MySQL adds the INTERVAL to the local time).
+      Item *key = ob->value.elements != 1
+                      ? nullptr
+                      : (*ob->value.first->item)->real_item();
+      if (key == nullptr || is_string(key) ||
+          special_column(key) != SpecialColumn::NONE)
+        return refuse("window_range_order");
+      const enum_field_types t = key->data_type();
+      const bool temporal = t == MYSQL_TYPE_DATE || t == MYSQL_TYPE_NEWDATE ||
+                            t == MYSQL_TYPE_DATETIME ||
+                            t == MYSQL_TYPE_TIMESTAMP;
+      if (range_interval ? !temporal : key->is_temporal())
+        return refuse("window_range_order");
+      std::string k;
+      if (!range_interval) {
+        if (expr(key, &k)) return true;
+      } else if (t == MYSQL_TYPE_TIMESTAMP) {
+        if (local_timestamp(key, &k)) return true;
+      } else {
+        if (expr(key, &k)) return true;
+        k = "CAST(" + k + " AS TIMESTAMP)";
+      }
+      const bool desc = ob->value.first->direction == ORDER_DESC;
+      order = k + (desc ? " DESC NULLS LAST" : " ASC NULLS FIRST");
+    }
+    for (ORDER *o = range_offset ? nullptr : ob->value.first; o != nullptr;
+         o = o->next) {
       Item *item = (*o->item)->real_item();
       if (special_column(item) == SpecialColumn::OPAQUE)
         return refuse("json_or_geometry_in_window");
@@ -682,27 +727,11 @@ bool Generator::window_over(const Window *w, bool with_frame,
   // default, the same in DuckDB (with ORDER BY: RANGE from UNBOUNDED
   // PRECEDING to CURRENT ROW, peers included; without: the partition).
   std::string frame;
-  const PT_frame *f = with_frame ? w->frame() : nullptr;
-  if (f != nullptr && !f->m_originally_absent) {
+  if (f != nullptr) {
     if (f->m_query_expression == WFU_GROUPS || f->m_exclusion != nullptr)
       return refuse("window_frame");  // MySQL refuses both itself
-    // RANGE with an offset: MySQL requires one ORDER BY item, numeric or
-    // temporal (the temporal ones take an INTERVAL: step 1c). The offset
-    // is added to the value itself, so the key must be the number.
-    const bool range = f->m_query_expression == WFU_RANGE;
-    const auto offset = [](const PT_border *b) {
-      return b->m_border_type == WBT_VALUE_PRECEDING ||
-             b->m_border_type == WBT_VALUE_FOLLOWING;
-    };
-    if (range && (offset(f->m_from) || offset(f->m_to))) {
-      const PT_order_list *ob = w->effective_order_by();
-      Item *key = ob == nullptr || ob->value.elements != 1
-                      ? nullptr
-                      : (*ob->value.first->item)->real_item();
-      if (key == nullptr || is_string(key) || key->is_temporal() ||
-          special_column(key) != SpecialColumn::NONE)
-        return refuse("window_range_order");
-    }
+    if (range_offset && w->effective_order_by() == nullptr)
+      return refuse("window_range_order");
     std::string from, to;
     if (window_border(f->m_from, &from) || window_border(f->m_to, &to))
       return true;
@@ -735,18 +764,129 @@ bool Generator::window_border(const PT_border *b, std::string *out) {
       return false;
     case WBT_VALUE_PRECEDING:
     case WBT_VALUE_FOLLOWING: {
-      if (b->m_date_time) return refuse("window_interval");
       Item *v = b->border() == nullptr ? nullptr : b->border()->real_item();
       if (v == nullptr || !is_constant(v) || v->is_null())
         return refuse("window_frame_offset");
       std::string k;
-      if (expr(v, &k)) return true;
+      if (b->m_date_time) {
+        // INTERVAL n unit (step 1c): an integer count of one unit, as
+        // DATE_ADD; months clamp to the month's end in both. Units of two
+        // parts ('1:30' HOUR_MINUTE) wait for DWL#9 item 3.
+        static const char *units[] = {"years", "months", "months", "weeks",
+                                      "days",  "hours",  "minutes",
+                                      "seconds", "microseconds"};
+        const interval_type unit = b->m_int_type;
+        if (unit > INTERVAL_MICROSECOND) return refuse("window_interval_unit");
+        if (v->result_type() != INT_RESULT)
+          return refuse("window_interval_value");
+        const longlong n = v->val_int();
+        if (v->null_value || n < 0) return refuse("window_frame_offset");
+        k = std::string("to_") + units[unit] + "(" +
+            std::to_string(unit == INTERVAL_QUARTER ? 3 * n : n) + ")";
+      } else if (expr(v, &k)) {
+        return true;
+      }
       *out = k + (b->m_border_type == WBT_VALUE_PRECEDING ? " PRECEDING"
                                                           : " FOLLOWING");
       return false;
     }
   }
   return refuse("window_frame");
+}
+
+// A value a navigation function returns (LEAD / LAG and their default,
+// FIRST / LAST / NTH_VALUE; DWL#9 1c), converted to the function's result
+// type as MySQL converts it. MySQL types LEAD / LAG as IFNULL(expr,
+// default): the aggregated type of both. Numbers become the result's
+// number type (an integer default of a DECIMAL expression a DECIMAL), dates
+// the result's date type (DATE in a DATETIME result at midnight, TIMESTAMP
+// in the session time zone), and in a string result numbers and dates
+// become their text as MySQL prints it: integers, DECIMAL with its scale,
+// DATE, DATETIME / TIMESTAMP without fractional seconds. Refused where the
+// text would differ (DOUBLE, fractional seconds) or the type is special
+// (TIME, YEAR, BIT, ENUM / SET mixed with another type, JSON).
+bool Generator::window_value(Item_sum *s, Item *arg, std::string *out) {
+  Item *a = arg->real_item();
+  if (special_column(a) == SpecialColumn::OPAQUE)
+    return refuse("json_or_geometry_in_window");
+  if (is_constant(a) && a->is_null()) {
+    *out = "NULL";
+    return false;
+  }
+  const enum_field_types r = s->data_type();
+  const enum_field_types t = a->data_type();
+  std::string e;
+  if (t == r) {
+    // Same type: the value as it is (a DECIMAL of another scale is cast
+    // below, as numbers of different types).
+    if (r != MYSQL_TYPE_NEWDECIMAL) return expr(a, out);
+  }
+  // An ENUM / SET column in an ENUM / SET or string result: its text (the
+  // copy stores the text; MySQL sends it).
+  if (special_column(a) == SpecialColumn::OTHER &&
+      a->type() == Item::FIELD_ITEM &&
+      (down_cast<Item_field *>(a)->field->real_type() == MYSQL_TYPE_ENUM ||
+       down_cast<Item_field *>(a)->field->real_type() == MYSQL_TYPE_SET) &&
+      (r == MYSQL_TYPE_ENUM || r == MYSQL_TYPE_SET ||
+       s->result_type() == STRING_RESULT))
+    return expr(a, out);
+  if (special_column(a) != SpecialColumn::NONE ||
+      r == MYSQL_TYPE_TIME || r == MYSQL_TYPE_YEAR || r == MYSQL_TYPE_BIT ||
+      r == MYSQL_TYPE_ENUM || r == MYSQL_TYPE_SET || r == MYSQL_TYPE_JSON)
+    return refuse("window_default_type");
+  // The DuckDB type of the result (not output_kind(): that one also
+  // prepares the select list's read-back).
+  std::string cast;
+  if (r == MYSQL_TYPE_DATE || r == MYSQL_TYPE_NEWDATE || r == MYSQL_TYPE_DATETIME) {
+    if (!is_date_or_datetime(t) && t != MYSQL_TYPE_TIMESTAMP)
+      return refuse("window_default_type");
+    if (temporal_arg(a, &e)) return true;
+    *out = "CAST(" + e + (r == MYSQL_TYPE_DATETIME ? " AS TIMESTAMP)" : " AS DATE)");
+    return false;
+  }
+  switch (s->result_type()) {
+    case INT_RESULT:
+      cast = s->unsigned_flag ? "UBIGINT" : "BIGINT";
+      break;
+    case REAL_RESULT:
+      cast = "DOUBLE";
+      break;
+    case DECIMAL_RESULT: {
+      const unsigned scale = s->decimals;
+      unsigned precision = std::min(s->decimal_precision(), 38U);
+      if (scale > 37) return refuse("decimal_scale_above_37");
+      if (precision < scale) precision = scale;
+      if (precision == 0) precision = 1;
+      cast = "DECIMAL(" + std::to_string(precision) + "," +
+             std::to_string(scale) + ")";
+      break;
+    }
+    case STRING_RESULT:
+      if (is_string(a)) return expr(a, out);
+      if ((a->result_type() == INT_RESULT ||
+           a->result_type() == DECIMAL_RESULT) && !a->is_temporal()) {
+        if (expr(a, &e)) return true;
+        *out = "CAST(" + e + " AS VARCHAR)";
+        return false;
+      }
+      break;
+    default:
+      return refuse("window_default_type");
+  }
+  if (!cast.empty()) {
+    if (is_string(a) || a->is_temporal()) return refuse("window_default_type");
+    if (expr(a, &e)) return true;
+    *out = "CAST(" + e + " AS " + cast + ")";
+    return false;
+  }
+  // A date in a string result: its text, without fractional seconds.
+  if (!a->is_temporal() || a->decimals != 0 ||
+      (!is_date_or_datetime(t) && t != MYSQL_TYPE_TIMESTAMP))
+    return refuse("window_default_type");
+  if (temporal_arg(a, &e)) return true;
+  *out = (t == MYSQL_TYPE_DATE || t == MYSQL_TYPE_NEWDATE) ? "strftime(CAST(" + e + " AS DATE), '%Y-%m-%d')"
+                    : "strftime(CAST(" + e + " AS TIMESTAMP), '%Y-%m-%d %H:%M:%S')";
+  return false;
 }
 
 // A window function (DWL#9 item 1). Step 1a: the ranking functions, which
@@ -792,6 +932,52 @@ bool Generator::window_function(Item_sum *s, std::string *out) {
     case Item_sum::MAX_FUNC:
       if (window_over(w, true, &over)) return true;
       return aggregate_call(s, " " + over, out);
+    case Item_sum::LEAD_LAG_FUNC: {
+      // Step 1c. LEAD / LAG(expr [, offset [, default]]): the offset a
+      // non-negative integer constant or parameter (MySQL checks it); the
+      // default only for rows beyond the partition (a NULL value is kept),
+      // as DuckDB's lead / lag. The frame does not apply.
+      const bool lead = strcmp(s->func_name(), "lead") == 0;
+      longlong n = 1;
+      if (s->argument_count() >= 2) {
+        Item *o = s->get_arg(1)->real_item();
+        if (!is_constant(o) || o->result_type() != INT_RESULT)
+          return refuse("lead_lag_offset");
+        n = o->val_int();
+        if (o->null_value || n < 0) return refuse("lead_lag_offset");
+      }
+      std::string v, d;
+      if (window_value(s, s->get_arg(0), &v)) return true;
+      if (s->argument_count() == 3 && window_value(s, s->get_arg(2), &d))
+        return true;
+      if (window_over(w, false, &over)) return true;
+      *out = std::string(lead ? "lead(" : "lag(") + v + ", " +
+             std::to_string(n) + (d.empty() ? "" : ", " + d) + ") " + over;
+      return false;
+    }
+    case Item_sum::FIRST_LAST_VALUE_FUNC:
+    case Item_sum::NTH_VALUE_FUNC: {
+      // Step 1c. FIRST_VALUE / LAST_VALUE / NTH_VALUE(expr, n) over the
+      // frame (with ORDER BY and no frame written: up to the current row's
+      // last peer, in both). RESPECT NULLS and FROM FIRST only (MySQL
+      // refuses the others); n a positive integer constant or parameter.
+      std::string v;
+      if (window_value(s, s->get_arg(0), &v)) return true;
+      std::string fn;
+      if (s->sum_func() == Item_sum::NTH_VALUE_FUNC) {
+        Item *k = s->get_arg(1)->real_item();
+        if (!is_constant(k) || k->result_type() != INT_RESULT)
+          return refuse("nth_value_argument");
+        const longlong nth = k->val_int();
+        if (k->null_value || nth <= 0) return refuse("nth_value_argument");
+        fn = "nth_value(" + v + ", " + std::to_string(nth) + ")";
+      } else {
+        fn = std::string(s->func_name()) + "(" + v + ")";
+      }
+      if (window_over(w, true, &over)) return true;
+      *out = fn + " " + over;
+      return false;
+    }
     default:
       return refuse(std::string("window_function:") + s->func_name());
   }

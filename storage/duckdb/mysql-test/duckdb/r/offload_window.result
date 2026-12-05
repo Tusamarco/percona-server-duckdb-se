@@ -88,13 +88,62 @@ SET SESSION duckdb_grouped_spelling = STRICT, use_secondary_engine = FORCED;
 SELECT id, MAX(region) OVER () AS hi FROM ws ORDER BY id;
 ERROR HY000: the DuckDB secondary engine cannot run this query: padded_min_max_in_window
 SET SESSION duckdb_grouped_spelling = DEFAULT, use_secondary_engine = ON;
-# Not yet (step 1c): LEAD / LAG, FIRST_VALUE / LAST_VALUE / NTH_VALUE
+# Step 1c: LEAD / LAG (NULL values kept, the default only beyond the partition)
+# SELECT id, LAG(amount) OVER (ORDER BY id) AS prev, LEAD(amount, 2) OVER (PARTITION BY region ORDER BY id) AS next2, LAG(amount, 0) OVER (ORDER BY id) AS same FROM ws ORDER BY id
+# SELECT id, LEAD(amount, 1, 0) OVER (ORDER BY id) AS n, LAG(region, 1, 'none') OVER (PARTITION BY cat ORDER BY id) AS p, LAG(d, 3, NULL) OVER (ORDER BY id) AS d3 FROM ws ORDER BY id
+# SELECT id, LAG(cat) OVER (ORDER BY id) AS c, LEAD(id, 1, -1) OVER (ORDER BY amount, id) AS nid FROM ws ORDER BY id
+# LEAD / LAG defaults of another type, converted as MySQL converts them
+CREATE TABLE wt (id INT PRIMARY KEY, i INT, dc DECIMAL(6,2), db DOUBLE, s VARCHAR(10),
+d DATE, dt DATETIME, dt3 DATETIME(3), ts TIMESTAMP, tm TIME) SECONDARY_ENGINE = duckdb;
+INSERT INTO wt VALUES
+(1, 5, 1.50, 0.5, 'a', '2024-01-31', '2024-01-31 10:00:00', '2024-01-31 10:00:00.125', '2024-01-31 23:30:00', '10:00:00'),
+(2, -3, -2.25, 1e20, 'B', '2024-02-29', '2024-02-29 00:00:00', '2024-02-29 00:00:00.500', '2024-02-29 22:00:00', '11:00:00'),
+(3, NULL, NULL, NULL, NULL, '2024-03-31', '2024-03-31 12:30:00', NULL, '2024-03-31 01:00:00', NULL),
+(4, 0, 0.00, 2.5, '', '2024-04-30', '2024-05-01 00:00:00', '2024-05-01 00:00:00.000', '2024-04-30 23:59:59', '00:00:00'),
+(5, 7, 10.10, -0.25, 'z', '2023-12-31', '2023-12-31 23:59:59', '2023-12-31 23:59:59.999', '2023-12-31 22:00:00', '23:59:59'),
+(6, 1, 3.00, 7, 'c', '2024-01-01', '2024-01-01 00:00:00', '2024-01-01 00:00:00.001', '2024-01-01 00:00:00', '01:00:00'),
+(7, 2, 4.00, 8, 'd', NULL, NULL, NULL, NULL, NULL),
+(8, 3, 5.00, 9, 'e', '2024-02-28', '2024-02-28 06:00:00', '2024-02-28 06:00:00.250', '2024-02-28 06:00:00', '02:00:00');
+ALTER TABLE wt SECONDARY_LOAD;
+# SELECT id, LAG(i, 1, 2.5) OVER (ORDER BY id) AS int_dec, LAG(dc, 1, 7) OVER (ORDER BY id) AS dec_int, LEAD(dc, 1, 1e0) OVER (ORDER BY id) AS dec_dbl, LEAD(i, 2, db) OVER (ORDER BY id) AS int_dbl FROM wt ORDER BY id
+# SELECT id, LAG(i, 1, 'x') OVER (ORDER BY id) AS int_str, LEAD(dc, 1, 'none') OVER (ORDER BY id) AS dec_str, LAG(s, 1, 42) OVER (ORDER BY id) AS str_int, LAG(s, 1, dc) OVER (ORDER BY id) AS str_dec FROM wt ORDER BY id
+# SELECT id, LAG(d, 1, '2000-01-01') OVER (ORDER BY id) AS date_str, LEAD(dt, 1, d) OVER (ORDER BY id) AS dt_date, LAG(d, 1, dt) OVER (ORDER BY id) AS date_dt, LEAD(dt, 1, 'n/a') OVER (ORDER BY id) AS dt_str FROM wt ORDER BY id
+SET SESSION time_zone = '+05:30';
+# SELECT id, LAG(ts) OVER (ORDER BY id) AS t, LAG(ts, 1, dt) OVER (ORDER BY id) AS ts_dt, LEAD(ts, 1, 'n/a') OVER (ORDER BY id) AS ts_str, LEAD(dt3, 1) OVER (ORDER BY id) AS dt3 FROM wt ORDER BY id
+SET SESSION time_zone = DEFAULT;
+# Refused: text of a DOUBLE or of fractional seconds (MySQL prints them its own way), TIME
 SET SESSION use_secondary_engine = FORCED;
-SELECT id, LAG(amount) OVER (ORDER BY id) AS prev FROM ws ORDER BY id;
-ERROR HY000: the DuckDB secondary engine cannot run this query: window_function:lag
-SELECT id, FIRST_VALUE(amount) OVER (ORDER BY id) AS f FROM ws ORDER BY id;
-ERROR HY000: the DuckDB secondary engine cannot run this query: window_function:first_value
+SELECT id, LAG(db, 1, 'x') OVER (ORDER BY id) AS v FROM wt ORDER BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: window_default_type
+SELECT id, LAG(dt3, 1, 'x') OVER (ORDER BY id) AS v FROM wt ORDER BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: window_default_type
+SELECT id, LAG(tm, 1, 'x') OVER (ORDER BY id) AS v FROM wt ORDER BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: window_default_type
 SET SESSION use_secondary_engine = ON;
+# FIRST_VALUE / LAST_VALUE / NTH_VALUE over default and explicit frames
+# SELECT id, FIRST_VALUE(amount) OVER (ORDER BY id) AS f, LAST_VALUE(amount) OVER (ORDER BY id) AS l, NTH_VALUE(amount, 2) OVER (ORDER BY id) AS n2 FROM ws ORDER BY id
+# SELECT id, LAST_VALUE(amount) OVER (ORDER BY amount) AS l_peers, FIRST_VALUE(amount) OVER (ORDER BY amount DESC) AS f_desc FROM ws ORDER BY id
+# SELECT id, FIRST_VALUE(region) OVER w AS f, LAST_VALUE(region) OVER w AS l, NTH_VALUE(region, 3) OVER w AS n3 FROM ws WINDOW w AS (PARTITION BY cat ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ORDER BY id
+# SELECT id, NTH_VALUE(d, 2) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS n2, LAST_VALUE(cat) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 2 FOLLOWING) AS l FROM ws ORDER BY id
+# SELECT cat, SUM(amount) AS s, LAG(SUM(amount)) OVER (ORDER BY cat) AS prev, FIRST_VALUE(COUNT(*)) OVER (ORDER BY cat) AS first_n FROM ws GROUP BY cat ORDER BY cat
+# Over a derived table's or CTE's columns, computed ones included, and a join of two
+# SELECT region, customer, total, FIRST_VALUE(customer) OVER w AS best, NTH_VALUE(customer, 2) OVER w AS second_, LAG(total) OVER w AS prev FROM (SELECT region, customer, SUM(amount) AS total FROM (SELECT region, id AS customer, amount FROM ws) x GROUP BY region, customer) t WINDOW w AS (PARTITION BY region ORDER BY total DESC, customer ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ORDER BY region, total DESC, customer
+# SELECT c, tot, LAG(tot) OVER (ORDER BY c) AS prev, SUM(tot) OVER () AS all_tot, LEAD(c, 1, 'last') OVER (ORDER BY c) AS nxt FROM (SELECT id % 4 AS c, SUM(amount) AS tot FROM ws GROUP BY id % 4) t ORDER BY c
+# WITH t AS (SELECT d, SUM(amount) AS total FROM ws GROUP BY d) SELECT d, total, LAG(total, 2) OVER (ORDER BY d) AS prev2, FIRST_VALUE(total) OVER (ORDER BY d) AS f FROM t ORDER BY d
+# SELECT a.id, LEAD(b.amount) OVER (ORDER BY a.id) AS nb, LAG(a.region) OVER (ORDER BY a.id) AS pa FROM (SELECT id, region FROM ws WHERE id < 8) a JOIN (SELECT id, amount FROM ws WHERE id > 2) b ON b.id = a.id ORDER BY a.id
+# RANGE frames with an INTERVAL (months clamp to the month's end)
+# SELECT id, COUNT(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND CURRENT ROW) AS n7, SUM(amount) OVER (ORDER BY d RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND INTERVAL 1 MONTH FOLLOWING) AS s1m FROM ws ORDER BY id
+# SELECT id, COUNT(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND CURRENT ROW) AS m, COUNT(*) OVER (ORDER BY d DESC RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND CURRENT ROW) AS m_desc, COUNT(*) OVER (ORDER BY d RANGE BETWEEN CURRENT ROW AND INTERVAL 1 QUARTER FOLLOWING) AS q, COUNT(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL 1 YEAR PRECEDING AND INTERVAL 1 WEEK FOLLOWING) AS y FROM wt ORDER BY id
+# SELECT id, COUNT(*) OVER (ORDER BY dt RANGE BETWEEN INTERVAL 12 HOUR PRECEDING AND INTERVAL 30 MINUTE FOLLOWING) AS h, MAX(i) OVER (ORDER BY d RANGE BETWEEN INTERVAL 36 HOUR PRECEDING AND CURRENT ROW) AS d36 FROM wt ORDER BY id
+SET SESSION time_zone = '+05:30';
+# SELECT id, COUNT(*) OVER (ORDER BY ts RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND CURRENT ROW) AS m, COUNT(*) OVER (ORDER BY ts RANGE BETWEEN INTERVAL 1 DAY PRECEDING AND INTERVAL 1 DAY FOLLOWING) AS dd FROM wt ORDER BY id
+SET SESSION time_zone = DEFAULT;
+# Refused: an INTERVAL of two units waits for DWL#9 item 3
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, COUNT(*) OVER (ORDER BY dt RANGE BETWEEN INTERVAL '1:30' HOUR_MINUTE PRECEDING AND CURRENT ROW) AS n FROM wt ORDER BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: window_interval_unit
+SET SESSION use_secondary_engine = ON;
+DROP TABLE wt;
 # PAD SPACE: 'Rome' and 'Rome  ' are one partition and peers
 CREATE TABLE wp (id INT PRIMARY KEY, c VARCHAR(10) COLLATE utf8mb4_general_ci,
 b VARCHAR(10) COLLATE utf8mb4_bin) SECONDARY_ENGINE = duckdb;

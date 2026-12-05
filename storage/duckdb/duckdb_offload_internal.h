@@ -160,6 +160,7 @@ class Generator {
   Item_sum *grouped_aggregate(Item_field *f);
   bool aggregate_call(Item_sum *s, const std::string &over, std::string *out);
   bool window_function(Item_sum *s, std::string *out);
+  bool window_value(Item_sum *s, Item *arg, std::string *out);
   bool window_over(const Window *w, bool with_frame, std::string *out);
   bool window_border(const PT_border *b, std::string *out);
   bool operands(Item_func *fn, bool ordering, unsigned from, unsigned to,
