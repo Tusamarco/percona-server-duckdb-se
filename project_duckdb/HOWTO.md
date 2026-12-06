@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-58 tests (about 1.5 hours with a debug build); see
+59 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -675,7 +675,8 @@ otherwise it runs on InnoDB:
   NULLIF; YEAR, MONTH, DAYOFMONTH, DAYOFYEAR, QUARTER, DAYOFWEEK, WEEKDAY,
   HOUR, MINUTE, SECOND, DATE of DATE and DATETIME columns; and the
   functions of the review against DuckDB (DWL-06): EXTRACT (not WEEK),
-  date +/- INTERVAL, DATE_ADD / DATE_SUB, DATEDIFF, TO_DAYS, LAST_DAY,
+  date +/- INTERVAL, DATE_ADD / DATE_SUB, DATEDIFF, TO_DAYS,
+  TIMESTAMPDIFF (DWL-09 3a), LAST_DAY,
   DAYNAME / MONTHNAME, NOW() / CURRENT_TIMESTAMP, CURDATE() / CURRENT_DATE,
   CURTIME(), UTC_TIMESTAMP / UTC_DATE / UTC_TIME, UNIX_TIMESTAMP() (the
   value fixed at the start of the statement, as MySQL; not SYSDATE()),
@@ -1014,6 +1015,44 @@ under `duckdb_offload_float_aggregates` as for GROUP BY.
 JSON_ARRAYAGG / JSON_OBJECTAGG over a window wait for the JSON functions
 (DWL-09 item 11). A JSON or spatial column in a window's PARTITION BY or
 ORDER BY: `json_or_geometry_in_window`.
+
+### TIMESTAMPDIFF (since DWL-09 step 3a, 2026-12-05)
+
+TIMESTAMPDIFF(unit, a, b) as MySQL computes it
+(`Item_func_timestamp_diff`): both values as DATETIME (a DATE at
+midnight, a TIMESTAMP in the session time zone, a string constant as
+MySQL reads it).
+
+- MICROSECOND to WEEK: the difference in microseconds, truncated toward
+  zero.
+- MONTH, QUARTER, YEAR: complete calendar months from the earlier value
+  to the later one, minus one when the later day of month is smaller, or
+  the same day at an earlier time; QUARTER and YEAR divide the months;
+  the sign at the end. `TIMESTAMPDIFF(MONTH, '2024-01-31', '2024-02-29')`
+  is 0, `'2024-03-31'` to `'2025-02-28'` is 10 (DuckDB's own date_diff /
+  date_sub give 1 and 11: not used).
+- Refused (`timestampdiff_argument`): TIME arguments (MySQL puts them on
+  the current date), strings that are not constants.
+
+### MySQL's warnings from queries run in DuckDB (since DWL-09 step 3a)
+
+Where MySQL computes a value with a warning (DATE_ADD beyond year 9999:
+NULL and 1441 "Datetime function: datetime field overflow"; more with the
+next steps), the query run in DuckDB raises it too:
+
+- the functions the plugin registers in DuckDB record the warning for
+  each row, under the DuckDB connection running the statement
+  (`mysql_warning()`);
+- when the statement ends, the plugin pushes them to the session with
+  MySQL's codes and texts: `SHOW WARNINGS` and `@@warning_count` as on
+  InnoDB (up to `max_error_count` kept, the rest counted);
+- the error log gets one Note line per such statement (the event, not
+  each warning), shown with `log_error_verbosity = 3`: `connection N: a
+  statement run in DuckDB raised K warnings, as MySQL would (first: ...)`.
+
+Differences: with several warnings their order can differ from InnoDB's
+(DuckDB reads rows in parallel); beyond `max_error_count` the warnings
+kept can be other rows' (the same total).
 
 ### When MySQL uses DuckDB: changing the thresholds
 
@@ -1789,7 +1828,7 @@ such a CHAR value then misses them).
   deleted rows at checkpoints.
 - A refresh after DDL reloads the whole table and pauses the applier for all
   tables while it runs.
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 58 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 59 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

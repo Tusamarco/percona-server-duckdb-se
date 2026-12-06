@@ -1,7 +1,7 @@
 # DWL#6: Query offload through the external executor
 
 **Closed for the POC (2026-11-28).** The SQL this worklog still refuses
-(window functions, ROLLUP, `_ci` LIKE, TIMESTAMPDIFF, GROUP_CONCAT, ...)
+(window functions, ROLLUP, `_ci` LIKE, TIMESTAMPDIFF, GROUP_CONCAT, ...; continued in DWL#9)
 continues in DWL#9, SQL coverage extension.
 
 Affects: Percona Server 9.7 — Status: steps 6a and 6b implemented, verified on the reference instance (6a 2026-11-12, 6b 2026-11-13); 6c-1, 6c-2 verified on the reference instance, 6c-3, 6d-1 and 6d-2 implemented, verified on a throwaway instance (2026-11-13); 6d-3 first release run done; types, DECIMAL overflow, LIKE, grouped CHAR and the function review implemented with MTR tests (2026-11-16/17); T1 parameters and variables, T2 DuckDB errors at the start of execution, JSON and spatial columns (2026-11-23); NOW() family, CAST / CONVERT, DATE_FORMAT, NOT EXISTS as anti join (2026-11-24), all with MTR tests; TPC-H 22 of 22 (since 2026-11-23)
@@ -1165,7 +1165,7 @@ only where the results match, with the guards listed. Tests:
 | ... to DATE | translated | DATE / DATETIME (earlier) |
 | CAST from strings, DOUBLE, TIMESTAMP, TIME; to BINARY, TIME, YEAR, JSON; `CONVERT(x USING cs)` | refused | MySQL's string-to-number rules (prefix, warnings) and DOUBLE printing differ; TIMESTAMP depends on the session time zone (T3 step 4) |
 | `DATE_FORMAT(d, 'format')` | translated (2026-11-24, T3) | constant format; each code from DuckDB parts as MySQL prints it: `%Y` (4 digits, year 0999 too), `%y %m %c %d %e %j %H %k %h %I %l %i %S %s %f %T %r %p %w`, names `%M %b %W %a` and `%D` (1st, 2nd, 11th) in English (`lc_time_names = en_US`), `%%` and any other `%x` as x. Refused: week codes `%U %u %V %v %X %x` (`default_week_format` / week rules), a trailing `%`, non-ASCII formats, TIMESTAMP arguments (session time zone), strings. The result has the connection's collation: GROUP BY and DISTINCT use the text directly for every translated format, ORDER BY for fixed-width numeric formats (`%Y-%m`, `%d %H:%i:%s.%f`; their bytes order as the collation does); a comparison with a constant follows the collation rules (refused for `_ci`) |
-| not reviewed yet | refused | STR_TO_DATE, TIMESTAMPDIFF, bit operators, REGEXP, JSON, STDDEV / VARIANCE, GROUP_CONCAT, window functions (translated since DWL#9 item 1, 2026-12-04 / 05) |
+| not reviewed yet | refused | STR_TO_DATE, bit operators, REGEXP, JSON, STDDEV / VARIANCE, GROUP_CONCAT, window functions (translated since DWL#9 item 1, 2026-12-04 / 05) |
 
 Also fixed during the review: string constants of these functions'
 arguments no longer take the date type of an enclosing comparison

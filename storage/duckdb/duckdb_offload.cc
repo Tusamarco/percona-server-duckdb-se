@@ -75,6 +75,8 @@
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
+#include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_mysql_functions.h"  // warnings
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_ident
 
@@ -174,6 +176,7 @@ class OffloadContext : public Secondary_engine_execution_context {
  public:
   ~OffloadContext() override {
     restore_optimizer_switch();
+    if (duck_conn_known) warnings_clear(duck_conn);  // never handed over
     if (!con) return;
     std::string ignored;
     try {
@@ -195,6 +198,10 @@ class OffloadContext : public Secondary_engine_execution_context {
   std::vector<Kind> kinds;
   std::string reason;
   bool executed{false};
+  // The DuckDB connection the statement runs on, as the functions that
+  // record MySQL's warnings see it (DWL#9 item 3); set at each run.
+  idx_t duck_conn{0};
+  bool duck_conn_known{false};
   std::unique_ptr<Lake::Connection> con;
   // A slot of duckdb_max_concurrent_queries, held until the statement ends
   // (destroyed after the DuckDB result above is released).
@@ -578,6 +585,38 @@ void report_duckdb_error(const std::string &msg) {
 
 // JOIN::override_executor_func: runs the whole statement in DuckDB and sends
 // the rows. Called once per query block; single-table queries have one.
+// A run of the statement starts: the warnings of an earlier run (a rerun
+// with fewer decimals, duckdb_decimal_overflow = ROUND) are forgotten.
+void start_warnings(OffloadContext *ctx, duckdb_connection c) {
+  ctx->duck_conn = connection_id(c);
+  ctx->duck_conn_known = true;
+  warnings_clear(ctx->duck_conn);
+}
+
+// The statement has sent its rows: the warnings MySQL would have raised
+// while computing them (DWL#9 item 3) go to the session, with MySQL's codes
+// and texts, and one Note line to the error log (the event, not each
+// warning). MySQL keeps max_error_count of them and counts the rest: we
+// push every recorded one, then the remainder (the same text), which the
+// session only counts.
+void push_warnings(THD *thd, OffloadContext *ctx) {
+  if (!ctx->duck_conn_known) return;
+  std::vector<OffloadWarning> kept;
+  const uint64_t total = warnings_take(ctx->duck_conn, &kept);
+  if (total == 0 || kept.empty()) return;
+  for (const OffloadWarning &w : kept)
+    push_warning(thd, Sql_condition::SL_WARNING, w.code, w.text.c_str());
+  for (uint64_t n = kept.size(); n < total; n++)
+    push_warning(thd, Sql_condition::SL_WARNING, kept.back().code,
+                 kept.back().text.c_str());
+  DUCKDB_LOG_INFO(
+      "connection %u: a statement run in DuckDB raised %llu warnings, as "
+      "MySQL would (first: %u %s)",
+      static_cast<unsigned>(thd->thread_id()),
+      static_cast<unsigned long long>(total), kept.front().code,
+      kept.front().text.substr(0, 200).c_str());
+}
+
 bool execute_offloaded(JOIN *join, Query_result *result) {
   THD *thd = join->thd;
   OffloadContext *ctx = context(thd);
@@ -652,7 +691,8 @@ bool execute_offloaded(JOIN *join, Query_result *result) {
     use_first = ctx->first_fetched;
     ctx->first_fetched = false;
   } else if (con->execute(
-          [&](duckdb_connection, std::string *e) {
+          [&](duckdb_connection c, std::string *e) {
+            start_warnings(ctx, c);
             if (duckdb_execute_prepared_streaming(ctx->stmt, &res) ==
                 DuckDBError) {
               const char *m = duckdb_result_error(&res);
@@ -716,6 +756,7 @@ bool execute_offloaded(JOIN *join, Query_result *result) {
         &ignored);
   }
   cleanup();
+  push_warnings(thd, ctx);
   g_offloaded++;  // run in DuckDB to the end
   g_offload_time_us += micros_since(started) + ctx->pre_run_us;
   return false;
@@ -909,7 +950,8 @@ bool optimize(THD *thd, LEX *lex) {
     auto timed = create_scope_guard(
         [&] { ctx->pre_run_us += micros_since(started); });
     return ctx->con->execute(
-        [ctx, &run_error](duckdb_connection, std::string *e) {
+        [ctx, &run_error](duckdb_connection c, std::string *e) {
+          start_warnings(ctx, c);
           if (duckdb_execute_prepared(ctx->stmt, &ctx->pre_result) ==
               DuckDBError) {
             const char *m = duckdb_result_error(&ctx->pre_result);
@@ -1029,7 +1071,8 @@ bool optimize(THD *thd, LEX *lex) {
     std::string err;
     const auto started = std::chrono::steady_clock::now();
     const bool failed = ctx->con->execute(
-        [ctx, simulate](duckdb_connection, std::string *e) {
+        [ctx, simulate](duckdb_connection c, std::string *e) {
+          start_warnings(ctx, c);
           if (duckdb_execute_prepared_streaming(ctx->stmt,
                                                 &ctx->stream_result) ==
               DuckDBError) {

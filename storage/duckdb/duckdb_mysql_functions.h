@@ -27,6 +27,10 @@
     mysql_locate(haystack VARCHAR, needle VARCHAR, start BIGINT,
       collation INTEGER) -> BIGINT: MySQL's LOCATE / INSTR / POSITION under
       the collation (its strstr), from the start position.
+    mysql_warning(code INTEGER, message VARCHAR) -> BOOLEAN: NULL; records
+      the warning MySQL would raise for this row under the DuckDB
+      connection running the statement (warnings_take() hands them to the
+      session when the statement ends). Volatile.
 
   Registered once when the lake opens: DuckDB keeps them in its system
   catalog, visible to every connection, not stored in the file. They run
@@ -38,7 +42,9 @@
 #ifndef STORAGE_DUCKDB_DUCKDB_MYSQL_FUNCTIONS_H_
 #define STORAGE_DUCKDB_DUCKDB_MYSQL_FUNCTIONS_H_
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "duckdb.h"
 
@@ -48,6 +54,26 @@ namespace duckdb_se {
     level of wildcmp (about 128 bytes of stack), with no stack check
     outside MySQL's threads. */
 constexpr size_t kMaxLikeWildcards = 256;
+
+/** A warning MySQL would raise, recorded while DuckDB runs a statement. */
+struct OffloadWarning {
+  unsigned code;
+  std::string text;
+};
+
+/** The warnings kept per statement: MySQL keeps at most max_error_count
+    (65535 at most); beyond, only the count grows. */
+constexpr size_t kMaxKeptWarnings = 65535;
+
+/** Forgets the warnings recorded under a DuckDB connection (before a run). */
+void warnings_clear(idx_t connection);
+
+/** Moves the warnings recorded under a DuckDB connection to out (at most
+    kMaxKeptWarnings) and returns how many were recorded in all. */
+uint64_t warnings_take(idx_t connection, std::vector<OffloadWarning> *out);
+
+/** The DuckDB connection id (as functions see it at bind). */
+idx_t connection_id(duckdb_connection con);
 
 /** Registers the functions on the lake's database (through con). true on
     error. */

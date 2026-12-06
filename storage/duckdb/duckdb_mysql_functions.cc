@@ -16,7 +16,10 @@
 #include "storage/duckdb/duckdb_mysql_functions.h"
 
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "my_sys.h"  // get_charset, get_charset_by_csname
 #include "mysql/strings/m_ctype.h"
@@ -25,6 +28,80 @@
 namespace duckdb_se {
 
 namespace {
+
+// ---- Warning registry (DWL#9 item 3) ------------------------------------
+// The warnings MySQL would raise while computing a value (a date out of
+// range, a string that does not parse), recorded by the functions below
+// under the DuckDB connection that runs the statement, and handed to the
+// statement's session when it ends (duckdb_offload.cc). One map under a
+// mutex: the functions run in DuckDB's worker threads.
+struct ConnectionWarnings {
+  std::vector<OffloadWarning> kept;  // at most kMaxKeptWarnings
+  uint64_t total = 0;
+};
+std::mutex g_warnings_mutex;
+std::map<idx_t, ConnectionWarnings> g_warnings;
+
+void record_warning(idx_t connection, unsigned code, std::string text) {
+  std::lock_guard<std::mutex> lock(g_warnings_mutex);
+  ConnectionWarnings &w = g_warnings[connection];
+  w.total++;
+  if (w.kept.size() < kMaxKeptWarnings)
+    w.kept.push_back(OffloadWarning{code, std::move(text)});
+}
+
+// Bind: the connection that runs the statement, kept for the rows.
+void bind_connection(duckdb_bind_info info) {
+  duckdb_client_context context = nullptr;
+  duckdb_scalar_function_get_client_context(info, &context);
+  auto *id = new (std::nothrow) idx_t(
+      context != nullptr ? duckdb_client_context_get_connection_id(context)
+                         : 0);
+  if (context != nullptr) duckdb_destroy_client_context(&context);
+  if (id == nullptr) {
+    duckdb_scalar_function_bind_set_error(info, "out of memory");
+    return;
+  }
+  duckdb_scalar_function_set_bind_data(
+      info, id, [](void *p) { delete static_cast<idx_t *>(p); });
+  // DuckDB copies expressions (filters pushed down, plans reused): without
+  // a copy callback the copy has no bind data.
+  duckdb_scalar_function_set_bind_data_copy(info, [](void *p) -> void * {
+    return new (std::nothrow) idx_t(*static_cast<idx_t *>(p));
+  });
+}
+
+// mysql_warning(code INTEGER, message VARCHAR) -> BOOLEAN: NULL for each
+// row, and the warning recorded once for each row it is called for (the
+// generator calls it only for the rows where MySQL raises the warning:
+// the THEN branch of a CASE). Volatile: never folded to a constant.
+void mysql_warning(duckdb_function_info info, duckdb_data_chunk input,
+                   duckdb_vector output) {
+  const idx_t rows = duckdb_data_chunk_get_size(input);
+  const auto *bound =
+      static_cast<idx_t *>(duckdb_scalar_function_get_bind_data(info));
+  if (bound == nullptr) {
+    duckdb_scalar_function_set_error(info, "mysql_warning: no connection");
+    return;
+  }
+  const idx_t connection = *bound;
+  duckdb_vector codes = duckdb_data_chunk_get_vector(input, 0);
+  duckdb_vector texts = duckdb_data_chunk_get_vector(input, 1);
+  auto *code = static_cast<int32_t *>(duckdb_vector_get_data(codes));
+  auto *text = static_cast<duckdb_string_t *>(duckdb_vector_get_data(texts));
+  duckdb_vector_ensure_validity_writable(output);
+  uint64_t *out_valid = duckdb_vector_get_validity(output);
+  try {
+    for (idx_t r = 0; r < rows; r++) {
+      duckdb_validity_set_row_invalid(out_valid, r);
+      const char *t = duckdb_string_t_data(&text[r]);
+      record_warning(connection, static_cast<unsigned>(code[r]),
+                     std::string(t, duckdb_string_t_length(text[r])));
+    }
+  } catch (...) {
+    duckdb_scalar_function_set_error(info, "mysql_warning: out of memory");
+  }
+}
 
 // The copy's text is UTF-8: these character sets have the same bytes
 // (utf8mb3 values are a subset of UTF-8, ascii of both).
@@ -284,6 +361,30 @@ void mysql_locate(duckdb_function_info info, duckdb_data_chunk input,
 
 }  // namespace
 
+void warnings_clear(idx_t connection) {
+  std::lock_guard<std::mutex> lock(g_warnings_mutex);
+  g_warnings.erase(connection);
+}
+
+uint64_t warnings_take(idx_t connection, std::vector<OffloadWarning> *out) {
+  std::lock_guard<std::mutex> lock(g_warnings_mutex);
+  auto it = g_warnings.find(connection);
+  if (it == g_warnings.end()) return 0;
+  const uint64_t total = it->second.total;
+  *out = std::move(it->second.kept);
+  g_warnings.erase(it);
+  return total;
+}
+
+idx_t connection_id(duckdb_connection con) {
+  duckdb_client_context context = nullptr;
+  duckdb_connection_get_client_context(con, &context);
+  if (context == nullptr) return 0;
+  const idx_t id = duckdb_client_context_get_connection_id(context);
+  duckdb_destroy_client_context(&context);
+  return id;
+}
+
 bool register_mysql_functions(duckdb_connection con, std::string *err) {
   duckdb_logical_type varchar = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
   duckdb_logical_type blob = duckdb_create_logical_type(DUCKDB_TYPE_BLOB);
@@ -324,13 +425,25 @@ bool register_mysql_functions(duckdb_connection con, std::string *err) {
            duckdb_register_scalar_function(con, locate) == DuckDBError;
   duckdb_destroy_scalar_function(&locate);
 
+  duckdb_scalar_function warning = duckdb_create_scalar_function();
+  duckdb_scalar_function_set_name(warning, "mysql_warning");
+  duckdb_scalar_function_add_parameter(warning, integer);
+  duckdb_scalar_function_add_parameter(warning, varchar);
+  duckdb_scalar_function_set_return_type(warning, boolean);
+  duckdb_scalar_function_set_bind(warning, bind_connection);
+  duckdb_scalar_function_set_volatile(warning);
+  duckdb_scalar_function_set_function(warning, mysql_warning);
+  failed = failed ||
+           duckdb_register_scalar_function(con, warning) == DuckDBError;
+  duckdb_destroy_scalar_function(&warning);
+
   duckdb_destroy_logical_type(&varchar);
   duckdb_destroy_logical_type(&blob);
   duckdb_destroy_logical_type(&integer);
   duckdb_destroy_logical_type(&boolean);
   duckdb_destroy_logical_type(&bigint);
   if (failed) *err = "cannot register the DuckDB functions mysql_like, mysql_weight, "
-                     "mysql_locate";
+                     "mysql_locate, mysql_warning";
   return failed;
 }
 

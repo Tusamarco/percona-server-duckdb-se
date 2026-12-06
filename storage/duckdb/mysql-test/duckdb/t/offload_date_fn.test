@@ -1,0 +1,84 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#9 item 3, compared with InnoDB. Step 3a (2026-12-05): TIMESTAMPDIFF
+# with MySQL's algorithm (complete calendar months, the microsecond
+# difference truncated toward zero), and MySQL's warnings raised by the
+# statements run in DuckDB (DATE_ADD beyond year 9999: 1441).
+--source ../include/have_duckdb.inc
+CREATE TABLE dp (id INT PRIMARY KEY, a DATETIME(6), b DATETIME(6), d DATE,
+  ts TIMESTAMP(6) NULL, tm TIME) SECONDARY_ENGINE = duckdb;
+INSERT INTO dp VALUES
+  (1, '2024-01-31 00:00:00', '2024-02-01 00:00:00', '2024-01-31', '2024-01-31 23:30:00', '10:00:00'),
+  (2, '2024-01-31 00:00:00', '2024-02-29 00:00:00', '2024-02-29', '2024-02-29 22:00:00', '11:00:00'),
+  (3, '2024-03-31 12:00:00', '2025-02-28 12:00:00', '2025-02-28', '2024-03-31 01:00:00', NULL),
+  (4, '2023-05-10 12:00:00', '2024-05-10 08:00:00', '2024-05-10', '2024-04-30 23:59:59', '00:00:00'),
+  (5, '2024-05-10 08:00:00', '2023-05-10 12:00:00', '2023-05-10', '2023-12-31 22:00:00', '23:59:59'),
+  (6, '2020-02-29 00:00:00', '2024-02-28 23:59:59.999999', '2024-02-28', '2024-01-01 00:00:00', '01:00:00'),
+  (7, '2024-01-01 00:00:00.500000', '2024-01-01 00:00:00.400000', NULL, NULL, NULL),
+  (8, '2024-12-31 23:59:59.999999', '2025-01-01 00:00:00', '2025-01-01', '2024-02-28 06:00:00', '02:00:00'),
+  (9, '1999-12-31 00:00:00', '2024-06-15 18:45:30.250000', '1999-12-31', '1999-12-31 23:00:00', '03:00:00'),
+  (10, NULL, '2024-01-01 00:00:00', '2024-01-01', '2024-01-01 12:00:00', '04:00:00'),
+  (11, '2024-02-29 10:00:00', '2025-02-28 10:00:00', '2025-03-01', '2025-02-28 10:00:00', '05:00:00'),
+  (12, '2024-08-31 00:00:00', '2024-06-30 00:00:00', '2024-06-30', '2024-08-31 00:00:00', '06:00:00');
+ALTER TABLE dp SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # TIMESTAMPDIFF: months, quarters, years (calendar rule, sign, edges)
+--let $query= SELECT id, TIMESTAMPDIFF(MONTH, a, b) AS m, TIMESTAMPDIFF(QUARTER, a, b) AS q, TIMESTAMPDIFF(YEAR, a, b) AS y, TIMESTAMPDIFF(MONTH, b, a) AS m_neg FROM dp ORDER BY id
+--source ../include/duckdb_compare.inc
+--echo # TIMESTAMPDIFF: weeks to microseconds (truncated toward zero)
+--let $query= SELECT id, TIMESTAMPDIFF(WEEK, a, b) AS w, TIMESTAMPDIFF(DAY, a, b) AS d, TIMESTAMPDIFF(HOUR, a, b) AS h, TIMESTAMPDIFF(MINUTE, b, a) AS mi FROM dp ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, TIMESTAMPDIFF(SECOND, a, b) AS s, TIMESTAMPDIFF(MICROSECOND, a, b) AS us, TIMESTAMPDIFF(SECOND, b, a) AS s_neg FROM dp ORDER BY id
+--source ../include/duckdb_compare.inc
+--echo # DATE and DATETIME mixed, string constants read by MySQL, in WHERE and GROUP BY
+--let $query= SELECT id, TIMESTAMPDIFF(MONTH, d, b) AS m, TIMESTAMPDIFF(DAY, '2024-01-31', d) AS dd, TIMESTAMPDIFF(MONTH, '2024-01-31 12:00', a) AS mc, TIMESTAMPDIFF(YEAR, d, '2025-02-28') AS yc FROM dp ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT TIMESTAMPDIFF(YEAR, a, b) AS y, COUNT(*) AS n FROM dp WHERE TIMESTAMPDIFF(DAY, a, b) > -400 GROUP BY TIMESTAMPDIFF(YEAR, a, b) ORDER BY y
+--source ../include/duckdb_compare.inc
+--echo # TIMESTAMP in the session time zone
+SET SESSION time_zone = '+05:30';
+--let $query= SELECT id, TIMESTAMPDIFF(MONTH, ts, b) AS m, TIMESTAMPDIFF(HOUR, ts, a) AS h, TIMESTAMPDIFF(DAY, d, ts) AS dd FROM dp ORDER BY id
+--source ../include/duckdb_compare.inc
+SET SESSION time_zone = DEFAULT;
+--echo # Refused: TIME arguments (MySQL puts them on the current date)
+SET SESSION use_secondary_engine = FORCED;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, TIMESTAMPDIFF(HOUR, tm, a) FROM dp ORDER BY id;
+SET SESSION use_secondary_engine = ON;
+
+--echo # Warnings: DATE_ADD beyond year 9999 is NULL with warning 1441, in DuckDB too
+SET SESSION use_secondary_engine = OFF;
+SELECT id, DATE_ADD(a, INTERVAL 7990 YEAR) AS far FROM dp WHERE id IN (1, 6, 9) ORDER BY id;
+SHOW WARNINGS;
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, DATE_ADD(a, INTERVAL 7990 YEAR) AS far FROM dp WHERE id IN (1, 6, 9) ORDER BY id;
+SHOW WARNINGS;
+SELECT @@warning_count AS after_select;
+--echo # In a WHERE (DuckDB copies filter expressions: the warning still counted)
+SET SESSION use_secondary_engine = OFF;
+SELECT id FROM dp WHERE DATE_ADD(a, INTERVAL 7990 YEAR) IS NULL AND a IS NOT NULL ORDER BY id;
+SELECT @@warning_count AS innodb_warnings;
+SET SESSION use_secondary_engine = FORCED;
+SELECT id FROM dp WHERE DATE_ADD(a, INTERVAL 7990 YEAR) IS NULL AND a IS NOT NULL ORDER BY id;
+SELECT @@warning_count AS duckdb_warnings;
+--echo # No warning where no row overflows
+SELECT id, DATE_ADD(d, INTERVAL 1 YEAR) AS next_year FROM dp WHERE id < 3 ORDER BY id;
+SHOW WARNINGS;
+SET SESSION use_secondary_engine = ON;
+
+DROP TABLE dp;
+--source ../include/cleanup.inc

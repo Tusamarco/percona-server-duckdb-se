@@ -682,7 +682,7 @@ clustered delete). Phase 4 done 2026-11-29: the replicated mode.
 - Resource limits: `duckdb_memory_limit` and `duckdb_threads` are mandatory and dynamic.
 - DDL on a base table without history invalidates the secondary copy and requires a reload; with history, see Durability of the history.
 - Observability (implemented): 51 status variables (2026-11-29; applier state and position, applied position and GTID, batches, changes, pieces, purges and archived rows, DDL refreshes / renames / failures, offloaded and refused queries with the last reason, guard counters, executor pool) and `INFORMATION_SCHEMA.DUCKDB_TABLES`; the optimizer trace and EXPLAIN notes for offload. Since 2026-11-20 also the apply lag in seconds and in bytes across files, a numeric applier state, DuckDB memory and spill, the total offloaded query time, and a PMM / Grafana dashboard with custom queries (`monitoring/`). Still to do: time split between decode and commit, lake size on disk (Phased plan, phase 3).
-- Testing (implemented): MTR suite `duckdb` (58 tests on 2026-12-04, one with a source and a replica: plugin, applier, history, guard, super_read_only, foreign keys, transactions, DECIMAL overflow, LIKE, grouped CHAR, functions, INFORMATION_SCHEMA, cached tables, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (43); manual tests for restarts, replicas, semi-sync, relocation and performance (`manual-test-plan.md`).
+- Testing (implemented): MTR suite `duckdb` (59 tests on 2026-12-05, one with a source and a replica: plugin, applier, history, guard, super_read_only, foreign keys, transactions, DECIMAL overflow, LIKE, grouped CHAR, functions, INFORMATION_SCHEMA, cached tables, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (43); manual tests for restarts, replicas, semi-sync, relocation and performance (`manual-test-plan.md`).
 
 ## Build and source integration
 
@@ -900,7 +900,7 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | String functions | partial | CHAR_LENGTH, LENGTH (UTF-8 charsets), SUBSTRING, LEFT, RIGHT, CONCAT, CONCAT_WS, TRIM (spaces / one character), REPLACE, REVERSE, LPAD, RPAD, INSTR, LOCATE, POSITION (binary collations 2026-11-17; every collation and LOCATE's start position through `mysql_locate()`, MySQL's strstr in DuckDB, DWL#9 2d, 2026-12-04); `x COLLATE c` (the text of x, the collation c for what compares it, DWL#9 2026-12-04); refused: UPPER, LOWER (case mapping differs), ASCII; not reviewed: REGEXP, SOUNDEX, FORMAT, ... |
 | Date parts: YEAR, MONTH, DAYOFMONTH, DAYOFYEAR, QUARTER, DAYOFWEEK, WEEKDAY, HOUR, MINUTE, SECOND, DATE of DATE / DATETIME | done | 6b |
 | EXTRACT(unit FROM ...) | done | 2026-11-17, every unit but WEEK (default_week_format) |
-| Date arithmetic on columns | partial | `d +/- INTERVAL n unit`, DATE_ADD / SUB, ADDDATE / SUBDATE, DATEDIFF, TO_DAYS, LAST_DAY, DAYNAME / MONTHNAME (en_US) (2026-11-17); missing: TIMESTAMPDIFF, multi-part units |
+| Date arithmetic on columns | partial | `d +/- INTERVAL n unit`, DATE_ADD / SUB, ADDDATE / SUBDATE, DATEDIFF, TO_DAYS, LAST_DAY, DAYNAME / MONTHNAME (en_US) (2026-11-17); TIMESTAMPDIFF with MySQL's calendar rule, and MySQL's warnings raised from DuckDB (DATE_ADD overflow 1441) (DWL#9 3a, 2026-12-05); missing: multi-part units (3b), STR_TO_DATE (3c) |
 | NOW() / CURRENT_TIMESTAMP, CURDATE() / CURRENT_DATE, CURTIME(), UTC_TIMESTAMP / UTC_DATE / UTC_TIME, UNIX_TIMESTAMP() | done | 2026-11-24 (T3): the value MySQL fixed at the start of the statement, sent as a typed literal (so `SET TIMESTAMP` and the session time zone apply); a DATE column compared with NOW() compares as DATETIME as in MySQL; SYSDATE() refused (it changes during the statement); MTR `offload_now` |
 | DATE_FORMAT | partial | 2026-11-24 (T3): built code by code from DuckDB date parts (English names, `lc_time_names = en_US`); week codes `%U %u %V %v %X %x` refused; DATE / DATETIME arguments (TIMESTAMP: step 4). GROUP BY and DISTINCT on any translated format, ORDER BY on fixed-width numeric formats (`%Y-%m-%d`), on the text directly: one format gives one spelling of each value, so the collation compares them as their bytes. Comparisons with constants still refused (collation). MTR `offload_date_format` |
 | STR_TO_DATE | missing | |
@@ -1245,7 +1245,7 @@ Needed for general availability:
 | Packaging | One tarball; plugin size (about 1.5 GB with debug info, stripped release); ICU symbol clash between the server (ICU 77) and DuckDB's icu extension (hidden visibility, to test) | missing (DWL#21) |
 | Security and compliance | Encryption (designed, keyring component), erasure requests against history copies (a purge keeps the personal data), privileges reviewed | designed (DWL#19, DWL#17) |
 | Upgrade policy | DuckDB version upgrades and the storage format of the lake file (the one-time DuckLake migration exists since 2026-11-25) | missing (DWL#22) |
-| CI | MTR suite in CI, Clang build, ASAN / UBSAN runs of the applier and the offload | missing (MTR suite exists, 58 tests; 43 unit tests) (DWL#15) |
+| CI | MTR suite in CI, Clang build, ASAN / UBSAN runs of the applier and the offload | missing (MTR suite exists, 59 tests; 43 unit tests) (DWL#15) |
 | Documentation | Operations guide (sizing, monitoring, failure scenarios), beyond HOWTO and TUTORIAL | partial (DWL#23) |
 
 ### SQL gaps by priority
@@ -1260,7 +1260,7 @@ The work on them is DWL#9, SQL coverage extension (2026-11-28).
 | Done | Window functions | In most modern analytic queries | done 2026-12-04 / 05 (DWL#9 1a to 1c): ranking, aggregates over a window, LEAD / LAG, FIRST / LAST / NTH_VALUE, ROWS / RANGE frames with INTERVAL |
 | Done / partial | CAST / CONVERT | 2026-11-24: numbers and dates; string, DOUBLE and TIMESTAMP sources still refused | medium (MySQL conversion rules, truncation) |
 | Done / partial | DATE_FORMAT, NOW() / CURRENT_DATE in expressions | 2026-11-24: done (week codes, TIMESTAMP arguments refused) | medium |
-| High | TIMESTAMPDIFF, STR_TO_DATE | Reports compute intervals and parse dates | medium |
+| High / partial | TIMESTAMPDIFF, STR_TO_DATE | Reports compute intervals and parse dates | TIMESTAMPDIFF done 2026-12-05 (DWL#9 3a); multi-part intervals (3b) and STR_TO_DATE (3c) next |
 | Done / partial | Functions on TIMESTAMP columns | 2026-11-26: UTC and fixed-offset session zones; named zones still refused | medium (session time zone, as for constants) |
 | Medium | LIKE and string functions on `_ci` / non-binary collations | Most schemas use `utf8mb4_0900_ai_ci` | in progress (DWL#9 item 2): LIKE and string expressions (comparisons, IN, GROUP BY, ORDER BY, MIN / MAX, simple CASE, IN subqueries) done 2026-12-01, DISTINCT and set operations, INSTR / LOCATE / POSITION done 2026-12-04: item 2 complete; UPPER / LOWER are item 10 |
 | Medium | ROLLUP / GROUPING SETS / GROUPING() | Report subtotals | medium |

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "my_time.h"
+#include "sql/derror.h"  // ER_THD_NONCONST
 #include "sql/item_timefunc.h"  // Item_extract, Item_func_add_interval
 #include "sql/mysqld.h"         // system_time_zone_dst_on / _off
 #include "sql/sql_class.h"
@@ -631,6 +632,20 @@ bool Generator::temporal_arg(Item *item, std::string *out) {
                              : MYSQL_TYPE_DATETIME,
                          out);
   return expr(a, out);
+}
+
+// The call of mysql_warning() that records MySQL's warning `code` with its
+// message formatted as MySQL formats it (one %s argument), for the rows the
+// expression is evaluated on (DWL#9 item 3).
+static std::string warning_sql(THD *thd, unsigned code, const char *arg) {
+  char msg[MYSQL_ERRMSG_SIZE];
+  snprintf(msg, sizeof(msg), ER_THD_NONCONST(thd, code), arg);
+  std::string quoted;
+  for (const char *p = msg; *p != '\0'; p++) {
+    if (*p == '\'') quoted += '\'';
+    quoted += *p;
+  }
+  return "mysql_warning(" + std::to_string(code) + ", '" + quoted + "')";
 }
 
 // The OVER clause of a window function (DWL#9 item 1), from MySQL's
@@ -1709,9 +1724,92 @@ bool Generator::function(Item_func *fn, std::string *out) {
     const std::string typed =
         fn->data_type() == MYSQL_TYPE_DATE ? "CAST(" + v + " AS DATE)" : v;
     // MySQL computes down to year 0 (0000-01-01) and gives NULL before it
-    // or from year 10000 (DuckDB's year 0 is 1 BC).
+    // or from year 10000 (DuckDB's year 0 is 1 BC), with its warning 1441
+    // for each such row (DWL#9 item 3: raised through mysql_warning()).
     *out = "(CASE WHEN date_part('year', " + v + ") < 0 OR date_part('year', " +
-           v + ") > 9999 THEN NULL ELSE " + typed + " END)";
+           v + ") > 9999 THEN CAST(" +
+           warning_sql(m_thd, ER_DATETIME_FUNCTION_OVERFLOW, "datetime") +
+           " AS " + (fn->data_type() == MYSQL_TYPE_DATE ? "DATE" : "TIMESTAMP") +
+           ") ELSE " + typed + " END)";
+    return false;
+  }
+  if (name == "timestampdiff") {
+    // TIMESTAMPDIFF(unit, a, b) as MySQL computes it
+    // (Item_func_timestamp_diff::val_int; DWL#9 item 3): both values as
+    // DATETIME (a TIMESTAMP in the session time zone, a constant as MySQL
+    // reads it). Up to WEEK: the microsecond difference, truncated toward
+    // zero. MONTH, QUARTER, YEAR: complete calendar months from the earlier
+    // to the later value (minus one when the later day of month is
+    // smaller, or the same day at an earlier time), with the sign at the
+    // end. Not DuckDB's date_diff (boundaries) or date_sub (its own month
+    // end rule): 2024-01-31 to 2024-02-29 is 0 months in MySQL, 1 there.
+    const interval_type unit =
+        down_cast<Item_func_timestamp_diff *>(fn)->intervaltype();
+    std::string a, b;
+    for (int i = 0; i < 2; i++) {
+      Item *x = args[i]->real_item();
+      std::string &e = i == 0 ? a : b;
+      // DATE, DATETIME, TIMESTAMP; another constant (a string) as MySQL
+      // reads it. TIME (MySQL puts it on the current date) and strings
+      // that are not constants: refused.
+      const enum_field_types t = x->data_type();
+      const bool temporal =
+          is_date_or_datetime(t) || t == MYSQL_TYPE_TIMESTAMP;
+      if (t == MYSQL_TYPE_TIME || (!temporal && !is_constant(x)))
+        return refuse("timestampdiff_argument");
+      if (!temporal) {
+        // A string or number constant: MySQL's own reading of it.
+        if (x->is_null()) {
+          *out = "CAST(NULL AS BIGINT)";
+          return false;
+        }
+        if (typed_literal(x, MYSQL_TYPE_DATETIME, &e)) return true;
+      } else if (temporal_arg(x, &e)) {
+        return true;
+      }
+      e = "CAST(" + e + " AS TIMESTAMP)";
+    }
+    static const long long per_unit[] = {
+        0, 0, 0, 604800000000LL, 86400000000LL, 3600000000LL, 60000000LL,
+        1000000LL, 1LL};  // WEEK .. MICROSECOND
+    if (unit >= INTERVAL_WEEK && unit <= INTERVAL_MICROSECOND) {
+      const std::string us = "(epoch_us(" + b + ") - epoch_us(" + a + "))";
+      *out = "(sign(" + us + ") * (abs(" + us + ") // " +
+             std::to_string(per_unit[unit]) + "))";
+      return false;
+    }
+    if (unit != INTERVAL_YEAR && unit != INTERVAL_QUARTER &&
+        unit != INTERVAL_MONTH)
+      return refuse("timestampdiff_unit");
+    const std::string beg = "least(" + a + ", " + b + ")";
+    const std::string end = "greatest(" + a + ", " + b + ")";
+    const auto part = [](const char *f, const std::string &x) {
+      return std::string(f) + "(" + x + ")";
+    };
+    const auto secs = [&](const std::string &x) {
+      return "(hour(" + x + ") * 3600 + minute(" + x + ") * 60 + second(" + x +
+             "))";
+    };
+    const auto frac = [&](const std::string &x) {
+      return "(microsecond(" + x + ") % 1000000)";
+    };
+    const std::string yb = part("year", beg), ye = part("year", end);
+    const std::string mb = part("month", beg), me = part("month", end);
+    const std::string db = part("day", beg), de = part("day", end);
+    const std::string before =  // the later month / day comes earlier in the year
+        "(" + me + " < " + mb + " OR (" + me + " = " + mb + " AND " + de +
+        " < " + db + "))";
+    const std::string months =
+        "(12 * (" + ye + " - " + yb + " - CASE WHEN " + before +
+        " THEN 1 ELSE 0 END) + CASE WHEN " + before + " THEN 12 - (" + mb +
+        " - " + me + ") ELSE " + me + " - " + mb + " END - CASE WHEN " + de +
+        " < " + db + " THEN 1 WHEN " + de + " = " + db + " AND (" + secs(end) +
+        " < " + secs(beg) + " OR (" + secs(end) + " = " + secs(beg) + " AND " +
+        frac(end) + " < " + frac(beg) + ")) THEN 1 ELSE 0 END)";
+    const std::string per =
+        unit == INTERVAL_YEAR ? "12" : unit == INTERVAL_QUARTER ? "3" : "1";
+    *out = "(CASE WHEN " + b + " < " + a + " THEN -1 ELSE 1 END * (" + months +
+           " // " + per + "))";
     return false;
   }
   if (name == "to_days") {

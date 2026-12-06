@@ -802,6 +802,51 @@ Not yet in DuckDB (they run on InnoDB): an INTERVAL of two units
 that MySQL would print as the text of a DOUBLE or of fractional seconds;
 JSON_ARRAYAGG / JSON_OBJECTAGG over a window (with the JSON functions).
 
+### 4.10 Date differences, and MySQL's warnings
+
+TIMESTAMPDIFF runs in DuckDB with MySQL's own rules (since DWL-09 step
+3a). Up to WEEK it counts elapsed time; MONTH, QUARTER and YEAR count
+complete calendar months, MySQL's way: a month is complete only when the
+later day of month is not smaller (Jan 31 to Feb 29 is 0 months, although
+DATE_ADD of one month to Jan 31 gives Feb 29):
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+SELECT TIMESTAMPDIFF(MONTH, '2024-01-31', '2024-02-29') AS jan31_feb29,
+       TIMESTAMPDIFF(MONTH, '2024-01-31', '2024-03-01') AS jan31_mar1,
+       TIMESTAMPDIFF(DAY,   '2024-01-31', '2024-03-01') AS days
+FROM orders WHERE id = 1;
+-- 0  1  30
+
+-- Orders by age, in 30-day buckets
+SELECT TIMESTAMPDIFF(DAY, placed_at, '2024-07-01') DIV 30 AS age_bucket,
+       COUNT(*) AS n, SUM(amount) AS total
+FROM orders GROUP BY age_bucket ORDER BY age_bucket LIMIT 4;
+-- 0 81120 4057136.00, 1 43200 2163460.00, ...
+```
+
+The second query takes 0.02 s in DuckDB against 0.39 s on InnoDB
+(release build, 2026-12-05).
+
+Where MySQL gives NULL with a warning, a query run in DuckDB raises the
+same warning (since step 3a): `SHOW WARNINGS` shows MySQL's code and
+text, and the error log gets one Note line per such statement
+(`log_error_verbosity = 3`):
+
+```sql
+SELECT id, DATE_ADD(placed_at, INTERVAL 7976 YEAR) AS far
+FROM orders WHERE id IN (1, 300000) ORDER BY id;
+-- 1  NULL
+-- 300000  NULL
+SHOW WARNINGS;
+-- Warning 1441 Datetime function: datetime field overflow   (twice)
+SET SESSION use_secondary_engine = ON;
+```
+
+With several warnings their order can differ from InnoDB's (DuckDB reads
+rows in parallel); the warnings are the same.
+
 ---
 
 ## 5. Changes: how DuckDB follows InnoDB
@@ -1714,7 +1759,8 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   (also DISTINCT), arithmetic and exact decimal division, CASE / IF /
   IFNULL / COALESCE / NULLIF, LIKE (every collation, MySQL's rules: 4.6), EXTRACT and date
   parts, DATE_ADD / DATE_SUB / INTERVAL arithmetic, DATEDIFF, TO_DAYS,
-  LAST_DAY, FLOOR / CEILING / SIGN / TRUNCATE / SQRT / LN / LOG,
+  TIMESTAMPDIFF (4.10), LAST_DAY, FLOOR / CEILING / SIGN / TRUNCATE / SQRT
+  / LN / LOG,
   GREATEST / LEAST, CONCAT / CONCAT_WS, SUBSTRING / LEFT / RIGHT, TRIM,
   REPLACE, REVERSE, LPAD / RPAD, INSTR / LOCATE, CHAR_LENGTH / LENGTH,
   CAST / CONVERT of numbers and dates, DATE_FORMAT with a constant format,

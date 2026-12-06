@@ -39,8 +39,8 @@ incomplete when the later day of month is smaller (29 < 31), even when
 it is the last day of the month. So MySQL's TIMESTAMPDIFF disagrees with
 MySQL's own DATE_ADD: one month after Jan 31 is Feb 29, yet Jan 31 to
 Feb 29 is "0 months". DuckDB's rule agrees with DATE_ADD.
-What we do: MySQL's algorithm written out in SQL (DWL-09 item 3, design).
-Verified 2026-12-05.
+What we do: MySQL's algorithm written out in SQL (DWL-09 step 3a).
+Verified 2026-12-05; MTR `offload_date_fn`.
 
 ### Hours between two TIMESTAMPs: wall clock, not elapsed time
 
@@ -65,9 +65,21 @@ default of another type), the query stays on InnoDB. Verified 2026-12-05.
 ### Date arithmetic beyond the calendar
 
 MySQL computes dates down to year 0 (0000-01-01) and gives NULL before
-it or from year 10000; DuckDB's year 0 is 1 BC and it goes further. What
-we do: the result checked against MySQL's range, NULL outside.
-MTR `offload_time`, `offload_6b` (DATE_ADD).
+it or from year 10000, with warning 1441 "Datetime function: datetime
+field overflow" for each such row; DuckDB's year 0 is 1 BC and it goes
+further. What we do: the result checked against MySQL's range, NULL
+outside, and MySQL's warning raised for each such row from inside DuckDB
+(DWL-09 step 3a). Verified 2026-12-05; MTR `offload_date_fn`.
+
+### Warnings: same rows is not enough
+
+MySQL attaches warnings to values it computes with a loss (a date out of
+range, a string that does not parse). DuckDB has no warnings. What we do:
+the functions the plugin registers in DuckDB record MySQL's warning for
+each row; when the statement ends the plugin hands them to the session
+with MySQL's codes and texts (`SHOW WARNINGS`, `@@warning_count`) and
+writes one Note line to the error log. Only their order can differ
+(DuckDB reads in parallel). MTR `offload_date_fn`.
 
 ### STR_TO_DATE is lenient
 

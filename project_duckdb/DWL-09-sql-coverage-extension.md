@@ -27,7 +27,7 @@ InnoDB today.
 |---|---|---|---|---|
 | 1 | Window functions: ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames | high | Beta | ordering and peers under MySQL collations (weight columns), NULL ordering, frame semantics; **done: 1a, 1b 2026-12-04, 1c 2026-12-05** (JSON_ARRAYAGG / JSON_OBJECTAGG over a window with item 11, two-unit intervals with item 3) |
 | 2 | LIKE and string functions on `_ci` and other non-binary collations; GROUP BY a string expression, IN, DISTINCT / UNION DISTINCT on such strings | high | Beta | most schemas use `utf8mb4_0900_ai_ci`; may stay partial |
-| 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules |
+| 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **3a (TIMESTAMPDIFF, warnings) done 2026-12-05** |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
 | 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering |
 | 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning |
@@ -343,7 +343,7 @@ analytic set extended with a few ranking queries.
 - Item 1 is complete apart from JSON_ARRAYAGG / JSON_OBJECTAGG over a
   window (with item 11) and two-unit intervals (with item 3).
 
-### Item 3: TIMESTAMPDIFF, STR_TO_DATE, intervals (design note, 2026-12-05, for Marco's review)
+### Item 3: TIMESTAMPDIFF, STR_TO_DATE, intervals (design note, 2026-12-05, agreed by Marco the same day)
 
 #### TIMESTAMPDIFF(unit, a, b)
 
@@ -412,20 +412,41 @@ month's end), every other unit as one exact number of microseconds. A
 non-constant interval keeps today's rule (an integer column of one unit),
 otherwise refused.
 
-#### Warnings
+#### Warnings (decided with Marco: raised, not dropped)
 
-MySQL raises warnings where these functions give NULL (a string that
-does not parse, a date out of range); DuckDB cannot raise them, so the
-offloaded query gives the same rows without the warnings. The plugin
-already behaves so for DATE_ADD beyond year 9999. In a SELECT warnings
-never change the rows (strict mode turns them into errors only for
-writes, which never run in DuckDB).
+MySQL raises warnings where these functions give NULL or cut a value (a
+string that does not parse, trailing text, a date out of range). The
+offloaded query raises them too:
+
+- A warning registry in the plugin: the functions registered in DuckDB
+  learn their DuckDB connection when they are bound
+  (`duckdb_scalar_function_get_client_context`,
+  `duckdb_client_context_get_connection_id`) and record each warning
+  under it, with MySQL's code and text and the value (`1292 Truncated
+  incorrect date value: '2024-1-5 garbage'`, `1411 Incorrect datetime
+  value ... for function str_to_date`, `1441 Datetime function: datetime
+  field overflow`). One map keyed by connection, under a mutex (no
+  `thread_local`).
+- When the statement ends, the plugin pushes them to the client's
+  session with MySQL's codes, up to `max_error_count`, as the DECIMAL
+  rounding warnings already are; `SHOW WARNINGS` shows them.
+- The error log gets one line per statement that raised warnings (the
+  event, not each warning), at Note level (shown with
+  `log_error_verbosity = 3`): the count and the first warning.
+- Documented differences: with several warnings their order can differ
+  from InnoDB's (DuckDB reads rows in parallel); beyond `max_error_count`
+  the warnings kept can be other rows' (the same total).
+- DATE_ADD beyond year 9999, silent today, raises MySQL's 1441 through the
+  same registry.
+- The registry is built in step 3a (DATE_ADD overflow as its first user)
+  and serves 3b, 3c and later functions refused today only because of
+  their warnings.
 
 #### Steps
 
 | Step | Content | Test |
 |---|---|---|
-| 3a | TIMESTAMPDIFF, every unit, DATE / DATETIME / TIMESTAMP (session zone), month-end and time-of-day edges, negative differences | `offload_date_fn` (new) |
+| 3a | TIMESTAMPDIFF, every unit, DATE / DATETIME / TIMESTAMP (session zone), month-end and time-of-day edges, negative differences; the warning registry, DATE_ADD overflow warnings | `offload_date_fn` (new) |
 | 3b | Constant intervals of any unit through `get_interval_value()`: DATE_ADD / DATE_SUB / ADDDATE / SUBDATE / TIMESTAMPADD and `+ INTERVAL`, window frames | `offload_date_fn`, `offload_window` |
 | 3c | STR_TO_DATE through `mysql_str_to_date()`: every format code, lenient input, week codes, TIME results, NULL rules per sql_mode | `offload_date_fn` |
 
@@ -435,8 +456,48 @@ writes, which never run in DuckDB).
    date_diff / date_sub).
 2. STR_TO_DATE through a port of MySQL's parser registered in DuckDB.
 3. Constant intervals of any unit through MySQL's `get_interval_value()`.
-4. Rows identical, warnings not raised (as DATE_ADD today), documented.
+4. Warnings raised as MySQL raises them (client warnings with MySQL's
+   codes, one Note line per statement in the error log), differences in
+   order and beyond max_error_count documented. (First proposal, warnings
+   dropped: rejected by Marco.)
 5. The order 3a, 3b, 3c.
+
+### Step 3a as implemented (2026-12-05)
+
+- TIMESTAMPDIFF in `function()`: both arguments as TIMESTAMP (DATE /
+  DATETIME / TIMESTAMP through `temporal_arg()`, the session zone for
+  TIMESTAMP; another constant through MySQL's own reading,
+  `typed_literal()`); WEEK to MICROSECOND as `sign(us) * (abs(us) //
+  unit)` with `us = epoch_us(b) - epoch_us(a)`; MONTH / QUARTER / YEAR as
+  MySQL's algorithm over `least()` / `greatest()` of the two values
+  (year, month, day, seconds of the day, microseconds), the sign at the
+  end. TIME arguments and non-constant strings refused
+  (`timestampdiff_argument`).
+- Warning registry (`duckdb_mysql_functions.cc`): `mysql_warning(code,
+  message)`, volatile, with a bind callback that keeps the DuckDB
+  connection id (`duckdb_scalar_function_get_client_context`); a map of
+  connection id to warnings (at most 65535 texts kept, all counted) under
+  a mutex; a bind-data copy callback, since DuckDB copies expressions
+  (a filter pushed down): without it the copy had no bind data and the
+  server crashed (found by the full suite on `offload_functions`, fixed
+  before commit, and tested with a WHERE in `offload_date_fn`).
+  `duckdb_offload.cc` clears the connection's warnings at each
+  run (`start_warnings()`), and after the rows are sent pushes them to the
+  session with MySQL's codes and texts (`push_warnings()`: the kept ones,
+  then the remainder counted) and writes one Note line to the error log.
+- DATE_ADD beyond year 9999 (and before year 0): `CAST(mysql_warning(1441,
+  'Datetime function: datetime field overflow') AS ...)` in the THEN
+  branch, so the warning is raised for each such row, as MySQL; the text
+  formatted from MySQL's own message (`ER_THD_NONCONST`).
+- Test `offload_date_fn` (new): 6 queries against InnoDB (every unit,
+  month ends, leap days, time-of-day and microsecond ties, negative
+  differences, DATE with DATETIME, string constants, WHERE / GROUP BY,
+  TIMESTAMP in a +05:30 session), a TIME argument refused, and the DATE_ADD
+  overflow warnings compared with InnoDB's (`SHOW WARNINGS`,
+  `@@warning_count`, in the select list and in a WHERE, no warning without
+  overflow).
+- Release build, 300,000 rows (TUTORIAL 4.10): orders in 30-day age
+  buckets with TIMESTAMPDIFF 0.02 s (InnoDB 0.39 s).
 
 ### duckdb_grouped_spelling (decided 2026-12-02)
 
