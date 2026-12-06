@@ -81,6 +81,22 @@ with MySQL's codes and texts (`SHOW WARNINGS`, `@@warning_count`) and
 writes one Note line to the error log. Only their order can differ
 (DuckDB reads in parallel). MTR `offload_date_fn`.
 
+### Intervals are parsed, and rounded
+
+| Query | MySQL |
+|---|---|
+| `d + INTERVAL 1.5 DAY` | 2 days later (rounded) |
+| `d + INTERVAL 1.5 SECOND` | 1.5 seconds later (not rounded) |
+| `d + INTERVAL '1:30' HOUR_MINUTE` | 1 hour 30 minutes |
+| `d + INTERVAL 'x1' DAY` | `d` (the value reads as 0), warning 1292 for each row |
+
+DuckDB has its own interval syntax and no such rounding. What we do: a
+constant interval read by MySQL's own `get_interval_value()` and added as
+MySQL adds it; a value MySQL reads with a warning stays on InnoDB (DWL-09
+step 3b). Verified 2026-12-06 (on 2024-01-01 00:00:00: 2024-01-03,
+00:00:01.5, 01:30:00, 00:00:00 with warning 1292); MTR `offload_date_fn`,
+`offload_window`.
+
 ### STR_TO_DATE is lenient
 
 | Query | MySQL |

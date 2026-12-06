@@ -1127,13 +1127,15 @@ NULL strings, multibyte characters, spaces, latin1; negative, zero and NULL
 numbers; month ends, Feb 29, year 0 and 9999, microseconds) and translated
 only where the results match, with the guards listed. Tests:
 `offload_queries/duckdb_offload_fn_queries.sql` (28, identical and offloaded),
-`offload_queries/duckdb_offload_fn_refusals.sql` (11), MTR `offload_functions`.
+`offload_queries/duckdb_offload_fn_refusals.sql` (11), MTR `offload_functions`
+(counts of 2026-11-17; on 2026-12-06 the two-unit interval moved from the
+refusals to the queries, DWL#9 3b).
 
 | MySQL | Status | DuckDB / guard |
 |---|---|---|
 | `EXTRACT(unit FROM d)`, all units but WEEK | translated | `date_part`; composite units built as MySQL does (`YEAR_MONTH` = year * 100 + month, ...); MICROSECOND = microseconds % 1000000 (DuckDB includes the seconds) |
 | `EXTRACT(WEEK ...)` | refused | MySQL follows `default_week_format`, DuckDB ISO weeks |
-| `DATE_ADD`, `DATE_SUB`, `ADDDATE`, `SUBDATE`, `d +/- INTERVAL n unit` | translated | units YEAR .. MICROSECOND with an integer count; months clamp to the month end in both; DATE result cast to DATE; NULL outside year 0 .. 9999 as MySQL; units with several parts (`'1:30' HOUR_MINUTE`) refused |
+| `DATE_ADD`, `DATE_SUB`, `ADDDATE`, `SUBDATE`, `d +/- INTERVAL n unit` | translated | units YEAR .. MICROSECOND with an integer count; months clamp to the month end in both; DATE result cast to DATE; NULL outside year 0 .. 9999 as MySQL; constant intervals of any unit (two-unit, non-integer, strings) through MySQL's get_interval_value() since DWL#9 3b (2026-12-06) |
 | `TO_DAYS`, `DATEDIFF` (MySQL builds it from TO_DAYS) | translated | `date_diff('day', DATE '0001-01-01', d) + 366`; of a constant: MySQL's value |
 | `LAST_DAY` | translated | `last_day` |
 | `DAYNAME`, `MONTHNAME` | translated | English names, only with `lc_time_names = en_US` |

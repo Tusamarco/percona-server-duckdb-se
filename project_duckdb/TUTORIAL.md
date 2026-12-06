@@ -797,8 +797,7 @@ the partition (a NULL value stays NULL); a default of another type is
 converted as MySQL converts it (`LAG(d, 1, 'none')` on a DATE gives text).
 Months in an INTERVAL clamp to the month's end, as in MySQL.
 
-Not yet in DuckDB (they run on InnoDB): an INTERVAL of two units
-(`INTERVAL '1:30' HOUR_MINUTE`, with DWL-09 item 3); a LEAD / LAG default
+Not yet in DuckDB (they run on InnoDB): a LEAD / LAG default
 that MySQL would print as the text of a DOUBLE or of fractional seconds;
 JSON_ARRAYAGG / JSON_OBJECTAGG over a window (with the JSON functions).
 
@@ -1611,7 +1610,7 @@ Common reasons:
 | `column_type_in_function:<name>` | A TIME, ENUM, SET, YEAR or BIT column inside a function the plugin does not translate for that type. |
 | `applier_behind` | The copy is not yet current for this connection's last commit (5 s wait expired). |
 | `not_loaded:<table>` | That table has no copy. |
-| `window_function:<name>`, `window_interval_unit`, `window_default_type`, `unsupported_item:...` | A window function not translated yet (JSON_ARRAYAGG / JSON_OBJECTAGG), a RANGE frame with an INTERVAL of two units, a LEAD / LAG default MySQL would print as the text of a DOUBLE or of fractional seconds, and other constructs. |
+| `window_function:<name>`, `interval_value_with_warning`, `window_default_type`, `unsupported_item:...` | A window function not translated yet (JSON_ARRAYAGG / JSON_OBJECTAGG), an INTERVAL value MySQL reads with a warning (`'x1' DAY`), a LEAD / LAG default MySQL would print as the text of a DOUBLE or of fractional seconds, and other constructs. |
 
 ### 12.4 The applier is behind or stopped
 
@@ -1783,8 +1782,7 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
 ### Cannot (in this version)
 
 - Write to DuckDB directly: all writes go to InnoDB.
-- Offload everything: an INTERVAL of two units in a window frame,
-  UPPER / LOWER, CAST of strings,
+- Offload everything: UPPER / LOWER, CAST of strings,
   DATE_FORMAT week codes (%U %u %V %v %X %x), SYSDATE(),
   UPPER / LOWER, functions on
   TIMESTAMP columns under a time zone with daylight saving, a grouped string in a join whose groups mix 'a' and

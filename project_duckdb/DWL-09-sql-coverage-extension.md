@@ -27,7 +27,7 @@ InnoDB today.
 |---|---|---|---|---|
 | 1 | Window functions: ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames | high | Beta | ordering and peers under MySQL collations (weight columns), NULL ordering, frame semantics; **done: 1a, 1b 2026-12-04, 1c 2026-12-05** (JSON_ARRAYAGG / JSON_OBJECTAGG over a window with item 11, two-unit intervals with item 3) |
 | 2 | LIKE and string functions on `_ci` and other non-binary collations; GROUP BY a string expression, IN, DISTINCT / UNION DISTINCT on such strings | high | Beta | most schemas use `utf8mb4_0900_ai_ci`; may stay partial |
-| 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **3a (TIMESTAMPDIFF, warnings) done 2026-12-05** |
+| 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **3a (TIMESTAMPDIFF, warnings) done 2026-12-05, 3b (intervals) 2026-12-06** |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
 | 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering |
 | 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning |
@@ -498,6 +498,36 @@ offloaded query raises them too:
   overflow).
 - Release build, 300,000 rows (TUTORIAL 4.10): orders in 30-day age
   buckets with TIMESTAMPDIFF 0.02 s (InnoDB 0.39 s).
+
+### Step 3b as implemented (2026-12-06)
+
+- `interval_sql()`: a constant interval read by MySQL's own
+  `get_interval_value()` (its parsing of two-unit strings, its rounding of
+  1.5 DAY, 1.5 SECOND as 1 s + 500000 us), printed as MySQL's
+  `date_add_interval()` adds it: `to_months(+/-n)` for YEAR / QUARTER /
+  MONTH / YEAR_MONTH, `to_days(+/-n)` for DAY / WEEK, `to_microseconds(+/-n)`
+  for every other unit. A NULL interval gives a typed NULL. Refused: a
+  value MySQL reads with a warning (`interval_value_with_warning`: the
+  session's condition count is compared around the call; MySQL would raise
+  it for each row), parts beyond MySQL's limits (`interval_out_of_range`).
+  The warning from a refused value does not stay on the session: when the
+  query falls back, InnoDB's run shows exactly its own (checked).
+- DATE_ADD / DATE_SUB / ADDDATE / SUBDATE / TIMESTAMPADD / `+- INTERVAL`:
+  a constant interval of any unit through `interval_sql()`; a column keeps
+  the one-unit integer rule. The year range check and warning 1441 of 3a
+  apply.
+- Window frames: `window_border()` uses `interval_sql()` for INTERVAL
+  borders (two units, non-integer values); the `window_interval_unit`
+  refusal is gone.
+- Tests: `offload_date_fn` 7 more queries against InnoDB (every two-unit
+  unit, negative intervals, non-integer and string values, a DATE with time
+  units, TIMESTAMPADD, YEAR_MONTH clamping, a NULL interval, in a WHERE),
+  a parameter as the interval, the overflow with YEAR_MONTH and its
+  warning, an interval read with a warning refused; `offload_window`: the
+  former refusal of `'1:30' HOUR_MINUTE` is now a comparison (with DAY_HOUR,
+  1.5 DAY, YEAR_MONTH frames); `offload_functions` and the manual list
+  `offload_queries/duckdb_offload_fn_refusals.sql`: the same case moved
+  from the refusals to the compared queries (found by the full suite).
 
 ### duckdb_grouped_spelling (decided 2026-12-02)
 

@@ -101,8 +101,9 @@ SET NAMES utf8mb4;
 --source ../include/duckdb_refused.inc
 --let $query= SELECT id, CONCAT(f) FROM fx ORDER BY id
 --source ../include/duckdb_refused.inc
+--echo # Two-unit intervals run in DuckDB since DWL#9 step 3b (2026-12-06)
 --let $query= SELECT id, DATE_ADD(ts, INTERVAL '1:30' HOUR_MINUTE) FROM fx ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --echo # An expression under latin1_bin (2026-11-22): compared and ordered on its value
 --let $query= SELECT id FROM fx WHERE SUBSTR(sl, 1, 2) > 'h' ORDER BY id
 --source ../include/duckdb_compare.inc

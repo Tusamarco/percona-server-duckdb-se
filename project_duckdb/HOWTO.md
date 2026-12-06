@@ -1006,7 +1006,8 @@ under `duckdb_offload_float_aggregates` as for GROUP BY.
   timestamp (an INTERVAL of hours on a DATE works as in MySQL); a
   TIMESTAMP in the session time zone (a fixed offset; a zone with daylight
   saving waits for DWL-09 item 4). Two-unit intervals (`'1:30'
-  HOUR_MINUTE`): `window_interval_unit`, with DWL-09 item 3.
+  HOUR_MINUTE`) and non-integer values (`1.5 DAY`) too, since DWL-09 step
+  3b (section "Intervals" below).
 - Window functions over a derived table's or CTE's columns, computed ones
   included (`LAG(tot) OVER (...) FROM (SELECT ..., SUM(x) AS tot ...) t`):
   the plan hands them through a temporary table, and the plugin finds the
@@ -1033,6 +1034,28 @@ MySQL reads it).
   date_sub give 1 and 11: not used).
 - Refused (`timestampdiff_argument`): TIME arguments (MySQL puts them on
   the current date), strings that are not constants.
+
+### Intervals of any unit (since DWL-09 step 3b, 2026-12-06)
+
+DATE_ADD, DATE_SUB, ADDDATE, SUBDATE, TIMESTAMPADD, `d + INTERVAL ...` and
+RANGE window frames accept a constant interval of any unit, read by
+MySQL's own code (`get_interval_value()`) and added as MySQL adds it:
+
+- two-unit intervals: `'1:30' HOUR_MINUTE`, `'1 2:3:4' DAY_SECOND`,
+  `'1-6' YEAR_MONTH`, `'1:02:03.000004' HOUR_MICROSECOND`, negative ones
+  (`'-1:30'`);
+- non-integer and string values with MySQL's rounding: `1.5 DAY` is 2
+  days, `1.5 SECOND` is 1.5 seconds, `'2' DAY` is 2 days;
+- YEAR / QUARTER / MONTH / YEAR_MONTH as months (clamped to the month's
+  end), DAY / WEEK as days, every other unit as an exact number of
+  microseconds; a DATE with a time unit gives a DATETIME, as MySQL;
+- a literal, a parameter or a user variable; a NULL interval gives NULL;
+- beyond year 9999: NULL with warning 1441, as for one unit.
+
+Refused: an interval MySQL reads with a warning (`INTERVAL 'x1' DAY`:
+MySQL raises it for each row, `interval_value_with_warning`), parts beyond
+MySQL's limits (`interval_out_of_range`). A column as the interval keeps
+the rule of one unit with an integer count.
 
 ### MySQL's warnings from queries run in DuckDB (since DWL-09 step 3a)
 
@@ -1801,7 +1824,7 @@ such a CHAR value then misses them).
 - Offload covers the queries and constructs in section 6 (DWL#6 steps 6a
   to 6d, T1 to T3 step 3, weight strings, the types of section 6, the
   reviewed date, number and string functions); everything else runs on
-  InnoDB: window frames with an INTERVAL of two units, ROLLUP, UPPER / LOWER, STR_TO_DATE, functions on
+  InnoDB: ROLLUP, UPPER / LOWER, STR_TO_DATE, functions on
   TIMESTAMP columns under a time zone with daylight saving, CAST of
   strings, GROUP_CONCAT, LIKE and string functions
   on non-binary collations, a grouped string in a join whose groups mix

@@ -31,6 +31,51 @@ SET SESSION use_secondary_engine = FORCED;
 SELECT id, TIMESTAMPDIFF(HOUR, tm, a) FROM dp ORDER BY id;
 ERROR HY000: the DuckDB secondary engine cannot run this query: column_type_in_function:timestampdiff
 SET SESSION use_secondary_engine = ON;
+# Step 3b: constant intervals of any unit, as MySQL reads them
+# SELECT id, a + INTERVAL '1:30' HOUR_MINUTE AS hm, a - INTERVAL '1 2:3:4' DAY_SECOND AS ds, DATE_ADD(a, INTERVAL '1-6' YEAR_MONTH) AS ym, DATE_SUB(a, INTERVAL '2 12' DAY_HOUR) AS dh FROM dp ORDER BY id
+# SELECT id, a + INTERVAL '3:15' MINUTE_SECOND AS ms, a + INTERVAL '1.5' SECOND_MICROSECOND AS smu, a + INTERVAL '1:02:03.000004' HOUR_MICROSECOND AS hmu, a + INTERVAL '2 01:02:03.5' DAY_MICROSECOND AS dmu, a + INTERVAL '-1:30' HOUR_MINUTE AS neg FROM dp ORDER BY id
+# SELECT id, a + INTERVAL 1.5 DAY AS d15, a + INTERVAL 1.5 SECOND AS s15, a + INTERVAL '2' DAY AS dstr, a + INTERVAL -2.5 HOUR AS hneg, d + INTERVAL 90 MINUTE AS date_min, d + INTERVAL '1 12' DAY_HOUR AS date_dh FROM dp ORDER BY id
+# SELECT id, TIMESTAMPADD(MONTH, 1, a) AS ta_m, TIMESTAMPADD(MINUTE, 90, d) AS ta_min, d + INTERVAL '1-1' YEAR_MONTH AS clamp, ADDDATE(a, INTERVAL '1 1' DAY_HOUR) AS ad, SUBDATE(d, 31) AS sd FROM dp ORDER BY id
+# SELECT id, a + INTERVAL NULL DAY AS null_iv, DATE_ADD(a, INTERVAL NULL HOUR_MINUTE) AS null_hm FROM dp WHERE id < 4 ORDER BY id
+# SELECT id FROM dp WHERE a + INTERVAL '1 1' DAY_HOUR > '2024-02-01' AND b - INTERVAL '0:30' HOUR_MINUTE < '2025-01-01' ORDER BY id
+# A parameter as the interval
+SET @iv = '1:45';
+PREPARE pi FROM 'SELECT id, a + INTERVAL ? HOUR_MINUTE AS v FROM dp WHERE id < 4 ORDER BY id';
+SET SESSION use_secondary_engine = OFF;
+EXECUTE pi USING @iv;
+id	v
+1	2024-01-31 01:45:00.000000
+2	2024-01-31 01:45:00.000000
+3	2024-03-31 13:45:00.000000
+SET SESSION use_secondary_engine = FORCED;
+EXECUTE pi USING @iv;
+id	v
+1	2024-01-31 01:45:00.000000
+2	2024-01-31 01:45:00.000000
+3	2024-03-31 13:45:00.000000
+SET SESSION use_secondary_engine = ON;
+DEALLOCATE PREPARE pi;
+# Refused: an interval MySQL reads with a warning (it would raise one per row)
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, a + INTERVAL 'x1' DAY AS v FROM dp WHERE id < 3 ORDER BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: interval_value_with_warning
+SET SESSION use_secondary_engine = ON;
+# Beyond year 9999 with a two-unit interval: NULL and 1441 for each row
+SET SESSION use_secondary_engine = OFF;
+SELECT id, a + INTERVAL '7990-1' YEAR_MONTH AS far FROM dp WHERE id IN (1, 9) ORDER BY id;
+id	far
+1	NULL
+9	9990-01-31 00:00:00.000000
+Warnings:
+Warning	1441	Datetime function: datetime field overflow
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, a + INTERVAL '7990-1' YEAR_MONTH AS far FROM dp WHERE id IN (1, 9) ORDER BY id;
+id	far
+1	NULL
+9	9990-01-31 00:00:00.000000
+Warnings:
+Warning	1441	Datetime function: datetime field overflow
+SET SESSION use_secondary_engine = ON;
 # Warnings: DATE_ADD beyond year 9999 is NULL with warning 1441, in DuckDB too
 SET SESSION use_secondary_engine = OFF;
 SELECT id, DATE_ADD(a, INTERVAL 7990 YEAR) AS far FROM dp WHERE id IN (1, 6, 9) ORDER BY id;

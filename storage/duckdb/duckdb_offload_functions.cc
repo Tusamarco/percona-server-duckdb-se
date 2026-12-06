@@ -634,6 +634,65 @@ bool Generator::temporal_arg(Item *item, std::string *out) {
   return expr(a, out);
 }
 
+// A constant interval (DWL#9 step 3b), as a DuckDB interval expression with
+// its sign: the parts as MySQL reads them (get_interval_value(): its own
+// parsing of '1:30' HOUR_MINUTE, '1-6' YEAR_MONTH, its rounding of 1.5 DAY,
+// 1.5 SECOND as 1 s and 500000 us), added as MySQL's date_add_interval()
+// adds them: YEAR / QUARTER / MONTH / YEAR_MONTH as months (clamped to the
+// month's end), DAY / WEEK as days, every other unit as one number of
+// microseconds. *null_interval: MySQL reads no interval (NULL), so the
+// result is NULL. Refused: a value MySQL reads with a warning (MySQL would
+// raise it for each row), parts beyond MySQL's limits.
+bool Generator::interval_sql(Item *value, interval_type unit,
+                             std::string *out, bool *null_interval) {
+  *null_interval = false;
+  Diagnostics_area *da = m_thd->get_stmt_da();
+  const ulong before = da->current_statement_cond_count();
+  String buf;
+  Interval iv;
+  const bool none = get_interval_value(value, unit, &buf, &iv);
+  if (da->current_statement_cond_count() != before)
+    return refuse("interval_value_with_warning");
+  if (none) {
+    *null_interval = true;
+    return false;
+  }
+  const std::string sign = iv.neg ? "-" : "";
+  const unsigned long long max_day = MAX_DAY_NUMBER;
+  switch (unit) {
+    case INTERVAL_YEAR:
+    case INTERVAL_QUARTER:
+    case INTERVAL_MONTH:
+    case INTERVAL_YEAR_MONTH: {
+      const unsigned long long months =
+          static_cast<unsigned long long>(iv.year) * 12 + iv.month;
+      if (iv.year > 10000 || months > 120000)
+        return refuse("interval_out_of_range");
+      *out = "to_months(" + sign + std::to_string(months) + ")";
+      return false;
+    }
+    case INTERVAL_DAY:
+    case INTERVAL_WEEK:
+      if (iv.day > max_day) return refuse("interval_out_of_range");
+      *out = "to_days(" + sign + std::to_string(iv.day) + ")";
+      return false;
+    default: {
+      if (iv.day > max_day || iv.hour > max_day * 24 ||
+          iv.minute > max_day * 24 * 60 || iv.second > max_day * 24 * 3600 ||
+          iv.second_part > max_day * 24 * 3600 * 1000000ULL)
+        return refuse("interval_out_of_range");
+      const unsigned long long seconds =
+          ((static_cast<unsigned long long>(iv.day) * 24 + iv.hour) * 60 +
+           iv.minute) * 60 + iv.second;
+      if (seconds > max_day * 24 * 3600 * 4)
+        return refuse("interval_out_of_range");
+      const unsigned long long us = seconds * 1000000ULL + iv.second_part;
+      *out = "to_microseconds(" + sign + std::to_string(us) + ")";
+      return false;
+    }
+  }
+}
+
 // The call of mysql_warning() that records MySQL's warning `code` with its
 // message formatted as MySQL formats it (one %s argument), for the rows the
 // expression is evaluated on (DWL#9 item 3).
@@ -784,20 +843,14 @@ bool Generator::window_border(const PT_border *b, std::string *out) {
         return refuse("window_frame_offset");
       std::string k;
       if (b->m_date_time) {
-        // INTERVAL n unit (step 1c): an integer count of one unit, as
-        // DATE_ADD; months clamp to the month's end in both. Units of two
-        // parts ('1:30' HOUR_MINUTE) wait for DWL#9 item 3.
-        static const char *units[] = {"years", "months", "months", "weeks",
-                                      "days",  "hours",  "minutes",
-                                      "seconds", "microseconds"};
-        const interval_type unit = b->m_int_type;
-        if (unit > INTERVAL_MICROSECOND) return refuse("window_interval_unit");
-        if (v->result_type() != INT_RESULT)
-          return refuse("window_interval_value");
-        const longlong n = v->val_int();
-        if (v->null_value || n < 0) return refuse("window_frame_offset");
-        k = std::string("to_") + units[unit] + "(" +
-            std::to_string(unit == INTERVAL_QUARTER ? 3 * n : n) + ")";
+        // INTERVAL value unit (steps 1c, 3b): any unit, the value as MySQL
+        // reads it (interval_sql(), as DATE_ADD); months clamp to the
+        // month's end in both. MySQL refuses a negative or NULL offset
+        // itself.
+        bool null_interval = false;
+        if (interval_sql(v, b->m_int_type, &k, &null_interval)) return true;
+        if (null_interval || k.find("(-") != std::string::npos)
+          return refuse("window_frame_offset");
       } else if (expr(v, &k)) {
         return true;
       }
@@ -1697,30 +1750,48 @@ bool Generator::function(Item_func *fn, std::string *out) {
     }
   }
   if (fn->functype() == Item_func::DATEADD_FUNC) {
-    // DATE_ADD / DATE_SUB / ADDDATE / SUBDATE of a DATE or DATETIME with an
-    // integer count of one unit. Months clamp to the month's end in both;
-    // a result outside 1000-01-01 .. 9999-12-31 is NULL in MySQL.
+    // DATE_ADD / DATE_SUB / ADDDATE / SUBDATE / TIMESTAMPADD and `d +/-
+    // INTERVAL` of a DATE or DATETIME: a constant interval of any unit as
+    // MySQL reads it (interval_sql(), DWL#9 3b), or an integer column of one
+    // unit. Months clamp to the month's end in both; a result outside year
+    // 0 .. 9999 is NULL in MySQL, with warning 1441.
     auto *ai = down_cast<Item_func_add_interval *>(fn);
     static const char *units[] = {"YEAR",   "QUARTER", "MONTH",  "WEEK",
                                   "DAY",    "HOUR",    "MINUTE", "SECOND",
                                   "MICROSECOND"};
     const interval_type unit = ai->get_interval_type();
-    if (unit > INTERVAL_MICROSECOND) return refuse("date_add_unit");
     if (fn->data_type() != MYSQL_TYPE_DATE &&
         fn->data_type() != MYSQL_TYPE_DATETIME)
       return refuse("date_add_result_type");
-    std::string a, n;
-    if (temporal_arg(args[0], &a) || int_arg(1, &n)) return true;
+    std::string a, iv;
+    if (temporal_arg(args[0], &a)) return true;
+    if (is_constant(args[1]->real_item())) {
+      // Any unit, as MySQL reads the value (DWL#9 step 3b).
+      bool null_interval = false;
+      if (interval_sql(args[1], unit, &iv, &null_interval)) return true;
+      if (null_interval) {
+        *out = std::string("CAST(NULL AS ") +
+               (fn->data_type() == MYSQL_TYPE_DATE ? "DATE" : "TIMESTAMP") +
+               ")";
+        return false;
+      }
+    } else {
+      // A column or expression: an integer count of one unit.
+      if (unit > INTERVAL_MICROSECOND) return refuse("date_add_unit");
+      std::string n;
+      if (int_arg(1, &n)) return true;
+      iv = std::string("to_") +
+           [&] {
+             std::string u = units[unit];
+             for (char &c : u) c = static_cast<char>(tolower(c));
+             if (u == "quarter") return std::string("months");
+             return u + "s";
+           }() +
+           "(" + (unit == INTERVAL_QUARTER ? "3 * " : "") + "CAST(" + n +
+           " AS INTEGER))";
+    }
     const std::string v = "(CAST(" + a + " AS TIMESTAMP) " +
-                          (ai->is_subtract() ? "-" : "+") + " to_" +
-                          [&] {
-                            std::string u = units[unit];
-                            for (char &c : u) c = static_cast<char>(tolower(c));
-                            if (u == "quarter") return std::string("months");
-                            return u + "s";
-                          }() +
-                          "(" + (unit == INTERVAL_QUARTER ? "3 * " : "") +
-                          "CAST(" + n + " AS INTEGER)))";
+                          (ai->is_subtract() ? "-" : "+") + " " + iv + ")";
     const std::string typed =
         fn->data_type() == MYSQL_TYPE_DATE ? "CAST(" + v + " AS DATE)" : v;
     // MySQL computes down to year 0 (0000-01-01) and gives NULL before it
