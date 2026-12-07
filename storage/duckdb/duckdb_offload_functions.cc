@@ -998,6 +998,9 @@ bool Generator::window_function(Item_sum *s, std::string *out) {
     case Item_sum::AVG_FUNC:
     case Item_sum::MIN_FUNC:
     case Item_sum::MAX_FUNC:
+    case Item_sum::STD_FUNC:       // DWL#9 6a
+    case Item_sum::VARIANCE_FUNC:  // DWL#9 6a
+    case Item_sum::SUM_BIT_FUNC:   // DWL#9 6a
       if (window_over(w, true, &over)) return true;
       return aggregate_call(s, " " + over, out);
     case Item_sum::LEAD_LAG_FUNC: {
@@ -1190,6 +1193,71 @@ bool Generator::aggregate_call(Item_sum *s, const std::string &over,
         return refuse_collation(arg);
       if (expr(arg, &a)) return true;
       *out = std::string(fn) + "(" + a + ")" + over;
+      return false;
+    }
+    case Item_sum::STD_FUNC:
+    case Item_sum::VARIANCE_FUNC: {
+      // STD / STDDEV / STDDEV_POP / STDDEV_SAMP, VARIANCE / VAR_POP /
+      // VAR_SAMP (DWL#9 6a): DOUBLE in both engines, each with its own
+      // running algorithm, so the last digits can differ: the rule of SUM /
+      // AVG of FLOAT / DOUBLE (duckdb_offload_float_aggregates). NULL for no
+      // row, and for the sample forms for one row, in both.
+      if (is_string(arg) || arg->is_temporal() ||
+          special_column(arg) != SpecialColumn::NONE)
+        return refuse("std_or_variance_of_non_number");
+      if (float_aggregates(m_thd) == FloatAggregates::REFUSE)
+        return refuse(
+            "std_or_variance: computed in floating point, the last digits "
+            "can differ from InnoDB (duckdb_offload_float_aggregates=REFUSE)");
+      if (expr(arg, &a)) return true;
+      const std::string name = s->func_name();
+      const bool sample = name == "stddev_samp" || name == "var_samp";
+      const char *fn = f == Item_sum::STD_FUNC
+                           ? (sample ? "stddev_samp" : "stddev_pop")
+                           : (sample ? "var_samp" : "var_pop");
+      *out = std::string(fn) + "(CAST(" + a + " AS DOUBLE))" + over;
+      return false;
+    }
+    case Item_sum::SUM_BIT_FUNC: {
+      // BIT_AND / BIT_OR / BIT_XOR (DWL#9 6a): BIGINT UNSIGNED over the 64
+      // bits of each value (a negative integer as its two's complement, a
+      // DECIMAL rounded half away from zero first, as MySQL); NULLs
+      // skipped; no row: all bits for BIT_AND, 0 for BIT_OR / BIT_XOR
+      // (DuckDB: NULL). Refused: DOUBLE (MySQL's rounding of a DOUBLE to an
+      // integer to verify first), strings (binary strings are combined
+      // byte by byte in MySQL).
+      const std::string name = s->func_name();
+      const char *fn = name == "bit_and"  ? "bit_and"
+                       : name == "bit_or" ? "bit_or"
+                                          : "bit_xor";
+      const std::string empty =
+          name == "bit_and" ? "18446744073709551615" : "0";
+      if (is_string(arg) || arg->is_temporal() ||
+          arg->result_type() == REAL_RESULT ||
+          special_column(arg) == SpecialColumn::OPAQUE ||
+          special_column(arg) == SpecialColumn::OTHER)
+        return refuse(std::string("bit_aggregate_argument:") + name);
+      if (expr(arg, &a)) return true;
+      if (arg->result_type() == DECIMAL_RESULT) {
+        // Rounded to an integer; one that does not fit 64 bits: MySQL
+        // clips it with a warning.
+        if (static_cast<int>(arg->decimal_precision()) -
+                static_cast<int>(arg->decimals) > 18)
+          return refuse("bit_aggregate_decimal_range");
+        a = "CAST(round(" + a + ") AS BIGINT)";
+      }
+      if (arg->unsigned_flag && arg->result_type() == INT_RESULT) {
+        *out = "coalesce(" + std::string(fn) + "(CAST(" + a +
+               " AS UBIGINT))" + over + ", CAST(" + empty + " AS UBIGINT))";
+        return false;
+      }
+      // Signed values: the bits combined as BIGINT, the result read as
+      // unsigned (two's complement).
+      const std::string r =
+          std::string(fn) + "(CAST(" + a + " AS BIGINT))" + over;
+      *out = "coalesce(CAST(CASE WHEN " + r + " < 0 THEN CAST(" + r +
+             " AS HUGEINT) + 18446744073709551616 ELSE CAST(" + r +
+             " AS HUGEINT) END AS UBIGINT), CAST(" + empty + " AS UBIGINT))";
       return false;
     }
     default:

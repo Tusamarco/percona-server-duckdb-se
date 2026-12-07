@@ -30,7 +30,7 @@ InnoDB today.
 | 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **done: 3a (TIMESTAMPDIFF, warnings) 2026-12-05, 3b (intervals) 2026-12-06, 3c (STR_TO_DATE) 2026-12-07** |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
 | 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering |
-| 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning |
+| 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning; **6a (BIT_*, STD / VARIANCE) done 2026-12-07** |
 | 7 | CAST / CONVERT from strings, DOUBLE, TIMESTAMP, TIME; casts MySQL clips with a warning; `CONVERT ... USING` | medium | GA | MySQL conversion and truncation rules |
 | 8 | `<=>`, row constructors, strings compared with numbers | medium | GA | MySQL's comparison type rules |
 | 9 | DATE_FORMAT week codes and comparisons with constants | low | GA | |
@@ -568,6 +568,132 @@ offloaded query raises them too:
   difference of the warnings (with their order and max_error_count): the
   rows are the same, DuckDB counts once per row.
 - Item 3 is complete.
+
+### Item 6: GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR (design note, 2026-12-07, agreed by Marco the same day)
+
+Read in MySQL 9.7's code (`sql/item_sum.cc`, `item_sum.h`).
+
+#### BIT_AND, BIT_OR, BIT_XOR
+
+MySQL: the result is BIGINT UNSIGNED; NULLs ignored; on no row (or only
+NULLs) BIT_AND gives 18446744073709551615 (all bits set), BIT_OR and
+BIT_XOR 0; integer arguments as their 64 bits (a negative value is its
+two's complement); DECIMAL rounded to an integer first; binary strings
+bit by bit as strings (MySQL 8). DuckDB: `bit_and / bit_or / bit_xor` on
+integers, NULL on no row.
+
+Proposal: `coalesce(bit_and(CAST(x AS UBIGINT-by-bits)), 18446744073709551615)`
+(and 0 for OR / XOR), the cast keeping the bits of a negative value;
+DECIMAL rounded half away from zero as MySQL, then cast. Over a window
+too (through `aggregate_call()`). Refused: DOUBLE arguments (MySQL's
+rounding of a DOUBLE to an integer to verify first), binary string
+arguments (bitwise on byte strings: DuckDB has it only for BIT strings).
+
+#### STD / STDDEV / STDDEV_POP / STDDEV_SAMP, VARIANCE / VAR_POP / VAR_SAMP
+
+MySQL: DOUBLE, computed in floating point with a running mean and sum of
+squares (and an inverse step for moving window frames); NULL for no row,
+and for the sample forms with one row. DuckDB: `stddev_pop`, `stddev_samp`,
+`var_pop`, `var_samp`, also in DOUBLE with its own running algorithm and
+parallel merge.
+
+Proposal: translated, under the rule we already have for SUM / AVG of
+FLOAT / DOUBLE (`duckdb_offload_float_aggregates`: APPROXIMATE, the
+default, runs them in DuckDB with possibly different last digits; REFUSE
+keeps them on InnoDB), since the result is floating point in both
+engines whatever the argument type. Over a window too.
+
+#### GROUP_CONCAT([DISTINCT] expr [ORDER BY ...] [SEPARATOR s])
+
+MySQL:
+- the values as text (numbers and dates as MySQL prints them), NULLs
+  skipped, NULL when every value is NULL;
+- DISTINCT and ORDER BY under the collation (`'Paris'` and `'paris'` one
+  value under `_ci`; ORDER BY by weight), separator `,` by default;
+- the result is cut at `group_concat_max_len` bytes (default 1024!) at a
+  character boundary, with warning 1260 "Row %u was cut by GROUP_CONCAT()"
+  once per cut group, where %u is a counter of the values MySQL has
+  concatenated so far in the whole statement: its number depends on the
+  order in which the plan meets the rows;
+- the result type VARCHAR, or a BLOB / TEXT when `group_concat_max_len`
+  is above 512 (in characters of the result).
+- Not a window function in MySQL.
+
+DuckDB: `string_agg(x, sep ORDER BY ...)`, `DISTINCT` on bytes, no length
+limit.
+
+Proposal:
+- `string_agg(text, separator ORDER BY keys)` with the values as text
+  through the same rules as CONCAT (integers, DECIMAL with its scale,
+  DATE, DATETIME / TIMESTAMP without fractional seconds; DOUBLE and
+  fractional seconds refused, MySQL prints them its own way);
+- DISTINCT on the collation keys (the 2c machinery: `DISTINCT ON` the
+  weight, the spelling shown follows `duckdb_grouped_spelling`) and
+  ORDER BY on the sort keys (`order_key()`, NULL placement as MySQL);
+- the cut done as MySQL: a function registered in DuckDB,
+  `mysql_group_concat_cut(text, max_len)`, cutting at
+  `group_concat_max_len` bytes on a UTF-8 character boundary and
+  recording warning 1260 in the registry (one per cut group, as MySQL);
+  the result's character set must be utf8mb4 / utf8mb3 / ascii (MySQL
+  counts bytes in it; the copy is UTF-8), others refused;
+- the number in the warning's text cannot be MySQL's (it counts rows in
+  MySQL's processing order): we give the number of values in the cut
+  group, and document it, as the order of warnings.
+
+#### Order without ORDER BY
+
+SQL leaves the order of GROUP_CONCAT without ORDER BY undefined, as the
+order of rows that tie in a window. InnoDB usually concatenates in the
+order it reads (primary key order for a scan), DuckDB in parallel
+chunks. Two choices:
+- (a) as for ties and spellings: `duckdb_grouped_spelling = ANY` gives
+  DuckDB's order (same values, maybe another order); STRICT refuses
+  GROUP_CONCAT without ORDER BY;
+- (b) without ORDER BY, order by the table's primary key when the query
+  has one table (InnoDB's order in a plain scan, but not guaranteed:
+  MySQL may read through a secondary index), else as (a).
+
+Proposal: (b), with (a)'s rule where (b) cannot apply.
+
+#### Steps
+
+| Step | Content | Test |
+|---|---|---|
+| 6a | BIT_AND / OR / XOR, STD / VARIANCE family, grouped and over a window | `offload_aggregates` (new) |
+| 6b | GROUP_CONCAT: text of values, DISTINCT and ORDER BY on collation keys, separator, the cut and warning 1260, order without ORDER BY | `offload_aggregates` |
+
+#### Decisions for Marco
+
+1. BIT_*: integers and DECIMAL as MySQL; DOUBLE and binary strings
+   refused for now (reasons above).
+2. STD / VARIANCE under `duckdb_offload_float_aggregates` (approximate
+   last digits accepted by default, as SUM / AVG of DOUBLE).
+3. GROUP_CONCAT cut at `group_concat_max_len` with warning 1260, its row
+   number not MySQL's (documented).
+4. GROUP_CONCAT without ORDER BY: (b) primary key order on one table,
+   otherwise as `duckdb_grouped_spelling` (ANY: DuckDB's order, STRICT:
+   refused).
+5. The order 6a, 6b.
+
+### Step 6a as implemented (2026-12-07)
+
+- `aggregate_call()`: STD_FUNC / VARIANCE_FUNC as `stddev_pop`,
+  `stddev_samp`, `var_pop`, `var_samp` of `CAST(x AS DOUBLE)` (sample or
+  population from MySQL's `func_name()`), refused under
+  `duckdb_offload_float_aggregates = REFUSE`, strings, dates and special
+  columns refused; SUM_BIT_FUNC as `bit_and / bit_or / bit_xor`: unsigned
+  integers as UBIGINT, signed ones combined as BIGINT and read back as
+  unsigned (two's complement through HUGEINT), DECIMAL as `round()` then
+  BIGINT (more than 18 integer digits refused), the empty group's value
+  through `coalesce` (all bits for BIT_AND, 0 otherwise). DOUBLE,
+  strings, ENUM / SET / TIME / JSON refused.
+- `window_function()`: the same over a window, with frames.
+- Test `offload_aggregates` (new): 8 queries against InnoDB (signed,
+  unsigned with the maximum, DECIMAL 2.50 / -2.50, BIT columns, no row,
+  only NULLs, window forms, the STD / VARIANCE family grouped and over a
+  window on data exact in binary: groups of 2, 4 and 8 rows, so the
+  floating point results must be identical), DOUBLE and string BIT_*
+  arguments refused, STD refused under REFUSE.
 
 ### duckdb_grouped_spelling (decided 2026-12-02)
 

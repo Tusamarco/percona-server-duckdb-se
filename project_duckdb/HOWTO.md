@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-59 tests (about 1.5 hours with a debug build); see
+60 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -689,7 +689,9 @@ otherwise it runs on InnoDB:
   POSITION (every collation, LOCATE with a start position), `x COLLATE c`
   (refused because DuckDB differs: UPPER, LOWER, ASCII, EXP, POW,
   EXTRACT(WEEK)); COUNT, COUNT
-  (DISTINCT), SUM, AVG (also DISTINCT), MIN, MAX; DISTINCT, GROUP BY, HAVING,
+  (DISTINCT), SUM, AVG (also DISTINCT), MIN, MAX, BIT_AND / BIT_OR /
+  BIT_XOR, STD / STDDEV / VARIANCE and their POP / SAMP forms (DWL-09
+  6a); DISTINCT, GROUP BY, HAVING,
   ORDER BY, LIMIT, OFFSET; under `ONLY_FULL_GROUP_BY` (the default), columns
   that depend on the GROUP BY columns shown without an aggregate (`GROUP
   BY w_id` showing `w_ytd`; without the mode: InnoDB, `ungrouped_column`);
@@ -1034,6 +1036,23 @@ MySQL reads it).
   date_sub give 1 and 11: not used).
 - Refused (`timestampdiff_argument`): TIME arguments (MySQL puts them on
   the current date), strings that are not constants.
+
+### BIT_AND / OR / XOR, STD / VARIANCE (since DWL-09 step 6a, 2026-12-07)
+
+- BIT_AND, BIT_OR, BIT_XOR: BIGINT UNSIGNED over the 64 bits of each
+  value, as MySQL: a negative integer as its two's complement, a DECIMAL
+  rounded half away from zero first, BIT columns as their value; NULLs
+  skipped; a group with no value gives 18446744073709551615 for BIT_AND
+  and 0 for BIT_OR / BIT_XOR (DuckDB alone would give NULL). Refused:
+  DOUBLE arguments, strings (MySQL combines binary strings byte by byte),
+  DECIMAL beyond 18 integer digits.
+- STD, STDDEV, STDDEV_POP, STDDEV_SAMP, VARIANCE, VAR_POP, VAR_SAMP: DOUBLE
+  in both engines, each with its own running algorithm: like SUM / AVG of
+  FLOAT / DOUBLE they follow `duckdb_offload_float_aggregates`
+  (APPROXIMATE, the default, runs them in DuckDB, the last digits may
+  differ; REFUSE keeps them on InnoDB). NULL for no row, and for the
+  sample forms with one row, as MySQL.
+- Both grouped and over a window, with frames.
 
 ### Intervals of any unit (since DWL-09 step 3b, 2026-12-06)
 
@@ -1878,7 +1897,7 @@ such a CHAR value then misses them).
   deleted rows at checkpoints.
 - A refresh after DDL reloads the whole table and pauses the applier for all
   tables while it runs.
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 59 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 60 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

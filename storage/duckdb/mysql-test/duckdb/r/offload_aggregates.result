@@ -1,0 +1,42 @@
+CREATE TABLE ag (id INT PRIMARY KEY, g INT, i INT, u BIGINT UNSIGNED, dc DECIMAL(8,2),
+db DOUBLE, b BIT(8), s VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO ag VALUES
+(1, 1, 12, 18446744073709551615, 2.50, 1.5, b'10101010', 'a'),
+(2, 1, -1, 1, -2.50, 3.5, b'11110000', 'b'),
+(3, 2, 7, 6, 1.49, 2, b'00001111', 'c'),
+(4, 2, 5, 3, NULL, 6, NULL, 'd'),
+(5, 2, NULL, NULL, 0.50, 10, b'11111111', 'e'),
+(6, 2, 3, 12, 1.50, 14, b'00000001', 'f'),
+(7, 3, NULL, NULL, NULL, NULL, NULL, NULL),
+(8, 4, -8, 9223372036854775808, 99.99, -4, b'10000000', 'g'),
+(9, 4, 4, 5, -99.99, -2, b'01000000', 'h'),
+(10, 4, 0, 0, 0.00, 0, b'00000000', 'i'),
+(11, 4, 2, 7, 1.00, 2, b'00100000', 'j'),
+(12, 5, 1, 1, 1.00, 1, b'1', 'k'), (13, 5, 3, 3, 3.00, 3, b'11', 'l'),
+(14, 5, 1, 1, 1.00, 1, b'1', 'm'), (15, 5, 3, 3, 3.00, 3, b'11', 'n'),
+(16, 5, 1, 1, 1.00, 1, b'1', 'o'), (17, 5, 3, 3, 3.00, 3, b'11', 'p'),
+(18, 5, 1, 1, 1.00, 1, b'1', 'q'), (19, 5, 3, 3, 3.00, 3, b'11', 'r');
+ALTER TABLE ag SECONDARY_LOAD;
+# BIT_AND / BIT_OR / BIT_XOR: signed (two's complement), unsigned, DECIMAL rounded, BIT
+# SELECT g, BIT_AND(i) AS a, BIT_OR(i) AS o, BIT_XOR(i) AS x, BIT_AND(u) AS au, BIT_OR(u) AS ou, BIT_XOR(u) AS xu FROM ag GROUP BY g ORDER BY g
+# SELECT g, BIT_AND(dc) AS ad, BIT_OR(dc) AS od, BIT_XOR(dc) AS xd, BIT_AND(b) AS ab, BIT_OR(b) AS ob, BIT_XOR(b) AS xb FROM ag GROUP BY g ORDER BY g
+# No row, or only NULLs: all bits for BIT_AND, 0 for BIT_OR / BIT_XOR
+# SELECT BIT_AND(i) AS a, BIT_OR(i) AS o, BIT_XOR(u) AS x FROM ag WHERE id > 100
+# SELECT g, BIT_AND(i) AS a, BIT_OR(u) AS o, BIT_XOR(dc) AS x FROM ag WHERE g = 3 GROUP BY g
+# Over a window
+# SELECT id, BIT_OR(i) OVER (PARTITION BY g ORDER BY id) AS run_or, BIT_XOR(u) OVER (ORDER BY id ROWS 1 PRECEDING) AS x2, BIT_AND(dc) OVER () AS all_and FROM ag ORDER BY id
+# STD / VARIANCE family (exact data)
+# SELECT g, STD(i) AS sd, STDDEV(i) AS sd2, STDDEV_POP(dc) AS sdp, STDDEV_SAMP(i) AS sds, VARIANCE(db) AS v, VAR_POP(dc) AS vp, VAR_SAMP(db) AS vs FROM ag WHERE g IN (1, 4, 5) GROUP BY g ORDER BY g
+# SELECT g, VAR_SAMP(i) AS one_row, STDDEV_SAMP(dc) AS none_, VARIANCE(i) AS pop FROM ag WHERE g IN (3) OR id = 1 GROUP BY g ORDER BY g
+# SELECT id, VAR_POP(i) OVER (PARTITION BY g) AS vp, STDDEV_POP(db) OVER (PARTITION BY g) AS sp FROM ag WHERE g IN (1, 4, 5) ORDER BY id
+# Refused: BIT_* of DOUBLE or of strings; STD / VARIANCE under REFUSE
+SET SESSION use_secondary_engine = FORCED;
+SELECT g, BIT_OR(db) FROM ag GROUP BY g ORDER BY g;
+ERROR HY000: the DuckDB secondary engine cannot run this query: bit_aggregate_argument:bit_or
+SELECT g, BIT_AND(s) FROM ag GROUP BY g ORDER BY g;
+ERROR HY000: the DuckDB secondary engine cannot run this query: bit_aggregate_argument:bit_and
+SET SESSION duckdb_offload_float_aggregates = REFUSE;
+SELECT g, STD(i) FROM ag GROUP BY g ORDER BY g;
+ERROR HY000: the DuckDB secondary engine cannot run this query: std_or_variance: computed in floating point, the last digits can differ from InnoDB (duckdb_offload_float_aggregates=REFUSE)
+SET SESSION duckdb_offload_float_aggregates = DEFAULT, use_secondary_engine = ON;
+DROP TABLE ag;

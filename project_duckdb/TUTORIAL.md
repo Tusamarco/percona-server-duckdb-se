@@ -1790,7 +1790,7 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   (ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE, COUNT /
   SUM / AVG / MIN / MAX over a window, LEAD / LAG, FIRST / LAST / NTH_VALUE,
   ROWS and RANGE frames, also with an INTERVAL: 4.9), COUNT / SUM / AVG / MIN / MAX
-  (also DISTINCT), arithmetic and exact decimal division, CASE / IF /
+  (also DISTINCT), BIT_AND / BIT_OR / BIT_XOR, STD / VARIANCE (POP and SAMP), arithmetic and exact decimal division, CASE / IF /
   IFNULL / COALESCE / NULLIF, LIKE (every collation, MySQL's rules: 4.6), EXTRACT and date
   parts, DATE_ADD / DATE_SUB / INTERVAL arithmetic, DATEDIFF, TO_DAYS,
   TIMESTAMPDIFF (4.10), LAST_DAY, FLOOR / CEILING / SIGN / TRUNCATE / SQRT

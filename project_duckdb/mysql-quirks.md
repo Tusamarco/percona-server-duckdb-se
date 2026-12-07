@@ -196,6 +196,19 @@ statement that could overflow runs first and, if it does, InnoDB answers
 or the result is rounded with a warning (`duckdb_decimal_overflow`). MTR
 `decimal_overflow`.
 
+### BIT_AND of nothing is all ones
+
+| Query | MySQL | DuckDB natively |
+|---|---|---|
+| `BIT_AND(x)` over no row, or only NULLs | 18446744073709551615 | NULL |
+| `BIT_OR(x)`, `BIT_XOR(x)` over no row | 0 | NULL |
+| `BIT_AND(-1)` | 18446744073709551615 (unsigned) | -1 |
+
+MySQL's BIT functions are BIGINT UNSIGNED: a negative value counts as its
+two's complement, a DECIMAL is rounded first, and an empty group gives
+the identity of the operation. What we do: the same, through casts and
+`coalesce` (DWL-09 step 6a). MTR `offload_aggregates`.
+
 ### A DOUBLE as text
 
 | Query | MySQL | DuckDB natively |
