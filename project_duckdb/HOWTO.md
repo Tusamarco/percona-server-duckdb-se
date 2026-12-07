@@ -721,7 +721,7 @@ otherwise it runs on InnoDB:
   `utf8mb4_bin`/`utf8mb3_bin` columns is refused;
 - not translated, so answered by InnoDB: unsigned arithmetic that could
   leave 0..2^64-1 (subtraction, possible overflow), functions outside
-  the reviewed list above (UPPER / LOWER, STR_TO_DATE, CAST of a string
+  the reviewed list above (UPPER / LOWER, CAST of a string
   ...),
   date functions on TIMESTAMP columns when the session time zone has
   daylight saving (UTC and fixed offsets are translated, 2026-11-26),
@@ -1075,7 +1075,34 @@ next steps), the query run in DuckDB raises it too:
 
 Differences: with several warnings their order can differ from InnoDB's
 (DuckDB reads rows in parallel); beyond `max_error_count` the warnings
-kept can be other rows' (the same total).
+kept can be other rows' (the same total); DuckDB raises a warning once per
+row, MySQL each time its plan evaluates the expression (twice per row for
+an expression in GROUP BY, measured: 600 warnings on InnoDB, 300 from
+DuckDB for 300 rows, 2026-12-07).
+
+### STR_TO_DATE (since DWL-09 step 3c, 2026-12-07)
+
+STR_TO_DATE(str, format) runs MySQL's own parser inside DuckDB
+(`mysql_str_to_date()` / `mysql_str_to_time()`, a port of MySQL's
+`extract_date_time()` calling MySQL's helpers):
+
+- any format, a constant or a column; the result type MySQL chooses from
+  a constant format: DATE with date codes only, TIME with time codes
+  only, DATETIME with both, with microseconds when `%f` is used; DATETIME(6)
+  for a format that is not a constant;
+- MySQL's leniency: one-digit months and days, English month and day
+  names (`%M %b %W %a`), `%D` (`5th`), `%r %T %p`, `%j`, week codes `%U %u
+  %V %v` with `%X %x`, `%. %@ %#`; trailing text ignored with warning 1292;
+- NULL with warning 1411 for a value that does not parse or an impossible
+  date, under the session's `sql_mode` (NO_ZERO_IN_DATE, NO_ZERO_DATE,
+  ALLOW_INVALID_DATES) as MySQL;
+- an integer argument as its digits (`STR_TO_DATE(20240105, '%Y%m%d')`).
+
+Refused: a `sql_mode` without NO_ZERO_DATE or NO_ZERO_IN_DATE for a DATE /
+DATETIME result (MySQL would return zero dates, which DuckDB cannot hold:
+`str_to_date_zero_dates`; the default mode has both), strings of
+character sets other than utf8mb4 / utf8mb3 / ascii / binary
+(`str_to_date_charset`: the parser reads bytes).
 
 ### When MySQL uses DuckDB: changing the thresholds
 
@@ -1824,7 +1851,7 @@ such a CHAR value then misses them).
 - Offload covers the queries and constructs in section 6 (DWL#6 steps 6a
   to 6d, T1 to T3 step 3, weight strings, the types of section 6, the
   reviewed date, number and string functions); everything else runs on
-  InnoDB: ROLLUP, UPPER / LOWER, STR_TO_DATE, functions on
+  InnoDB: ROLLUP, UPPER / LOWER, functions on
   TIMESTAMP columns under a time zone with daylight saving, CAST of
   strings, GROUP_CONCAT, LIKE and string functions
   on non-binary collations, a grouped string in a join whose groups mix

@@ -439,10 +439,16 @@ bool Generator::output_kind(Item *item, Kind *kind, std::string *cast) {
       return false;
     }
     case MYSQL_TYPE_TIME: {
-      // A TIME column or MIN/MAX of one (signed microseconds in the lake).
-      // Other TIME expressions (IF, CASE, functions) are not translated.
-      const Item::Type t = item->real_item()->type();
-      if (t != Item::FIELD_ITEM && t != Item::SUM_FUNC_ITEM)
+      // A TIME column or MIN/MAX of one (signed microseconds in the lake),
+      // or STR_TO_DATE with a TIME result (mysql_str_to_time(): the same
+      // microseconds, DWL#9 3c). Other TIME expressions (IF, CASE,
+      // functions) are not translated.
+      Item *ri = item->real_item();
+      const Item::Type t = ri->type();
+      const bool str_to_time =
+          t == Item::FUNC_ITEM &&
+          strcmp(down_cast<Item_func *>(ri)->func_name(), "str_to_date") == 0;
+      if (t != Item::FIELD_ITEM && t != Item::SUM_FUNC_ITEM && !str_to_time)
         return refuse("unsupported_result_type");
       *kind = Kind::TIME;
       *cast = "BIGINT";

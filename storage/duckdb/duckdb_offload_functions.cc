@@ -1804,6 +1804,64 @@ bool Generator::function(Item_func *fn, std::string *out) {
            ") ELSE " + typed + " END)";
     return false;
   }
+  if (name == "str_to_date") {
+    // STR_TO_DATE(str, format) through MySQL's own parser run in DuckDB
+    // (mysql_str_to_date(), a port of extract_date_time(); DWL#9 step 3c):
+    // any format, constant or a column; the result type MySQL chose from a
+    // constant format (DATE, TIME, DATETIME; DATETIME(6) otherwise); NULL
+    // with MySQL's warnings (1411 a value that does not parse, 1292
+    // trailing text) under the session's sql_mode flags (eval_flags()).
+    const enum_field_types r = fn->data_type();
+    if (r != MYSQL_TYPE_DATE && r != MYSQL_TYPE_DATETIME &&
+        r != MYSQL_TYPE_TIME)
+      return refuse("str_to_date_type");
+    const sql_mode_t mode = m_thd->variables.sql_mode;
+    my_time_flags_t flags = 0;
+    if (mode & MODE_NO_ZERO_IN_DATE) flags |= TIME_NO_ZERO_IN_DATE;
+    if (mode & MODE_NO_ZERO_DATE) flags |= TIME_NO_ZERO_DATE;
+    if ((mode & MODE_INVALID_DATES) == 0) flags |= TIME_NO_INVALID_DATES;
+    // Zero dates ('0000-00-00', month or day 0) cannot exist in DuckDB:
+    // offloaded only when the session makes them NULL (the default mode).
+    if (r != MYSQL_TYPE_TIME &&
+        ((flags & TIME_NO_ZERO_DATE) == 0 || (flags & TIME_NO_ZERO_IN_DATE) == 0))
+      return refuse("str_to_date_zero_dates");
+    std::string a[2];
+    for (int i = 0; i < 2; i++) {
+      Item *x = args[i]->real_item();
+      if (is_string(x)) {
+        // The parser reads bytes: the copy's UTF-8 is the column's own
+        // bytes only for these character sets.
+        const char *cs = x->collation.collation->csname;
+        if (strcmp(cs, "utf8mb4") != 0 && strcmp(cs, "utf8mb3") != 0 &&
+            strcmp(cs, "ascii") != 0 && strcmp(cs, "binary") != 0)
+          return refuse("str_to_date_charset");
+        if (expr(x, &a[i])) return true;
+      } else if (i == 0 && x->result_type() == INT_RESULT &&
+                 special_column(x) == SpecialColumn::NONE) {
+        if (expr(x, &a[i])) return true;  // an integer: its digits
+        a[i] = "CAST(" + a[i] + " AS VARCHAR)";
+      } else {
+        return refuse("str_to_date_argument");
+      }
+    }
+    const auto quoted = [](const char *m) {
+      std::string q = "'";
+      for (const char *p = m; *p != '\0'; p++) {
+        if (*p == '\'') q += '\'';
+        q += *p;
+      }
+      return q + "'";
+    };
+    const std::string call =
+        std::string(r == MYSQL_TYPE_TIME ? "mysql_str_to_time("
+                                         : "mysql_str_to_date(") +
+        a[0] + ", " + a[1] + ", " + std::to_string(static_cast<int>(r)) +
+        ", " + std::to_string(static_cast<int>(flags)) + ", " +
+        quoted(ER_THD_NONCONST(m_thd, ER_WRONG_VALUE_FOR_TYPE)) + ", " +
+        quoted(ER_THD_NONCONST(m_thd, ER_TRUNCATED_WRONG_VALUE)) + ")";
+    *out = r == MYSQL_TYPE_DATE ? "CAST(" + call + " AS DATE)" : call;
+    return false;
+  }
   if (name == "timestampdiff") {
     // TIMESTAMPDIFF(unit, a, b) as MySQL computes it
     // (Item_func_timestamp_diff::val_int; DWL#9 item 3): both values as

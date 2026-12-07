@@ -94,6 +94,55 @@ SET SESSION use_secondary_engine = FORCED;
 SELECT id, a + INTERVAL '7990-1' YEAR_MONTH AS far FROM dp WHERE id IN (1, 9) ORDER BY id;
 SET SESSION use_secondary_engine = ON;
 
+--echo # Step 3c: STR_TO_DATE through MySQL's own parser run in DuckDB
+CREATE TABLE sd (id INT PRIMARY KEY, s VARCHAR(40), f VARCHAR(30), n INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO sd VALUES
+  (1, '2024-01-05', '%Y-%m-%d', 20240105), (2, '2024-1-5', '%Y-%m-%d', 20241231),
+  (3, '05/01/2024', '%d/%m/%Y', 19991231), (4, 'January 5, 2024', '%M %e, %Y', 20240230),
+  (5, 'Jan 5 2024 3:04:05 PM', '%b %e %Y %r', NULL), (6, '2024-01-05 garbage', '%Y-%m-%d', 0),
+  (7, '2024-02-30', '%Y-%m-%d', 1), (8, '', '%Y', 2), (9, NULL, '%Y-%m-%d', 3),
+  (10, '13:45:00.123', '%H:%i:%s.%f', 4), (11, '2024 05 Monday', '%X %V %W', 5),
+  (12, '2024-032', '%Y-%j', 6), (13, '5th of March 24', '%D of %M %y', 7),
+  (14, '12:30:00 AM', '%r', 8), (15, '23:59:59', '%T', 9), (16, '2024-13-01', '%Y-%m-%d', 10),
+  (17, '0000-00-00', '%Y-%m-%d', 11), (18, '2024-01-05T10:20:30', '%Y-%m-%dT%T', 12);
+ALTER TABLE sd SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, STR_TO_DATE(s, '%Y-%m-%d') AS d, STR_TO_DATE(s, '%Y-%m-%d %H:%i:%s') AS dt, STR_TO_DATE(s, '%d/%m/%Y') AS dmy FROM sd ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, STR_TO_DATE(s, f) AS by_row FROM sd ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, STR_TO_DATE(s, '%H:%i:%s.%f') AS t6, STR_TO_DATE(s, '%T') AS t, STR_TO_DATE(s, '%r') AS r, STR_TO_DATE(s, '%b %e %Y %r') AS us FROM sd ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, STR_TO_DATE(s, '%M %e, %Y') AS words, STR_TO_DATE(s, '%D of %M %y') AS nth, STR_TO_DATE(s, '%X %V %W') AS wk, STR_TO_DATE(s, '%Y-%j') AS yday, STR_TO_DATE(n, '%Y%m%d') AS from_int FROM sd ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT YEAR(STR_TO_DATE(s, f)) AS y, COUNT(*) AS c FROM sd WHERE STR_TO_DATE(s, f) IS NOT NULL GROUP BY y ORDER BY y
+--source ../include/duckdb_compare.inc
+--echo # Warnings: the same count for the whole table, the same texts row by row
+SET SESSION use_secondary_engine = OFF;
+SELECT COUNT(STR_TO_DATE(s, f)) AS parsed FROM sd;
+SELECT @@warning_count AS innodb_warnings;
+SET SESSION use_secondary_engine = FORCED;
+SELECT COUNT(STR_TO_DATE(s, f)) AS parsed FROM sd;
+SELECT @@warning_count AS duckdb_warnings;
+let $i= 6;
+while ($i <= 17)
+{
+  SET SESSION use_secondary_engine = OFF;
+  eval SELECT id, STR_TO_DATE(s, f) AS v FROM sd WHERE id = $i;
+  SET SESSION use_secondary_engine = FORCED;
+  eval SELECT id, STR_TO_DATE(s, f) AS v FROM sd WHERE id = $i;
+  if ($i == 8) { let $i= 15; }
+  inc $i;
+}
+SET SESSION use_secondary_engine = ON;
+--echo # Refused: a sql_mode that lets zero dates through (DuckDB has none)
+SET SESSION sql_mode = '';
+SET SESSION use_secondary_engine = FORCED;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, STR_TO_DATE(s, '%Y-%m-%d') FROM sd ORDER BY id;
+SET SESSION sql_mode = DEFAULT, use_secondary_engine = ON;
+DROP TABLE sd;
+
 --echo # Warnings: DATE_ADD beyond year 9999 is NULL with warning 1441, in DuckDB too
 SET SESSION use_secondary_engine = OFF;
 SELECT id, DATE_ADD(a, INTERVAL 7990 YEAR) AS far FROM dp WHERE id IN (1, 6, 9) ORDER BY id;

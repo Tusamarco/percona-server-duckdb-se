@@ -105,8 +105,16 @@ step 3b). Verified 2026-12-06 (on 2024-01-01 00:00:00: 2024-01-03,
 
 Single-digit months and days are accepted and trailing text is ignored
 (with a warning). DuckDB's `strptime` is strict and uses other codes.
-What we do: MySQL's own parser ported and run inside DuckDB (DWL-09 item
-3, design). Verified 2026-12-05.
+What we do: MySQL's own parser ported and run inside DuckDB, with
+MySQL's warnings (DWL-09 step 3c). Verified 2026-12-05; MTR
+`offload_date_fn` (18 strings, the same rows, warning texts and counts).
+
+### Warnings depend on MySQL's plan
+
+The same 300 unparsable rows give 300 warnings with `COUNT(STR_TO_DATE(...))`
+and 600 with `GROUP BY` on the same expression: MySQL's plan evaluates
+the grouped expression twice per row. DuckDB evaluates it once, so it
+raises 300 in both. Measured 2026-12-07 (TUTORIAL 4.10).
 
 ### NULL sorts first
 

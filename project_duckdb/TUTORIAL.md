@@ -844,7 +844,42 @@ SET SESSION use_secondary_engine = ON;
 ```
 
 With several warnings their order can differ from InnoDB's (DuckDB reads
-rows in parallel); the warnings are the same.
+rows in parallel). DuckDB raises each warning once per row; MySQL raises
+it each time its plan evaluates the expression, which can be twice for an
+expression in GROUP BY: DuckDB's count is then half of InnoDB's.
+
+STR_TO_DATE runs in DuckDB too (since DWL-09 step 3c), through MySQL's own
+parser: lenient as MySQL (`'5/1/2024'` matches `%d/%m/%Y`), English names,
+week and day-of-year codes, and the same warnings. With imported dates
+written as text:
+
+```sql
+CREATE TABLE imports (id BIGINT PRIMARY KEY, raw_date VARCHAR(30) NOT NULL,
+                      amount DECIMAL(10,2) NOT NULL) SECONDARY_ENGINE = duckdb;
+INSERT INTO imports
+SELECT id, CASE WHEN id % 1000 = 0
+                THEN CONCAT(DATE_FORMAT(placed_at, '%d/%m/%Y'), ' x')
+                ELSE DATE_FORMAT(placed_at, '%e/%c/%Y') END, amount
+FROM orders;
+ALTER TABLE imports SECONDARY_LOAD;
+
+SET SESSION use_secondary_engine = FORCED;
+SELECT DATE_FORMAT(STR_TO_DATE(raw_date, '%d/%m/%Y'), '%Y-%m') AS month,
+       COUNT(*) AS n, SUM(amount) AS total
+FROM imports GROUP BY month ORDER BY month LIMIT 3;
+-- 2024-01 44639 2218248.00, 2024-02 41760 2085432.00, 2024-03 44640 2239848.00
+
+SELECT COUNT(*) AS n, COUNT(STR_TO_DATE(raw_date, '%d/%m/%Y')) AS parsed FROM imports;
+-- 300000 300000, 300 warnings 1292 "Truncated incorrect datetime value"
+--   (the ' x' after the date is ignored, as MySQL does)
+SET SESSION use_secondary_engine = ON;
+DROP TABLE imports;
+```
+
+`'1/1/2024'` matches `%d/%m/%Y` (one digit is enough, as in MySQL). The
+grouped query takes 0.15 s in DuckDB against 0.46 s on InnoDB (release
+build, 2026-12-07); on InnoDB it raises 600 warnings, as MySQL evaluates
+the grouped expression twice per row, from DuckDB 300.
 
 ---
 

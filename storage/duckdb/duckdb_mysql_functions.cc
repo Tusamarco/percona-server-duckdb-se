@@ -22,7 +22,11 @@
 #include <vector>
 
 #include "my_sys.h"  // get_charset, get_charset_by_csname
+#include "my_time.h"  // calc_daynr, check_date, MYSQL_TIME flags
 #include "mysql/strings/m_ctype.h"
+#include "mysql/strings/my_strtoll10.h"
+#include "sql/sql_locale.h"  // my_locale_en_US
+#include "sql/strfunc.h"     // check_word
 #include "storage/duckdb/duckdb_collation.h"  // collation_weight_utf8
 
 namespace duckdb_se {
@@ -359,6 +363,419 @@ void mysql_locate(duckdb_function_info info, duckdb_data_chunk input,
   }
 }
 
+// ---- STR_TO_DATE (DWL#9 step 3c) ----------------------------------------
+// A port of MySQL's extract_date_time() (sql/item_timefunc.cc, Oracle,
+// GPL v2 like this plugin): the same parser, the same helpers (called, not
+// copied: check_word, my_strtoll10, calc_daynr, check_date ...), the
+// warnings recorded in the registry instead of pushed (no THD here). The
+// message templates come from the generator (MySQL's own texts, in the
+// session's language), formatted here as MySQL formats them.
+
+struct StrToDateCall {
+  idx_t connection;
+  const std::string *msg_wrong;  // ER_WRONG_VALUE_FOR_TYPE
+  const std::string *msg_trunc;  // ER_TRUNCATED_WRONG_VALUE
+  const char *type_name;         // "date", "time", "datetime"
+};
+
+constexpr unsigned kErWrongValueForType = 1411;
+constexpr unsigned kErTruncatedWrongValue = 1292;
+
+void str_to_date_warning(const StrToDateCall &call, unsigned code,
+                         const std::string &format, const char *a1,
+                         const char *a2, const char *a3) {
+  char msg[512];
+  snprintf(msg, sizeof(msg), format.c_str(), a1, a2, a3);
+  record_warning(call.connection, code, msg);
+}
+
+// MySQL's %r and %T sub-formats.
+const char kTimeAmpm[] = "%I:%i:%S %p";
+const char kTime24[] = "%H:%i:%S";
+
+// extract_date_time(), ported. Returns true on error (NULL), with the
+// warning recorded. data_type: the result's type (DATE, DATETIME, TIME).
+bool extract_date_time(const StrToDateCall &call, const char *fmt,
+                       size_t fmt_len, const char *val, size_t length,
+                       MYSQL_TIME *l_time, enum_field_types data_type,
+                       const char **sub_pattern_end,
+                       const char *date_time_type, my_time_flags_t flags) {
+  int weekday = 0, yearday = 0, daypart = 0;
+  int week_number = -1;
+  int error = 0;
+  int strict_week_number_year = -1;
+  int frac_part;
+  bool usa_time = false;
+  bool sunday_first_n_first_week_non_iso = false;
+  bool strict_week_number = false;
+  bool strict_week_number_year_type = false;
+  const char *val_begin = val;
+  const char *val_end = val + length;
+  const char *ptr = fmt;
+  const char *end = ptr + fmt_len;
+  const CHARSET_INFO *cs = &my_charset_bin;
+
+  if (!sub_pattern_end) memset(l_time, 0, sizeof(*l_time));
+
+  for (; ptr != end && val != val_end; ptr++) {
+    /* Skip pre-space between each argument */
+    if ((val += cs->cset->scan(cs, val, val_end, MY_SEQ_SPACES)) >= val_end)
+      break;
+
+    if (*ptr == '%' && ptr + 1 != end) {
+      int val_len;
+      const char *tmp;
+
+      error = 0;
+
+      val_len = (uint)(val_end - val);
+      switch (*++ptr) {
+          /* Year */
+        case 'Y':
+          tmp = val + std::min(4, val_len);
+          l_time->year = (int)my_strtoll10(val, &tmp, &error);
+          if ((int)(tmp - val) <= 2)
+            l_time->year = year_2000_handling(l_time->year);
+          val = tmp;
+          break;
+        case 'y':
+          tmp = val + std::min(2, val_len);
+          l_time->year = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          l_time->year = year_2000_handling(l_time->year);
+          break;
+
+          /* Month */
+        case 'm':
+        case 'c':
+          tmp = val + std::min(2, val_len);
+          l_time->month = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          break;
+        case 'M':
+          if ((l_time->month = check_word(my_locale_en_US.month_names, val,
+                                          val_end, &val)) <= 0)
+            goto err;
+          break;
+        case 'b':
+          if ((l_time->month = check_word(my_locale_en_US.ab_month_names, val,
+                                          val_end, &val)) <= 0)
+            goto err;
+          break;
+          /* Day */
+        case 'd':
+        case 'e':
+          tmp = val + std::min(2, val_len);
+          l_time->day = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          break;
+        case 'D':
+          tmp = val + std::min(2, val_len);
+          l_time->day = (int)my_strtoll10(val, &tmp, &error);
+          /* Skip 'st, 'nd, 'th .. */
+          val = tmp + std::min<long>((val_end - tmp), 2);
+          break;
+
+          /* Hour */
+        case 'h':
+        case 'I':
+        case 'l':
+          usa_time = true;
+          [[fallthrough]];
+        case 'k':
+        case 'H':
+          tmp = val + std::min(2, val_len);
+          l_time->hour = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          break;
+
+          /* Minute */
+        case 'i':
+          tmp = val + std::min(2, val_len);
+          l_time->minute = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          break;
+
+          /* Second */
+        case 's':
+        case 'S':
+          tmp = val + std::min(2, val_len);
+          l_time->second = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          break;
+
+          /* Second part */
+        case 'f':
+          tmp = val_end;
+          if (tmp - val > 6) tmp = val + 6;
+          l_time->second_part = (int)my_strtoll10(val, &tmp, &error);
+          frac_part = 6 - (int)(tmp - val);
+          if (frac_part > 0)
+            l_time->second_part *= (ulong)log_10_int[frac_part];
+          val = tmp;
+          break;
+
+          /* AM / PM */
+        case 'p':
+          if (val_len < 2 || !usa_time) goto err;
+          if (!my_strnncoll(&my_charset_latin1, (const uchar *)val, 2,
+                            (const uchar *)"PM", 2))
+            daypart = 12;
+          else if (my_strnncoll(&my_charset_latin1, (const uchar *)val, 2,
+                                (const uchar *)"AM", 2))
+            goto err;
+          val += 2;
+          break;
+
+          /* Exotic things */
+        case 'W':
+          weekday = check_word(my_locale_en_US.day_names, val, val_end, &val);
+          if (weekday <= 0) goto err;
+          break;
+        case 'a':
+          weekday =
+              check_word(my_locale_en_US.ab_day_names, val, val_end, &val);
+          if (weekday <= 0) goto err;
+          break;
+        case 'w':
+          tmp = val + 1;
+          weekday = (int)my_strtoll10(val, &tmp, &error);
+          if (weekday < 0 || weekday >= 7) goto err;
+          /* We should use the same 1 - 7 scale for %w as for %W */
+          if (weekday == 0) weekday = 7;
+          val = tmp;
+          break;
+        case 'j':
+          tmp = val + std::min(val_len, 3);
+          yearday = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          break;
+
+          /* Week numbers */
+        case 'V':
+        case 'U':
+        case 'v':
+        case 'u':
+          sunday_first_n_first_week_non_iso = (*ptr == 'U' || *ptr == 'V');
+          strict_week_number = (*ptr == 'V' || *ptr == 'v');
+          tmp = val + std::min(val_len, 2);
+          week_number = (int)my_strtoll10(val, &tmp, &error);
+          if (week_number < 0 || (strict_week_number && !week_number) ||
+              week_number > 53)
+            goto err;
+          val = tmp;
+          break;
+
+          /* Year used with 'strict' %V and %v week numbers */
+        case 'X':
+        case 'x':
+          strict_week_number_year_type = (*ptr == 'X');
+          tmp = val + std::min(4, val_len);
+          strict_week_number_year = (int)my_strtoll10(val, &tmp, &error);
+          val = tmp;
+          break;
+
+          /* Time in AM/PM notation */
+        case 'r':
+          if (extract_date_time(call, kTimeAmpm, sizeof(kTimeAmpm) - 1, val,
+                                (uint)(val_end - val), l_time, data_type, &val,
+                                "time", flags))
+            return true;
+          break;
+
+          /* Time in 24-hour notation */
+        case 'T':
+          if (extract_date_time(call, kTime24, sizeof(kTime24) - 1, val,
+                                (uint)(val_end - val), l_time, data_type, &val,
+                                "time", flags))
+            return true;
+          break;
+
+          /* Conversion specifiers that match classes of characters */
+        case '.':
+          while (val < val_end && my_ispunct(cs, *val)) val++;
+          break;
+        case '@':
+          while (val < val_end && my_isalpha(cs, *val)) val++;
+          break;
+        case '#':
+          while (val < val_end && my_isdigit(cs, *val)) val++;
+          break;
+        default:
+          goto err;
+      }
+      if (error)  // Error from my_strtoll10
+        goto err;
+    } else if (!my_isspace(cs, *ptr)) {
+      if (*val != *ptr) goto err;
+      val++;
+    }
+  }
+  if (usa_time) {
+    if (l_time->hour > 12 || l_time->hour < 1) goto err;
+    l_time->hour = l_time->hour % 12 + daypart;
+  }
+
+  if (sub_pattern_end) {
+    *sub_pattern_end = val;
+    return false;
+  }
+
+  if (yearday > 0) {
+    uint days;
+    days = calc_daynr(l_time->year, 1, 1) + yearday - 1;
+    if (days <= 0 || days > MAX_DAY_NUMBER) goto err;
+    get_date_from_daynr(days, &l_time->year, &l_time->month, &l_time->day);
+  }
+
+  if (week_number >= 0 && weekday) {
+    int days;
+    uint weekday_b;
+
+    if ((strict_week_number &&
+         (strict_week_number_year < 0 ||
+          strict_week_number_year_type != sunday_first_n_first_week_non_iso)) ||
+        (!strict_week_number && strict_week_number_year >= 0))
+      goto err;
+
+    days = calc_daynr(
+        (strict_week_number ? strict_week_number_year : l_time->year), 1, 1);
+    weekday_b = calc_weekday(days, sunday_first_n_first_week_non_iso);
+
+    if (sunday_first_n_first_week_non_iso) {
+      days += ((weekday_b == 0) ? 0 : 7) - weekday_b + (week_number - 1) * 7 +
+              weekday % 7;
+    } else {
+      days += ((weekday_b <= 3) ? 0 : 7) - weekday_b + (week_number - 1) * 7 +
+              (weekday - 1);
+    }
+
+    if (days <= 0 || days > MAX_DAY_NUMBER) goto err;
+    get_date_from_daynr(days, &l_time->year, &l_time->month, &l_time->day);
+  }
+
+  if (data_type == MYSQL_TYPE_TIME) flags &= ~TIME_NO_ZERO_DATE;
+  {
+    int warnings;
+    if (check_datetime_range(*l_time) ||
+        check_date(*l_time, non_zero_date(*l_time), flags, &warnings))
+      goto err;
+  }
+
+  if (val != val_end) {
+    do {
+      if (!my_isspace(&my_charset_latin1, *val)) {
+        // MySQL: make_truncated_value_warning() (a warning, the value kept)
+        const std::string v(val_begin, std::min<size_t>(length, 127));
+        str_to_date_warning(call, kErTruncatedWrongValue, *call.msg_trunc,
+                            call.type_name, v.c_str(), "");
+        break;
+      }
+    } while (++val != val_end);
+  }
+  return false;
+
+err: {
+  const std::string v(val_begin, std::min<size_t>(length, 127));
+  str_to_date_warning(call, kErWrongValueForType, *call.msg_wrong,
+                      date_time_type, v.c_str(), "str_to_date");
+}
+  return true;
+}
+
+// mysql_str_to_date(str VARCHAR, format VARCHAR, type INTEGER, flags
+// INTEGER, msg_wrong VARCHAR, msg_trunc VARCHAR) -> TIMESTAMP (a DATE at
+// midnight) and mysql_str_to_time(...) -> BIGINT (TIME microseconds):
+// MySQL's STR_TO_DATE (Item_func_str_to_temporal::eval_datetime), type
+// being the result's MySQL type, flags MySQL's eval_flags() of the session.
+template <bool kTime>
+void str_to_date_rows(duckdb_function_info info, duckdb_data_chunk input,
+                      duckdb_vector output) {
+  const idx_t rows = duckdb_data_chunk_get_size(input);
+  const auto *bound =
+      static_cast<idx_t *>(duckdb_scalar_function_get_bind_data(info));
+  if (bound == nullptr) {
+    duckdb_scalar_function_set_error(info, "mysql_str_to_date: no connection");
+    return;
+  }
+  duckdb_vector v[6];
+  uint64_t *validity[6];
+  for (idx_t c = 0; c < 6; c++) {
+    v[c] = duckdb_data_chunk_get_vector(input, c);
+    validity[c] = duckdb_vector_get_validity(v[c]);
+  }
+  auto *str = static_cast<duckdb_string_t *>(duckdb_vector_get_data(v[0]));
+  auto *fmt = static_cast<duckdb_string_t *>(duckdb_vector_get_data(v[1]));
+  auto *type = static_cast<int32_t *>(duckdb_vector_get_data(v[2]));
+  auto *flag = static_cast<int32_t *>(duckdb_vector_get_data(v[3]));
+  auto *mw = static_cast<duckdb_string_t *>(duckdb_vector_get_data(v[4]));
+  auto *mt = static_cast<duckdb_string_t *>(duckdb_vector_get_data(v[5]));
+  duckdb_vector_ensure_validity_writable(output);
+  uint64_t *out_valid = duckdb_vector_get_validity(output);
+  auto *out_ts = static_cast<duckdb_timestamp *>(duckdb_vector_get_data(output));
+  auto *out_us = static_cast<int64_t *>(duckdb_vector_get_data(output));
+  try {
+    for (idx_t r = 0; r < rows; r++) {
+      bool null_arg = false;
+      for (idx_t c = 0; c < 6; c++) null_arg = null_arg || !valid(validity[c], r);
+      if (null_arg) {
+        duckdb_validity_set_row_invalid(out_valid, r);
+        continue;
+      }
+      const auto data_type = static_cast<enum_field_types>(type[r]);
+      const std::string msg_wrong(duckdb_string_t_data(&mw[r]),
+                                  duckdb_string_t_length(mw[r]));
+      const std::string msg_trunc(duckdb_string_t_data(&mt[r]),
+                                  duckdb_string_t_length(mt[r]));
+      const StrToDateCall call{
+          *bound, &msg_wrong, &msg_trunc,
+          data_type == MYSQL_TYPE_DATE   ? "date"
+          : data_type == MYSQL_TYPE_TIME ? "time"
+                                         : "datetime"};
+      const my_time_flags_t flags = static_cast<my_time_flags_t>(flag[r]);
+      const char *s = duckdb_string_t_data(&str[r]);
+      const size_t len = duckdb_string_t_length(str[r]);
+      MYSQL_TIME t;
+      if (extract_date_time(call, duckdb_string_t_data(&fmt[r]),
+                            duckdb_string_t_length(fmt[r]), s, len, &t,
+                            data_type, nullptr, "datetime", flags)) {
+        duckdb_validity_set_row_invalid(out_valid, r);
+        continue;
+      }
+      // date_should_be_null(): a zero part under NO_ZERO_DATE (not TIME).
+      if ((flags & TIME_NO_ZERO_DATE) != 0 && data_type != MYSQL_TYPE_TIME &&
+          (t.year == 0 || t.month == 0 || t.day == 0)) {
+        const std::string val(s, std::min<size_t>(len, 127));
+        str_to_date_warning(call, kErWrongValueForType, msg_wrong, "datetime",
+                            val.c_str(), "str_to_date");
+        duckdb_validity_set_row_invalid(out_valid, r);
+        continue;
+      }
+      if (kTime) {
+        // A TIME: the day part becomes hours, as MySQL.
+        const int64_t hours = static_cast<int64_t>(t.hour) + t.day * 24LL;
+        out_us[r] = ((hours * 60 + t.minute) * 60 + t.second) * 1000000LL +
+                    static_cast<int64_t>(t.second_part);
+      } else {
+        // The generator offloads only with NO_ZERO_DATE and NO_ZERO_IN_DATE:
+        // no zero part reaches here.
+        duckdb_timestamp_struct ts;
+        ts.date.year = static_cast<int32_t>(t.year);
+        ts.date.month = static_cast<int8_t>(t.month);
+        ts.date.day = static_cast<int8_t>(t.day);
+        const bool date_only = data_type == MYSQL_TYPE_DATE;
+        ts.time.hour = date_only ? 0 : static_cast<int8_t>(t.hour);
+        ts.time.min = date_only ? 0 : static_cast<int8_t>(t.minute);
+        ts.time.sec = date_only ? 0 : static_cast<int8_t>(t.second);
+        ts.time.micros = date_only ? 0 : static_cast<int32_t>(t.second_part);
+        out_ts[r] = duckdb_to_timestamp(ts);
+      }
+    }
+  } catch (...) {
+    duckdb_scalar_function_set_error(info, "mysql_str_to_date: out of memory");
+  }
+}
+
 }  // namespace
 
 void warnings_clear(idx_t connection) {
@@ -425,6 +842,29 @@ bool register_mysql_functions(duckdb_connection con, std::string *err) {
            duckdb_register_scalar_function(con, locate) == DuckDBError;
   duckdb_destroy_scalar_function(&locate);
 
+  duckdb_logical_type timestamp =
+      duckdb_create_logical_type(DUCKDB_TYPE_TIMESTAMP);
+  for (int t = 0; t < 2; t++) {
+    duckdb_scalar_function f = duckdb_create_scalar_function();
+    duckdb_scalar_function_set_name(
+        f, t == 0 ? "mysql_str_to_date" : "mysql_str_to_time");
+    duckdb_scalar_function_add_parameter(f, varchar);
+    duckdb_scalar_function_add_parameter(f, varchar);
+    duckdb_scalar_function_add_parameter(f, integer);
+    duckdb_scalar_function_add_parameter(f, integer);
+    duckdb_scalar_function_add_parameter(f, varchar);
+    duckdb_scalar_function_add_parameter(f, varchar);
+    duckdb_scalar_function_set_return_type(f, t == 0 ? timestamp : bigint);
+    duckdb_scalar_function_set_bind(f, bind_connection);
+    duckdb_scalar_function_set_volatile(f);  // records warnings per row
+    duckdb_scalar_function_set_special_handling(f);  // NULLs handled here
+    duckdb_scalar_function_set_function(
+        f, t == 0 ? str_to_date_rows<false> : str_to_date_rows<true>);
+    failed = failed || duckdb_register_scalar_function(con, f) == DuckDBError;
+    duckdb_destroy_scalar_function(&f);
+  }
+  duckdb_destroy_logical_type(&timestamp);
+
   duckdb_scalar_function warning = duckdb_create_scalar_function();
   duckdb_scalar_function_set_name(warning, "mysql_warning");
   duckdb_scalar_function_add_parameter(warning, integer);
@@ -443,7 +883,7 @@ bool register_mysql_functions(duckdb_connection con, std::string *err) {
   duckdb_destroy_logical_type(&boolean);
   duckdb_destroy_logical_type(&bigint);
   if (failed) *err = "cannot register the DuckDB functions mysql_like, mysql_weight, "
-                     "mysql_locate, mysql_warning";
+                     "mysql_locate, mysql_warning, mysql_str_to_date";
   return failed;
 }
 

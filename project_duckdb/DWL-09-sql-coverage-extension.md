@@ -27,7 +27,7 @@ InnoDB today.
 |---|---|---|---|---|
 | 1 | Window functions: ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames | high | Beta | ordering and peers under MySQL collations (weight columns), NULL ordering, frame semantics; **done: 1a, 1b 2026-12-04, 1c 2026-12-05** (JSON_ARRAYAGG / JSON_OBJECTAGG over a window with item 11, two-unit intervals with item 3) |
 | 2 | LIKE and string functions on `_ci` and other non-binary collations; GROUP BY a string expression, IN, DISTINCT / UNION DISTINCT on such strings | high | Beta | most schemas use `utf8mb4_0900_ai_ci`; may stay partial |
-| 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **3a (TIMESTAMPDIFF, warnings) done 2026-12-05, 3b (intervals) 2026-12-06** |
+| 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **done: 3a (TIMESTAMPDIFF, warnings) 2026-12-05, 3b (intervals) 2026-12-06, 3c (STR_TO_DATE) 2026-12-07** |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
 | 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering |
 | 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning |
@@ -435,7 +435,9 @@ offloaded query raises them too:
   `log_error_verbosity = 3`): the count and the first warning.
 - Documented differences: with several warnings their order can differ
   from InnoDB's (DuckDB reads rows in parallel); beyond `max_error_count`
-  the warnings kept can be other rows' (the same total).
+  the warnings kept can be other rows' (the same total); MySQL raises a
+  warning each time its plan evaluates the expression (twice per row in
+  GROUP BY, found in 3c), DuckDB once per row.
 - DATE_ADD beyond year 9999, silent today, raises MySQL's 1441 through the
   same registry.
 - The registry is built in step 3a (DATE_ADD overflow as its first user)
@@ -528,6 +530,44 @@ offloaded query raises them too:
   1.5 DAY, YEAR_MONTH frames); `offload_functions` and the manual list
   `offload_queries/duckdb_offload_fn_refusals.sql`: the same case moved
   from the refusals to the compared queries (found by the full suite).
+
+### Step 3c as implemented (2026-12-07)
+
+- `mysql_str_to_date(str, format, type, flags, msg_wrong, msg_trunc)` ->
+  TIMESTAMP and `mysql_str_to_time(...)` -> BIGINT (TIME microseconds),
+  registered in DuckDB (volatile, NULLs handled inside, the connection
+  from bind as `mysql_warning()`), run a port of MySQL's
+  `extract_date_time()` (sql/item_timefunc.cc, GPL v2) that calls MySQL's
+  own helpers (`check_word` with the English locale, `my_strtoll10`,
+  `year_2000_handling`, `calc_daynr`, `calc_weekday`,
+  `get_date_from_daynr`, `check_date`, `check_datetime_range`), and
+  `date_should_be_null()`. Its two warnings (1411 at `err`, 1292 for
+  trailing text) go to the registry, formatted with MySQL's own message
+  templates passed by the generator (`ER_THD_NONCONST`, the session's
+  language).
+- Generator: the result type from MySQL (`data_type()`: DATE, DATETIME,
+  TIME); the flags of MySQL's `eval_flags()` from the session's
+  `sql_mode`; DATE as `CAST(... AS DATE)`. Refused: DATE / DATETIME
+  results when `sql_mode` lacks NO_ZERO_DATE or NO_ZERO_IN_DATE
+  (`str_to_date_zero_dates`: zero dates cannot exist in DuckDB), strings
+  of other character sets than utf8mb4 / utf8mb3 / ascii / binary
+  (`str_to_date_charset`); an integer first argument as its digits.
+- The select list's read-back accepts a TIME result from STR_TO_DATE.
+- Test `offload_date_fn`: 18 strings (lenient input, English names, `%D`,
+  `%r %T %p`, `%f`, week codes, `%j`, trailing text, invalid dates, a
+  month 13, a zero date, empty, NULL), 5 queries against InnoDB (constant
+  formats of each result type, a format per row, an integer argument, in
+  WHERE / GROUP BY), the warnings compared (`@@warning_count` for the
+  table: 8 and 8; `SHOW WARNINGS` row by row: the same codes and texts),
+  the zero-date `sql_mode` refused.
+- Measured (release build, 300,000 rows, TUTORIAL 4.10): month totals of
+  dates imported as text 0.15 s (InnoDB 0.46 s). Found there: InnoDB raised
+  600 warnings for 300 rows with trailing text, DuckDB 300: MySQL's plan
+  evaluates an expression in GROUP BY twice per row; with
+  `COUNT(STR_TO_DATE(...))` both raise 300. Documented as the third
+  difference of the warnings (with their order and max_error_count): the
+  rows are the same, DuckDB counts once per row.
+- Item 3 is complete.
 
 ### duckdb_grouped_spelling (decided 2026-12-02)
 
