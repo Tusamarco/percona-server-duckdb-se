@@ -1167,7 +1167,7 @@ refusals to the queries, DWL#9 3b).
 | ... to DATE | translated | DATE / DATETIME (earlier) |
 | CAST from strings, DOUBLE, TIMESTAMP, TIME; to BINARY, TIME, YEAR, JSON; `CONVERT(x USING cs)` | refused | MySQL's string-to-number rules (prefix, warnings) and DOUBLE printing differ; TIMESTAMP depends on the session time zone (T3 step 4) |
 | `DATE_FORMAT(d, 'format')` | translated (2026-11-24, T3) | constant format; each code from DuckDB parts as MySQL prints it: `%Y` (4 digits, year 0999 too), `%y %m %c %d %e %j %H %k %h %I %l %i %S %s %f %T %r %p %w`, names `%M %b %W %a` and `%D` (1st, 2nd, 11th) in English (`lc_time_names = en_US`), `%%` and any other `%x` as x. Refused: week codes `%U %u %V %v %X %x` (`default_week_format` / week rules), a trailing `%`, non-ASCII formats, TIMESTAMP arguments (session time zone), strings. The result has the connection's collation: GROUP BY and DISTINCT use the text directly for every translated format, ORDER BY for fixed-width numeric formats (`%Y-%m`, `%d %H:%i:%s.%f`; their bytes order as the collation does); a comparison with a constant follows the collation rules (refused for `_ci`) |
-| not reviewed yet | refused | bit operators, REGEXP, JSON, GROUP_CONCAT, window functions (translated since DWL#9 item 1, 2026-12-04 / 05) |
+| not reviewed yet | refused | bit operators, REGEXP, JSON, window functions (translated since DWL#9 item 1, 2026-12-04 / 05) |
 
 Also fixed during the review: string constants of these functions'
 arguments no longer take the date type of an enclosing comparison

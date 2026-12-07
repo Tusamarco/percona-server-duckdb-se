@@ -693,6 +693,38 @@ bool Generator::interval_sql(Item *value, interval_type unit,
   }
 }
 
+// A value as the text CONCAT and GROUP_CONCAT make of it, as MySQL prints
+// it: strings as they are, integers and DECIMAL (with its scale), DATE and
+// DATETIME(0); others refused (DOUBLE, fractional seconds: MySQL prints
+// them its own way).
+bool Generator::concat_text(Item *item, std::string *e) {
+  Item *a = item->real_item();
+  if (a->type() == Item::NULL_ITEM) {
+    *e = "NULL";
+    return false;
+  }
+  if (is_string(a)) {
+    if (a->collation.collation == &my_charset_bin)
+      return refuse("concat_of_binary");
+    return expr(a, e);
+  }
+  if (a->result_type() == INT_RESULT || a->result_type() == DECIMAL_RESULT) {
+    if (a->data_type() == MYSQL_TYPE_YEAR || a->data_type() == MYSQL_TYPE_BIT)
+      return refuse("concat_argument");
+    if (expr(a, e)) return true;
+    *e = "CAST(" + *e + " AS VARCHAR)";
+    return false;
+  }
+  if (a->data_type() == MYSQL_TYPE_DATE ||
+      (a->data_type() == MYSQL_TYPE_DATETIME && a->decimals == 0)) {
+    if (is_constant(a)) return refuse("concat_argument");
+    if (expr(a, e)) return true;
+    *e = "CAST(" + *e + " AS VARCHAR)";
+    return false;
+  }
+  return refuse("concat_argument");
+}
+
 // The call of mysql_warning() that records MySQL's warning `code` with its
 // message formatted as MySQL formats it (one %s argument), for the rows the
 // expression is evaluated on (DWL#9 item 3).
@@ -1060,7 +1092,149 @@ bool Generator::aggregate(Item_sum *s, std::string *out) {
   if (s->aggr_query_block != nullptr && m_block->qb != nullptr &&
       s->aggr_query_block != m_block->qb)
     return refuse("aggregate_of_outer_query");
+  if (s->sum_func() == Item_sum::GROUP_CONCAT_FUNC) {
+    m_block->agg_depth++;
+    const bool failed = group_concat(s, out);
+    m_block->agg_depth--;
+    return failed;
+  }
   return aggregate_call(s, "", out);
+}
+
+// GROUP_CONCAT([DISTINCT] fields [ORDER BY ...] [SEPARATOR s]) as MySQL
+// computes it (Item_func_group_concat, DWL#9 6b):
+// - a row with a NULL field is skipped; the fields as CONCAT's text;
+// - without DISTINCT: in the ORDER BY order, ties in MySQL's reading
+//   order (the primary key with one table); no ORDER BY: the primary key
+//   with one table, otherwise duckdb_grouped_spelling (ANY: DuckDB's order,
+//   STRICT: refused);
+// - DISTINCT: the fields compared by their collation keys, the result in
+//   the order of those keys (MySQL's unique tree), or of the same fields
+//   in one direction when ORDER BY names them; where equal keys have
+//   several spellings, one is shown (ANY; STRICT: refused); an ORDER BY on
+//   other expressions depends on the row MySQL meets first: refused;
+// - cut at group_concat_max_len bytes on a character boundary with warning
+//   1260 (mysql_group_concat_cut()), its row number the count of values in
+//   the group (MySQL counts in its own reading order).
+bool Generator::group_concat(Item_sum *s, std::string *out) {
+  auto *g = down_cast<Item_func_group_concat *>(s);
+  const CHARSET_INFO *rcs = g->collation.collation;
+  if (strcmp(rcs->csname, "utf8mb4") != 0 &&
+      strcmp(rcs->csname, "utf8mb3") != 0 && strcmp(rcs->csname, "ascii") != 0)
+    return refuse("group_concat_charset");
+  const Mem_root_array<ORDER> &order = g->get_order_array();
+  const unsigned n_order = static_cast<unsigned>(order.size());
+  const unsigned n_fields = g->argument_count() - n_order;
+  if (n_fields == 0) return refuse("group_concat_arguments");
+  // The row's text, and for DISTINCT each field's equality key.
+  std::string v, keys;
+  bool spellings = false;  // a field whose equal keys can differ in text
+  for (unsigned i = 0; i < n_fields; i++) {
+    Item *f = g->get_arg(i)->real_item();
+    if (special_column(f) == SpecialColumn::OPAQUE)
+      return refuse("json_or_geometry_in_group_concat");
+    std::string t, k;
+    if (concat_text(f, &t)) return true;
+    v += (v.empty() ? "" : " || ") + t;
+    if (g->has_distinct()) {
+      if (is_string(f) && str_mode(f) != StrMode::RAW) {
+        if (string_key(f, f->collation.collation, false, f->max_length, &k))
+          return true;
+        spellings = true;
+      } else if (special_column(f) == SpecialColumn::OTHER) {
+        return refuse("group_concat_distinct_argument");
+      } else if (expr(f, &k)) {
+        return true;
+      }
+      keys += ", k" + std::to_string(i) + " := " + k;
+    }
+  }
+  v = "(" + v + ")";
+  std::string sep;
+  {
+    const String *sp = g->get_separator_str();
+    std::string q = "'";
+    for (size_t i = 0; sp != nullptr && i < sp->length(); i++) {
+      if ((*sp)[i] == '\'') q += '\'';
+      q += (*sp)[i];
+    }
+    sep = q + "'";
+  }
+  const bool one_table = m_block->tables.size() == 1;
+  std::string pk;
+  if (one_table) {
+    const auto info = m_info.find(*m_block->tables.begin());
+    if (info != m_info.end()) pk = info->second.pk_parts;
+  }
+  std::string agg, count;
+  if (!g->has_distinct()) {
+    std::string by;
+    for (const ORDER &o : order) {
+      Item *item = (*o.item)->real_item();
+      if (special_column(item) == SpecialColumn::OPAQUE)
+        return refuse("json_or_geometry_in_group_concat");
+      const bool by_index =
+          special_column(item) == SpecialColumn::OTHER &&
+          down_cast<Item_field *>(item)->field->real_type() != MYSQL_TYPE_TIME2;
+      std::string k;
+      if (by_index ? enum_index(*o.item, &k) : order_key(*o.item, &k))
+        return true;
+      by += (by.empty() ? "" : ", ") + k +
+            (o.direction == ORDER_DESC ? " DESC NULLS LAST" : " ASC NULLS FIRST");
+    }
+    if (!pk.empty()) {
+      by += (by.empty() ? "" : ", ") + pk;  // MySQL's reading order on one table
+    } else if (by.empty() &&
+               grouped_spelling(m_thd) != GroupedSpelling::ANY) {
+      return refuse("group_concat_order");
+    }
+    agg = "string_agg(" + v + ", " + sep +
+          (by.empty() ? std::string() : " ORDER BY " + by) + ")";
+    count = "count(" + v + ")";
+  } else {
+    // ORDER BY absent, or the same fields in one direction.
+    bool desc = false;
+    if (n_order > 0) {
+      if (n_order != n_fields) return refuse("group_concat_distinct_order");
+      desc = order[0].direction == ORDER_DESC;
+      for (unsigned i = 0; i < n_order; i++) {
+        Item *oi = (*order[i].item)->real_item();
+        Item *fi = g->get_arg(i)->real_item();
+        if ((order[i].direction == ORDER_DESC) != desc ||
+            !(oi == fi || oi->eq(fi)))
+          return refuse("group_concat_distinct_order");
+      }
+    }
+    if (spellings && grouped_spelling(m_thd) != GroupedSpelling::ANY)
+      return refuse("grouped_string_value_in_join");
+    const std::string sorted =
+        "list_sort(list(DISTINCT struct_pack(" + keys.substr(2) + ", v := " +
+        v + ")) FILTER (WHERE " + v + " IS NOT NULL), '" +
+        (desc ? "DESC" : "ASC") + "')";
+    std::string kept = sorted;
+    if (spellings) {
+      // One element per key: the first of each run of equal keys.
+      std::string differs;
+      for (unsigned i = 0; i < n_fields; i++)
+        differs += " OR " + sorted + "[i - 1].k" + std::to_string(i) +
+                   " IS DISTINCT FROM x.k" + std::to_string(i);
+      kept = "list_filter(" + sorted + ", lambda x, i: i = 1" + differs + ")";
+    }
+    agg = "array_to_string(list_transform(" + kept + ", lambda x: x.v), " +
+          sep + ")";
+    count = "len(" + kept + ")";
+  }
+  char msg[MYSQL_ERRMSG_SIZE];
+  snprintf(msg, sizeof(msg), "%s",
+           ER_THD_NONCONST(m_thd, ER_CUT_VALUE_GROUP_CONCAT));
+  std::string quoted = "'";
+  for (const char *p = msg; *p != '\0'; p++) {
+    if (*p == '\'') quoted += '\'';
+    quoted += *p;
+  }
+  *out = "mysql_group_concat_cut(" + agg + ", " + count + ", " +
+         std::to_string(g->get_group_concat_max_len()) + ", " + quoted + "')";
+  return false;
 }
 
 // An aggregate; over: empty, or " OVER (...)" after each aggregate call
@@ -2202,29 +2376,9 @@ bool Generator::function(Item_func *fn, std::string *out) {
     // NULL values (DuckDB's concat_ws too).
     std::vector<std::string> parts;
     for (unsigned i = 0; i < n; i++) {
-      Item *a = args[i]->real_item();
       std::string e;
       OwnArgs own(m_temporal);
-      if (a->type() == Item::NULL_ITEM) {
-        e = "NULL";
-      } else if (is_string(a)) {
-        if (a->collation.collation == &my_charset_bin)
-          return refuse("concat_of_binary");
-        if (expr(a, &e)) return true;
-      } else if (a->result_type() == INT_RESULT ||
-                 a->result_type() == DECIMAL_RESULT) {
-        if (a->data_type() == MYSQL_TYPE_YEAR || a->data_type() == MYSQL_TYPE_BIT)
-          return refuse("concat_argument");
-        if (expr(a, &e)) return true;
-        e = "CAST(" + e + " AS VARCHAR)";
-      } else if (a->data_type() == MYSQL_TYPE_DATE ||
-                 (a->data_type() == MYSQL_TYPE_DATETIME && a->decimals == 0)) {
-        if (is_constant(a)) return refuse("concat_argument");
-        if (expr(a, &e)) return true;
-        e = "CAST(" + e + " AS VARCHAR)";
-      } else {
-        return refuse("concat_argument");
-      }
+      if (concat_text(args[i], &e)) return true;
       parts.push_back(e);
     }
     if (name == "concat") {

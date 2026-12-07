@@ -776,6 +776,65 @@ void str_to_date_rows(duckdb_function_info info, duckdb_data_chunk input,
   }
 }
 
+// mysql_group_concat_cut(text VARCHAR, values BIGINT, max_len BIGINT,
+// message VARCHAR) -> VARCHAR (DWL#9 6b): GROUP_CONCAT's result cut as
+// MySQL cuts it (Item_func_group_concat, dump_leaf_key()): at max_len bytes
+// on a character boundary (the text is UTF-8: utf8mb4 / utf8mb3 / ascii
+// results only), with warning 1260 for each cut group, its row number the
+// count of values in the group (message: MySQL's template).
+void group_concat_cut(duckdb_function_info info, duckdb_data_chunk input,
+                      duckdb_vector output) {
+  const idx_t rows = duckdb_data_chunk_get_size(input);
+  const auto *bound =
+      static_cast<idx_t *>(duckdb_scalar_function_get_bind_data(info));
+  if (bound == nullptr) {
+    duckdb_scalar_function_set_error(info, "mysql_group_concat_cut: no connection");
+    return;
+  }
+  duckdb_vector v[4];
+  uint64_t *validity[4];
+  for (idx_t c = 0; c < 4; c++) {
+    v[c] = duckdb_data_chunk_get_vector(input, c);
+    validity[c] = duckdb_vector_get_validity(v[c]);
+  }
+  auto *text = static_cast<duckdb_string_t *>(duckdb_vector_get_data(v[0]));
+  auto *count = static_cast<int64_t *>(duckdb_vector_get_data(v[1]));
+  auto *max_len = static_cast<int64_t *>(duckdb_vector_get_data(v[2]));
+  auto *msg = static_cast<duckdb_string_t *>(duckdb_vector_get_data(v[3]));
+  duckdb_vector_ensure_validity_writable(output);
+  uint64_t *out_valid = duckdb_vector_get_validity(output);
+  try {
+    for (idx_t r = 0; r < rows; r++) {
+      if (!valid(validity[0], r)) {
+        duckdb_validity_set_row_invalid(out_valid, r);
+        continue;
+      }
+      const char *t = duckdb_string_t_data(&text[r]);
+      size_t len = duckdb_string_t_length(text[r]);
+      const size_t limit =
+          valid(validity[2], r) && max_len[r] >= 0
+              ? static_cast<size_t>(max_len[r])
+              : len;
+      if (len > limit) {
+        len = limit;
+        // Back to the start of a UTF-8 character (continuation bytes are
+        // 10xxxxxx), as MySQL's well_formed_len().
+        while (len > 0 && (static_cast<unsigned char>(t[len]) & 0xC0) == 0x80)
+          len--;
+        const std::string tmpl(duckdb_string_t_data(&msg[r]),
+                               duckdb_string_t_length(msg[r]));
+        char m[256];
+        snprintf(m, sizeof(m), tmpl.c_str(),
+                 static_cast<unsigned>(valid(validity[1], r) ? count[r] : 0));
+        record_warning(*bound, 1260, m);
+      }
+      duckdb_vector_assign_string_element_len(output, r, t, len);
+    }
+  } catch (...) {
+    duckdb_scalar_function_set_error(info, "mysql_group_concat_cut: out of memory");
+  }
+}
+
 }  // namespace
 
 void warnings_clear(idx_t connection) {
@@ -865,6 +924,20 @@ bool register_mysql_functions(duckdb_connection con, std::string *err) {
   }
   duckdb_destroy_logical_type(&timestamp);
 
+  duckdb_scalar_function cut = duckdb_create_scalar_function();
+  duckdb_scalar_function_set_name(cut, "mysql_group_concat_cut");
+  duckdb_scalar_function_add_parameter(cut, varchar);
+  duckdb_scalar_function_add_parameter(cut, bigint);
+  duckdb_scalar_function_add_parameter(cut, bigint);
+  duckdb_scalar_function_add_parameter(cut, varchar);
+  duckdb_scalar_function_set_return_type(cut, varchar);
+  duckdb_scalar_function_set_bind(cut, bind_connection);
+  duckdb_scalar_function_set_volatile(cut);
+  duckdb_scalar_function_set_special_handling(cut);
+  duckdb_scalar_function_set_function(cut, group_concat_cut);
+  failed = failed || duckdb_register_scalar_function(con, cut) == DuckDBError;
+  duckdb_destroy_scalar_function(&cut);
+
   duckdb_scalar_function warning = duckdb_create_scalar_function();
   duckdb_scalar_function_set_name(warning, "mysql_warning");
   duckdb_scalar_function_add_parameter(warning, integer);
@@ -883,7 +956,8 @@ bool register_mysql_functions(duckdb_connection con, std::string *err) {
   duckdb_destroy_logical_type(&boolean);
   duckdb_destroy_logical_type(&bigint);
   if (failed) *err = "cannot register the DuckDB functions mysql_like, mysql_weight, "
-                     "mysql_locate, mysql_warning, mysql_str_to_date";
+                     "mysql_locate, mysql_warning, mysql_str_to_date, "
+                     "mysql_group_concat_cut";
   return failed;
 }
 

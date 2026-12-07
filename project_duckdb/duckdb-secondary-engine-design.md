@@ -915,7 +915,7 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | COUNT, SUM, AVG, MIN, MAX, with DISTINCT | done | exact SUM and AVG (6a, B); SUM / AVG of FLOAT and DOUBLE: the last digits can differ (DuckDB's parallel order); allowed by default, `duckdb_offload_float_aggregates = REFUSE` sends them to InnoDB (2026-11-18) |
 | STDDEV, VARIANCE (POP / SAMP) | done | DOUBLE in both engines, under `duckdb_offload_float_aggregates` like SUM / AVG of DOUBLE; grouped and over a window (DWL#9 6a, 2026-12-07) |
 | BIT_AND, BIT_OR, BIT_XOR | done | 64 bits as MySQL (two's complement, DECIMAL rounded, empty group all bits / 0), grouped and over a window; DOUBLE and string arguments refused (DWL#9 6a, 2026-12-07) |
-| GROUP_CONCAT (LISTAGG), JSON_ARRAYAGG / JSON_OBJECTAGG | missing | |
+| GROUP_CONCAT (LISTAGG), JSON_ARRAYAGG / JSON_OBJECTAGG | partial | GROUP_CONCAT done (DISTINCT and ORDER BY by collation, separator, cut at group_concat_max_len with warning 1260; DISTINCT with ORDER BY on other expressions and self-joins reading both copies refused) (DWL#9 6b, 2026-12-07); JSON_ARRAYAGG / JSON_OBJECTAGG with item 11 |
 | FILTER (WHERE ...) on aggregates, ordered-set aggregates | n/a | not in MySQL |
 
 ### Data types
@@ -1264,7 +1264,7 @@ The work on them is DWL#9, SQL coverage extension (2026-11-28).
 | Done / partial | Functions on TIMESTAMP columns | 2026-11-26: UTC and fixed-offset session zones; named zones still refused | medium (session time zone, as for constants) |
 | Medium | LIKE and string functions on `_ci` / non-binary collations | Most schemas use `utf8mb4_0900_ai_ci` | in progress (DWL#9 item 2): LIKE and string expressions (comparisons, IN, GROUP BY, ORDER BY, MIN / MAX, simple CASE, IN subqueries) done 2026-12-01, DISTINCT and set operations, INSTR / LOCATE / POSITION done 2026-12-04: item 2 complete; UPPER / LOWER are item 10 |
 | Medium | ROLLUP / GROUPING SETS / GROUPING() | Report subtotals | medium |
-| Medium / partial | STDDEV / VARIANCE, BIT_AND / OR / XOR, GROUP_CONCAT | Statistics; GROUP_CONCAT is very common in MySQL | STDDEV / VARIANCE and BIT_* done 2026-12-07 (DWL#9 6a); GROUP_CONCAT next (6b) | small; medium for GROUP_CONCAT (separator, ORDER BY, `group_concat_max_len`) |
+| Done | STDDEV / VARIANCE, BIT_AND / OR / XOR, GROUP_CONCAT | Statistics; GROUP_CONCAT is very common in MySQL | done 2026-12-07 (DWL#9 6a, 6b) | small; medium for GROUP_CONCAT (separator, ORDER BY, `group_concat_max_len`) |
 | Medium | `<=>`, row constructors, string compared with a number | Generated SQL | small to medium |
 | Done | TPC-H Q21 (equalities between EXISTS and NOT EXISTS) | 2026-11-23; at SF100 2026-11-24 | done |
 | Low | UPPER / LOWER, REGEXP, WEEK, recursive CTEs, LATERAL, JSON_TABLE, JSON functions | Rarer in analytics or semantics hard to match | medium to large each |

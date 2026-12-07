@@ -39,4 +39,73 @@ SET SESSION duckdb_offload_float_aggregates = REFUSE;
 SELECT g, STD(i) FROM ag GROUP BY g ORDER BY g;
 ERROR HY000: the DuckDB secondary engine cannot run this query: std_or_variance: computed in floating point, the last digits can differ from InnoDB (duckdb_offload_float_aggregates=REFUSE)
 SET SESSION duckdb_offload_float_aggregates = DEFAULT, use_secondary_engine = ON;
+# Step 6b: GROUP_CONCAT
+CREATE TABLE gc (id INT PRIMARY KEY, g INT, name VARCHAR(20) COLLATE utf8mb4_0900_ai_ci,
+code VARCHAR(10) COLLATE utf8mb4_bin, n INT, dc DECIMAL(6,2), d DATE,
+e ENUM('z', 'a', 'm')) SECONDARY_ENGINE = duckdb;
+INSERT INTO gc VALUES
+(1, 1, 'Paris', 'b', 3, 1.50, '2024-03-01', 'a'), (2, 1, 'paris', 'a', 1, 2.00, '2024-01-01', 'z'),
+(3, 1, 'Zürich', 'c', 2, NULL, '2024-02-01', 'm'), (4, 1, 'PARIS', 'a', 3, 0.25, NULL, 'a'),
+(5, 2, 'Köln', 'x', NULL, 3.00, '2023-12-31', NULL), (6, 2, 'Málaga', 'y', 5, -1.00, '2024-06-30', 'z'),
+(7, 3, NULL, NULL, NULL, NULL, NULL, NULL), (8, 4, 'Groß', 'q', 7, 7.77, '2024-04-04', 'm'),
+(9, 4, 'Gross', 'q', 7, 7.77, '2024-04-04', 'm'), (10, 4, 'İstanbul', 'Q', 8, 0.00, '2024-05-05', 'z');
+ALTER TABLE gc SECONDARY_LOAD;
+# SELECT g, GROUP_CONCAT(n) AS ns, GROUP_CONCAT(code) AS codes, GROUP_CONCAT(dc) AS decs, GROUP_CONCAT(d) AS dates FROM gc GROUP BY g ORDER BY g
+# SELECT g, GROUP_CONCAT(n ORDER BY n DESC) AS ns, GROUP_CONCAT(code ORDER BY code SEPARATOR '; ') AS codes, GROUP_CONCAT(d ORDER BY d DESC SEPARATOR '') AS dates, GROUP_CONCAT(id ORDER BY e) AS by_enum FROM gc GROUP BY g ORDER BY g
+# SELECT g, GROUP_CONCAT(name, '=', n ORDER BY id SEPARATOR ' | ') AS pairs, GROUP_CONCAT(name ORDER BY name, id) AS by_name FROM gc GROUP BY g ORDER BY g
+# DISTINCT: by value and collation, in key order
+# SELECT g, GROUP_CONCAT(DISTINCT n) AS ns, GROUP_CONCAT(DISTINCT n ORDER BY n DESC) AS nd, GROUP_CONCAT(DISTINCT code) AS codes, GROUP_CONCAT(DISTINCT dc, d) AS pairs FROM gc GROUP BY g ORDER BY g
+# DISTINCT on _ci text: one value per spelling group (compared case-insensitively)
+# SELECT g, GROUP_CONCAT(DISTINCT name) AS names, GROUP_CONCAT(DISTINCT name ORDER BY name DESC) AS desc_names FROM gc GROUP BY g ORDER BY g
+# No row, only NULLs, a whole table, a join with ORDER BY
+# SELECT GROUP_CONCAT(n) AS none_ FROM gc WHERE id > 100
+# SELECT g, GROUP_CONCAT(n) AS nulls_only FROM gc WHERE g = 3 GROUP BY g
+# SELECT GROUP_CONCAT(code ORDER BY id) AS all_codes, COUNT(*) AS c FROM gc
+# SELECT gc.g, GROUP_CONCAT(ag.i ORDER BY ag.i, ag.id) AS joined, GROUP_CONCAT(DISTINCT gc.code) AS codes FROM gc JOIN ag ON ag.g = gc.g GROUP BY gc.g ORDER BY gc.g
+# Cut at group_concat_max_len (on a character boundary), warning 1260 for each cut group
+SET SESSION group_concat_max_len = 12;
+# SELECT g, GROUP_CONCAT(name ORDER BY id) AS cut, LENGTH(GROUP_CONCAT(name ORDER BY id)) AS bytes FROM gc GROUP BY g ORDER BY g
+SET SESSION use_secondary_engine = OFF;
+SELECT g, GROUP_CONCAT(name ORDER BY id) AS cut FROM gc GROUP BY g ORDER BY g;
+g	cut
+1	Paris,paris,
+2	Köln,Málag
+3	NULL
+4	Groß,Gross,
+Warnings:
+Warning	1260	Row 3 was cut by GROUP_CONCAT()
+Warning	1260	Row 5 was cut by GROUP_CONCAT()
+Warning	1260	Row 8 was cut by GROUP_CONCAT()
+SELECT @@warning_count AS innodb_warnings;
+innodb_warnings
+3
+SET SESSION use_secondary_engine = FORCED;
+SELECT g, GROUP_CONCAT(name ORDER BY id) AS cut FROM gc GROUP BY g ORDER BY g;
+g	cut
+1	Paris,paris,
+2	Köln,Málag
+3	NULL
+4	Groß,Gross,
+Warnings:
+Warning	1260	Row 4 was cut by GROUP_CONCAT()
+Warning	1260	Row 2 was cut by GROUP_CONCAT()
+Warning	1260	Row 3 was cut by GROUP_CONCAT()
+SELECT @@warning_count AS duckdb_warnings;
+duckdb_warnings
+3
+SET SESSION group_concat_max_len = DEFAULT, use_secondary_engine = ON;
+# Refused: DISTINCT ordered by another expression; no order in a join under STRICT
+SET SESSION use_secondary_engine = FORCED;
+SELECT g, GROUP_CONCAT(DISTINCT n ORDER BY id) FROM gc GROUP BY g ORDER BY g;
+ERROR HY000: the DuckDB secondary engine cannot run this query: group_concat_distinct_order
+SET SESSION duckdb_grouped_spelling = STRICT;
+SELECT a.g, GROUP_CONCAT(b.n) FROM gc a JOIN gc b ON b.g = a.g GROUP BY a.g ORDER BY a.g;
+ERROR HY000: the DuckDB secondary engine cannot run this query: outer_or_other_table_column:gc.n
+SET SESSION duckdb_grouped_spelling = DEFAULT;
+# Refused: the same table joined to itself, a column of both copies in the
+# aggregate (the server's temporary column does not say which copy)
+SELECT a.g, GROUP_CONCAT(b.n ORDER BY b.n, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g;
+ERROR HY000: the DuckDB secondary engine cannot run this query: outer_or_other_table_column:gc.n
+SET SESSION use_secondary_engine = ON;
+DROP TABLE gc;
 DROP TABLE ag;

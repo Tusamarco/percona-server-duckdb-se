@@ -30,7 +30,7 @@ InnoDB today.
 | 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **done: 3a (TIMESTAMPDIFF, warnings) 2026-12-05, 3b (intervals) 2026-12-06, 3c (STR_TO_DATE) 2026-12-07** |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
 | 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering |
-| 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning; **6a (BIT_*, STD / VARIANCE) done 2026-12-07** |
+| 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning; **done: 6a (BIT_*, STD / VARIANCE), 6b (GROUP_CONCAT) 2026-12-07** |
 | 7 | CAST / CONVERT from strings, DOUBLE, TIMESTAMP, TIME; casts MySQL clips with a warning; `CONVERT ... USING` | medium | GA | MySQL conversion and truncation rules |
 | 8 | `<=>`, row constructors, strings compared with numbers | medium | GA | MySQL's comparison type rules |
 | 9 | DATE_FORMAT week codes and comparisons with constants | low | GA | |
@@ -694,6 +694,53 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   window on data exact in binary: groups of 2, 4 and 8 rows, so the
   floating point results must be identical), DOUBLE and string BIT_*
   arguments refused, STD refused under REFUSE.
+
+### Step 6b as implemented (2026-12-07)
+
+- `aggregate()` sends GROUP_CONCAT to `group_concat()` (read through the
+  public accessors `has_distinct()`, `get_separator_str()`,
+  `get_group_concat_max_len()`, `get_order_array()`; the arguments are
+  the fields, then the ORDER BY items). The fields' text through
+  `concat_text()`, factored out of CONCAT.
+- Without DISTINCT: `string_agg(text, sep ORDER BY keys [, primary key])`;
+  no ORDER BY with several tables: DuckDB's order under ANY,
+  `group_concat_order` under STRICT.
+- DISTINCT (read in MySQL: a unique filter keyed by the fields with
+  `Field::cmp`, the first row met kept, walked in key order without ORDER
+  BY): `list_sort(list(DISTINCT struct_pack(k0 := key, ..., v := text))
+  FILTER (WHERE text IS NOT NULL), 'ASC' | 'DESC')`, the keys the
+  collation's equality keys; with `_ci` / PAD SPACE fields the first of
+  each run of equal keys kept (`list_filter(..., lambda x, i: ...)`, DuckDB
+  v2.0's lambda syntax), STRICT refused; then
+  `array_to_string(list_transform(..., lambda x: x.v), sep)`. ORDER BY on
+  the same fields in one direction accepted; otherwise
+  `group_concat_distinct_order`.
+- The cut: `mysql_group_concat_cut(text, values, max_len, message)`,
+  registered in DuckDB (volatile, connection from bind): at max_len bytes
+  on a UTF-8 boundary, warning 1260 recorded with the count of values of
+  the group (MySQL's counter runs over the statement in its reading
+  order: rows identical, warning count identical, the numbers differ,
+  documented).
+- Result character sets other than utf8mb4 / utf8mb3 / ascii refused
+  (`group_concat_charset`).
+- Known gap, found by the test: a self-join (`gc a JOIN gc b`) where the
+  aggregate reads a column of both copies is refused, as before: the
+  server materializes the join for GROUP BY, and its temporary column
+  carries the table name, not the alias, and no link to the original
+  column (checked: no result field recorded). A join of two different
+  tables works.
+- Test `offload_aggregates`: 10 more queries against InnoDB (numbers,
+  `_bin` text, DECIMAL, dates, separators, ORDER BY with ENUM, several
+  fields, DISTINCT on numbers / `_bin` / several fields, DISTINCT on `_ci`
+  text compared case-insensitively, no row, only NULLs, a join), the cut
+  at 12 bytes (`Köln,Málag`: a character boundary) with the warning count
+  compared (3 and 3), the refusals.
+- Release build, 300,000 rows (TUTORIAL 4.11): last orders per customer
+  0.02 s (InnoDB 0.17 s); statuses, BIT_OR, STDDEV_POP, VAR_SAMP per
+  region 0.05 s (InnoDB 0.68 s), the floating point results differing from
+  the 14th significant digit (InnoDB's own regions, the same data, differ
+  among themselves there too).
+- Item 6 is complete (JSON_ARRAYAGG / JSON_OBJECTAGG with item 11).
 
 ### duckdb_grouped_spelling (decided 2026-12-02)
 

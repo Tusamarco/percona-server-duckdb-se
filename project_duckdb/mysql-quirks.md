@@ -209,6 +209,23 @@ two's complement, a DECIMAL is rounded first, and an empty group gives
 the identity of the operation. What we do: the same, through casts and
 `coalesce` (DWL-09 step 6a). MTR `offload_aggregates`.
 
+### GROUP_CONCAT stops at 1024 bytes
+
+`group_concat_max_len` is 1024 bytes by default: a longer GROUP_CONCAT is
+cut, on a character boundary, with warning 1260 "Row N was cut by
+GROUP_CONCAT()", where N counts the rows of the whole statement in
+MySQL's reading order. DuckDB's `string_agg` has no limit. What we do: the
+same cut and warning (DWL-09 step 6b); our N counts the values of the cut
+group. MTR `offload_aggregates` (12 bytes: `Köln,Málag`).
+
+### STDDEV: approximate in both engines
+
+The same data in four regions: MySQL's STDDEV_POP gives 28.8672825184501,
+28.86728251845002, 28.867282518449844, 28.867282518449823; DuckDB's
+28.867282518449798 or ...795. Both accumulate floating point error with
+their own running algorithm. What we do: accepted by default, like SUM of
+DOUBLE (`duckdb_offload_float_aggregates`). Measured 2026-12-07.
+
 ### A DOUBLE as text
 
 | Query | MySQL | DuckDB natively |

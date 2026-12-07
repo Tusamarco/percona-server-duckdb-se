@@ -342,16 +342,17 @@ The notes give the DuckDB SQL the plugin generated and DuckDB's own plan.
 
 ```sql
 SET SESSION use_secondary_engine = FORCED;
-SELECT region, GROUP_CONCAT(id) FROM orders WHERE id < 10 GROUP BY region;
+SELECT UPPER(region), COUNT(*) FROM orders WHERE id < 10 GROUP BY UPPER(region);
 ```
 
-With FORCED the error says why (here `unsupported_aggregate`). With ON the
-same query runs on InnoDB, and the reason is kept:
+With FORCED the error says why (here `unsupported_function:upper`: DuckDB
+maps case differently, `upper('ß')` is `ẞ` there). With ON the same query
+runs on InnoDB, and the reason is kept:
 
 ```sql
 SET SESSION use_secondary_engine = ON;
 SET SESSION secondary_engine_cost_threshold = 0;
-SELECT region, GROUP_CONCAT(id) FROM orders WHERE id < 10 GROUP BY region;
+SELECT UPPER(region) AS r, COUNT(*) FROM orders WHERE id < 10 GROUP BY UPPER(region) ORDER BY r;
 SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal';
 SHOW GLOBAL STATUS LIKE 'duckdb_offload_refused';
 SET SESSION secondary_engine_cost_threshold = DEFAULT;
@@ -880,6 +881,47 @@ DROP TABLE imports;
 grouped query takes 0.15 s in DuckDB against 0.46 s on InnoDB (release
 build, 2026-12-07); on InnoDB it raises 600 warnings, as MySQL evaluates
 the grouped expression twice per row, from DuckDB 300.
+
+### 4.11 GROUP_CONCAT, BIT and statistical aggregates
+
+GROUP_CONCAT runs in DuckDB with MySQL's rules (since DWL-09 step 6b):
+values as MySQL prints them, ORDER BY and DISTINCT by the collation, the
+separator, and the cut at `group_concat_max_len` (1024 bytes by default)
+with warning 1260:
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+-- The orders of each customer, newest first
+SELECT customer, GROUP_CONCAT(id ORDER BY placed_at DESC SEPARATOR ' ') AS last_orders
+FROM orders WHERE customer < 3 GROUP BY customer ORDER BY customer;
+-- 0  300000 295000 290000 ...   (60 ids, about 420 bytes: under the cut)
+
+-- Statuses per region, BIT_OR of the customers, spread of the amounts
+SELECT region, GROUP_CONCAT(DISTINCT status ORDER BY status) AS statuses,
+       BIT_OR(customer) AS any_bits, STDDEV_POP(amount) AS sd
+FROM orders GROUP BY region ORDER BY region;
+-- east   shipped   8190  28.867282518449798
+-- north  new       8188  28.867282518449795   (InnoDB: 28.86728251845002)
+-- ...
+SET SESSION use_secondary_engine = ON;
+```
+
+The first query takes 0.02 s in DuckDB against 0.17 s on InnoDB, the
+second 0.05 s against 0.68 s (release build, 2026-12-07).
+
+STDDEV / VARIANCE are floating point in both engines, each with its own
+running algorithm: the last digits differ (from the 14th significant
+digit here; InnoDB's four regions, the same data, differ among themselves
+there too). `duckdb_offload_float_aggregates = REFUSE` keeps them on
+InnoDB. BIT_AND of no row is all ones (18446744073709551615) and BIT_OR /
+BIT_XOR 0, as MySQL.
+
+Without ORDER BY, GROUP_CONCAT follows the primary key on one table
+(InnoDB's order in a plain scan); with several tables its order is
+DuckDB's under `duckdb_grouped_spelling = ANY`, refused under STRICT. The
+"Row N" of warning 1260 counts the values of the cut group, where MySQL
+counts the rows of the whole statement in its own reading order.
 
 ---
 
@@ -1790,7 +1832,8 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   (ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE, COUNT /
   SUM / AVG / MIN / MAX over a window, LEAD / LAG, FIRST / LAST / NTH_VALUE,
   ROWS and RANGE frames, also with an INTERVAL: 4.9), COUNT / SUM / AVG / MIN / MAX
-  (also DISTINCT), BIT_AND / BIT_OR / BIT_XOR, STD / VARIANCE (POP and SAMP), arithmetic and exact decimal division, CASE / IF /
+  (also DISTINCT), BIT_AND / BIT_OR / BIT_XOR, STD / VARIANCE (POP and SAMP),
+  GROUP_CONCAT (4.11), arithmetic and exact decimal division, CASE / IF /
   IFNULL / COALESCE / NULLIF, LIKE (every collation, MySQL's rules: 4.6), EXTRACT and date
   parts, DATE_ADD / DATE_SUB / INTERVAL arithmetic, DATEDIFF, TO_DAYS,
   TIMESTAMPDIFF (4.10), LAST_DAY, FLOOR / CEILING / SIGN / TRUNCATE / SQRT
@@ -1821,7 +1864,7 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   DATE_FORMAT week codes (%U %u %V %v %X %x), SYSDATE(),
   UPPER / LOWER, functions on
   TIMESTAMP columns under a time zone with daylight saving, a grouped string in a join whose groups mix 'a' and
-  'a ' (or 'A' and 'a'), GROUP_CONCAT, JSON
+  'a ' (or 'A' and 'a'), JSON
   functions, recursive CTEs, LATERAL. They run on InnoDB.
 - Column type VECTOR, DECIMAL above 38 digits: the table cannot be loaded.
   JSON and spatial columns load (2026-11-23), but only selecting them,

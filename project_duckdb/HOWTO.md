@@ -691,7 +691,7 @@ otherwise it runs on InnoDB:
   EXTRACT(WEEK)); COUNT, COUNT
   (DISTINCT), SUM, AVG (also DISTINCT), MIN, MAX, BIT_AND / BIT_OR /
   BIT_XOR, STD / STDDEV / VARIANCE and their POP / SAMP forms (DWL-09
-  6a); DISTINCT, GROUP BY, HAVING,
+  6a), GROUP_CONCAT (6b); DISTINCT, GROUP BY, HAVING,
   ORDER BY, LIMIT, OFFSET; under `ONLY_FULL_GROUP_BY` (the default), columns
   that depend on the GROUP BY columns shown without an aggregate (`GROUP
   BY w_id` showing `w_ytd`; without the mode: InnoDB, `ungrouped_column`);
@@ -1053,6 +1053,39 @@ MySQL reads it).
   differ; REFUSE keeps them on InnoDB). NULL for no row, and for the
   sample forms with one row, as MySQL.
 - Both grouped and over a window, with frames.
+
+### GROUP_CONCAT (since DWL-09 step 6b, 2026-12-07)
+
+GROUP_CONCAT([DISTINCT] expr, ... [ORDER BY ...] [SEPARATOR s]) as MySQL
+computes it:
+
+- each row's fields joined as CONCAT's text (integers, DECIMAL with its
+  scale, DATE, DATETIME(0), strings); a row with a NULL field is skipped;
+  NULL when no row is left;
+- ORDER BY with MySQL's keys (collation weights, ENUM by index, NULLs
+  first ascending); ties, and no ORDER BY, in the primary key's order when
+  the query has one table (InnoDB's reading order in a plain scan); with
+  several tables and no ORDER BY, DuckDB's order under
+  `duckdb_grouped_spelling = ANY`, refused under STRICT
+  (`group_concat_order`);
+- DISTINCT compares each field by its collation (`Paris` and `paris` are
+  one value under `_ci`) and lists the values in the order of those keys,
+  as MySQL's unique tree; where equal values have several spellings, one
+  is shown (ANY; STRICT refuses); with ORDER BY on the same fields in one
+  direction too. DISTINCT with ORDER BY on other expressions is refused
+  (`group_concat_distinct_order`: which row MySQL keeps depends on its
+  reading order);
+- cut at `group_concat_max_len` bytes on a character boundary, with
+  warning 1260 for each cut group (`mysql_group_concat_cut()`); its "Row
+  N" counts the values of that group, where MySQL counts the rows of the
+  whole statement in its reading order (documented difference).
+
+Refused: result character sets other than utf8mb4 / utf8mb3 / ascii
+(MySQL cuts in bytes of that character set), values printed as a DOUBLE
+or fractional seconds (as CONCAT), and a self-join where the aggregate
+reads a column of both copies of the table (the server's temporary column
+does not say which copy). GROUP_CONCAT is not a window function in
+MySQL.
 
 ### Intervals of any unit (since DWL-09 step 3b, 2026-12-06)
 
@@ -1872,7 +1905,7 @@ such a CHAR value then misses them).
   reviewed date, number and string functions); everything else runs on
   InnoDB: ROLLUP, UPPER / LOWER, functions on
   TIMESTAMP columns under a time zone with daylight saving, CAST of
-  strings, GROUP_CONCAT, LIKE and string functions
+  strings, LIKE and string functions
   on non-binary collations, a grouped string in a join whose groups mix
   values equal under the collation ('a' / 'a ' / 'A').
 - MySQL never offloads a query inside a multi-statement transaction

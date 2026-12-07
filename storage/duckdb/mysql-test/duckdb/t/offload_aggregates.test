@@ -73,5 +73,64 @@ SET SESSION duckdb_offload_float_aggregates = REFUSE;
 SELECT g, STD(i) FROM ag GROUP BY g ORDER BY g;
 SET SESSION duckdb_offload_float_aggregates = DEFAULT, use_secondary_engine = ON;
 
+--echo # Step 6b: GROUP_CONCAT
+CREATE TABLE gc (id INT PRIMARY KEY, g INT, name VARCHAR(20) COLLATE utf8mb4_0900_ai_ci,
+  code VARCHAR(10) COLLATE utf8mb4_bin, n INT, dc DECIMAL(6,2), d DATE,
+  e ENUM('z', 'a', 'm')) SECONDARY_ENGINE = duckdb;
+INSERT INTO gc VALUES
+  (1, 1, 'Paris', 'b', 3, 1.50, '2024-03-01', 'a'), (2, 1, 'paris', 'a', 1, 2.00, '2024-01-01', 'z'),
+  (3, 1, 'Zürich', 'c', 2, NULL, '2024-02-01', 'm'), (4, 1, 'PARIS', 'a', 3, 0.25, NULL, 'a'),
+  (5, 2, 'Köln', 'x', NULL, 3.00, '2023-12-31', NULL), (6, 2, 'Málaga', 'y', 5, -1.00, '2024-06-30', 'z'),
+  (7, 3, NULL, NULL, NULL, NULL, NULL, NULL), (8, 4, 'Groß', 'q', 7, 7.77, '2024-04-04', 'm'),
+  (9, 4, 'Gross', 'q', 7, 7.77, '2024-04-04', 'm'), (10, 4, 'İstanbul', 'Q', 8, 0.00, '2024-05-05', 'z');
+ALTER TABLE gc SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $query= SELECT g, GROUP_CONCAT(n) AS ns, GROUP_CONCAT(code) AS codes, GROUP_CONCAT(dc) AS decs, GROUP_CONCAT(d) AS dates FROM gc GROUP BY g ORDER BY g
+--source ../include/duckdb_compare.inc
+--let $query= SELECT g, GROUP_CONCAT(n ORDER BY n DESC) AS ns, GROUP_CONCAT(code ORDER BY code SEPARATOR '; ') AS codes, GROUP_CONCAT(d ORDER BY d DESC SEPARATOR '') AS dates, GROUP_CONCAT(id ORDER BY e) AS by_enum FROM gc GROUP BY g ORDER BY g
+--source ../include/duckdb_compare.inc
+--let $query= SELECT g, GROUP_CONCAT(name, '=', n ORDER BY id SEPARATOR ' | ') AS pairs, GROUP_CONCAT(name ORDER BY name, id) AS by_name FROM gc GROUP BY g ORDER BY g
+--source ../include/duckdb_compare.inc
+--echo # DISTINCT: by value and collation, in key order
+--let $query= SELECT g, GROUP_CONCAT(DISTINCT n) AS ns, GROUP_CONCAT(DISTINCT n ORDER BY n DESC) AS nd, GROUP_CONCAT(DISTINCT code) AS codes, GROUP_CONCAT(DISTINCT dc, d) AS pairs FROM gc GROUP BY g ORDER BY g
+--source ../include/duckdb_compare.inc
+--echo # DISTINCT on _ci text: one value per spelling group (compared case-insensitively)
+--let $query= SELECT g, GROUP_CONCAT(DISTINCT name) AS names, GROUP_CONCAT(DISTINCT name ORDER BY name DESC) AS desc_names FROM gc GROUP BY g ORDER BY g
+--source ../include/duckdb_compare_ci.inc
+--echo # No row, only NULLs, a whole table, a join with ORDER BY
+--let $query= SELECT GROUP_CONCAT(n) AS none_ FROM gc WHERE id > 100
+--source ../include/duckdb_compare.inc
+--let $query= SELECT g, GROUP_CONCAT(n) AS nulls_only FROM gc WHERE g = 3 GROUP BY g
+--source ../include/duckdb_compare.inc
+--let $query= SELECT GROUP_CONCAT(code ORDER BY id) AS all_codes, COUNT(*) AS c FROM gc
+--source ../include/duckdb_compare.inc
+--let $query= SELECT gc.g, GROUP_CONCAT(ag.i ORDER BY ag.i, ag.id) AS joined, GROUP_CONCAT(DISTINCT gc.code) AS codes FROM gc JOIN ag ON ag.g = gc.g GROUP BY gc.g ORDER BY gc.g
+--source ../include/duckdb_compare.inc
+--echo # Cut at group_concat_max_len (on a character boundary), warning 1260 for each cut group
+SET SESSION group_concat_max_len = 12;
+--let $query= SELECT g, GROUP_CONCAT(name ORDER BY id) AS cut, LENGTH(GROUP_CONCAT(name ORDER BY id)) AS bytes FROM gc GROUP BY g ORDER BY g
+--source ../include/duckdb_compare.inc
+SET SESSION use_secondary_engine = OFF;
+SELECT g, GROUP_CONCAT(name ORDER BY id) AS cut FROM gc GROUP BY g ORDER BY g;
+SELECT @@warning_count AS innodb_warnings;
+SET SESSION use_secondary_engine = FORCED;
+SELECT g, GROUP_CONCAT(name ORDER BY id) AS cut FROM gc GROUP BY g ORDER BY g;
+SELECT @@warning_count AS duckdb_warnings;
+SET SESSION group_concat_max_len = DEFAULT, use_secondary_engine = ON;
+--echo # Refused: DISTINCT ordered by another expression; no order in a join under STRICT
+SET SESSION use_secondary_engine = FORCED;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT g, GROUP_CONCAT(DISTINCT n ORDER BY id) FROM gc GROUP BY g ORDER BY g;
+SET SESSION duckdb_grouped_spelling = STRICT;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT a.g, GROUP_CONCAT(b.n) FROM gc a JOIN gc b ON b.g = a.g GROUP BY a.g ORDER BY a.g;
+SET SESSION duckdb_grouped_spelling = DEFAULT;
+--echo # Refused: the same table joined to itself, a column of both copies in the
+--echo # aggregate (the server's temporary column does not say which copy)
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT a.g, GROUP_CONCAT(b.n ORDER BY b.n, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g;
+SET SESSION use_secondary_engine = ON;
+DROP TABLE gc;
+
 DROP TABLE ag;
 --source ../include/cleanup.inc
