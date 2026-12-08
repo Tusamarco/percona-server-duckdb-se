@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-60 tests (about 1.5 hours with a debug build); see
+61 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -1798,6 +1798,19 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_apply_batch_max_trx` | global | yes | 1000 | 1 .. 1,000,000 | The applier commits a batch after this many source transactions that change loaded tables. |
 | `duckdb_apply_batch_max_rows` | global | yes | 100000 | 1000 .. 100,000,000 | The applier commits a batch after this many changed rows. A larger transaction is applied in pieces of this size inside one DuckDB transaction. |
 | `duckdb_apply_batch_max_delay_ms` | global | yes | 1000 | 10 .. 60000 | A batch is committed at most this long after its first change (bounds the lag under light load). |
+
+**Batch size under heavy writes.** Each batch costs a DuckDB transaction
+plus a search of the rows its keys change, which grows with the table's
+size more than with the batch's (DWL-24: 100 random keys 0.36 s, 1000 keys
+0.84-1.0 s on 100 million rows). Under heavy writes the default batches
+are too small: measured 2026-12-07 (Marco, sysbench-tpcc, 64 cores, NVMe),
+64 TPC-C writers with `duckdb_apply_batch_max_trx = 1000` let the lag grow
+past 116 s; 498 writers with `duckdb_apply_batch_max_trx = 50000`,
+`duckdb_apply_batch_max_rows = 5000000`, `duckdb_apply_batch_max_delay_ms
+= 5000` kept it stable at about 6 s (watched in PMM). Raise the batch
+limits when `duckdb_apply_lag_bytes` keeps growing; `..._max_delay_ms` then
+sets the lag floor (about that delay plus one commit), lower it for
+fresher data while the lag stays stable.
 | `duckdb_apply_gap_action` | global | yes | STOP | STOP, FIRST_AVAILABLE | When binary logs the applier needs were purged and loaded tables miss changes: stop in error state, or warn and continue at the first available binary log. |
 | `duckdb_apply_start_position` | global | yes (command) | `""` | binary log name, FIRST, CURRENT | Setting it restarts the applier at the start of that binary log, which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, section 10). A command: the variable stays empty afterwards. Not persisted. |
 | `duckdb_discard_stale_copy` | global | yes (command) | `""` | `'db.table'` | Setting it drops a stale copy (after DROP TABLE or SECONDARY_ENGINE = NULL of a history table, or a failed refresh), whether the MySQL table exists or not. History copies need `duckdb_unload_history_confirm=ON`. A command: the variable stays empty afterwards. Not persisted. |
@@ -1863,7 +1876,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited for a free executor thread (more than 1 ms), and their total wait in microseconds (since 2026-11-26). |
 | `duckdb_executor_threads_busy` / `duckdb_executor_queue_length` / `duckdb_executor_tasks` | Executor pool: busy threads, queued calls, calls run. |
 | `duckdb_apply_reader_state` | Applier state (section 10). |
-| `duckdb_apply_reader_file` / `duckdb_apply_reader_position` | Next binary log position to read. |
+| `duckdb_apply_reader_file` / `duckdb_apply_reader_position` | Where the reader has read to: the end of the last transaction read, also in the middle of a reading pass (before 2026-12-07 the status showed the pass's start, which could lag behind the applied position while a long backlog was read). |
 | `duckdb_apply_transactions_read` | Transactions read that change loaded tables. |
 | `duckdb_apply_row_events_read` / `duckdb_apply_rows_decoded` | Row events and rows of loaded tables decoded. |
 | `duckdb_apply_changes` | Net changes after collapsing per primary key. |
@@ -1930,7 +1943,7 @@ such a CHAR value then misses them).
   deleted rows at checkpoints.
 - A refresh after DDL reloads the whole table and pauses the applier for all
   tables while it runs.
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 60 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 61 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

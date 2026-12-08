@@ -18,8 +18,29 @@ One reader thread decodes and applies; batches close at 1000
 transactions, 100,000 rows or 1000 ms. Parallel prepare workers
 (`duckdb_apply_workers`) were deferred. A refresh after DDL reloads the
 whole table and the applier waits for it, so DDL on a large table means
-minutes of lag for all tables (design document, "Risks"). No sustained
-write-load test has been run.
+minutes of lag for all tables (design document, "Risks"). A first sustained
+write-load test was run on 2026-12-07 (below).
+
+### First measurement (2026-12-07, Marco, on thebeast)
+
+sysbench-tpcc (`duckdb/` of Marco's repository) with analytic threads,
+`--tables=10 --scale=2` (as in Marco's commands that day; to confirm),
+server with 64 cores, 250 GB RAM, the lake on NVMe, `duckdb_threads` and
+`duckdb_executor_threads` 40, `duckdb_max_concurrent_queries` 20:
+
+| Load | Batch limits (trx / rows / delay ms) | Apply lag |
+|---|---|---|
+| 64 threads, 14 of them analytic | 1000 / 100,000 / 1000 (defaults) | growing: 116 s, 579 MB behind |
+| 512 threads, 14 of them analytic | 50,000 / 5,000,000 / 5000 | stable, about 6 s (PMM), the backlog shrinking between samples (84 MB to 36 MB, 13 s to 5.8 s) |
+
+Reading: the reader keeps up (one batch read and waiting to commit); the
+cost is per batch (the search of the batch's keys in large tables, DWL-24,
+and the DuckDB commit), so larger batches apply more per second. The
+single committer was not the limit at 498 TPC-C writers. Next: review the
+defaults (requirement 2), possibly a batch size that grows with the
+backlog. Found on the way: `duckdb_apply_reader_position` showed the start
+of a reading pass, behind the applied position (status only; fixed
+2026-12-07, MTR `apply_reader_position`).
 
 ## Requirements
 

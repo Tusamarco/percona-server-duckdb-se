@@ -44,6 +44,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `applier` | DML of every type, large transaction in pieces, DDL refresh, RENAME, TRUNCATE (12-17) |
 | `history` | purge with the tag, LIVE / FULL, unload confirmation, stale copy, structure check, check only, reattach (19, 20) |
 | `guard` | FULL scope guard, UPDATE / DELETE / TRUNCATE under FULL stopped (34); a query DuckDB cannot run (`GET_LOCK`) refused, a window function run (2026-12-04) |
+| `apply_reader_position` | The reader position inside a reading pass (debug point `duckdb_hold_reader_after_trx`): not behind the applied position (2026-12-07, found on a 64-thread TPC-C run) |
 | `i_s_tables` | INFORMATION_SCHEMA.DUCKDB_TABLES: states, RENAME, stale history copy, unload, PROCESS privilege, lake closed (35) |
 | `super_read_only` | refresh after DDL with `super_read_only=ON` (a replica), user statements refused (18) |
 | `cached_tables` | cached secondary tables across unload / reload, duckdb_enable, DROP (27) |

@@ -742,6 +742,77 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   among themselves there too).
 - Item 6 is complete (JSON_ARRAYAGG / JSON_OBJECTAGG with item 11).
 
+### Item 5: ROLLUP and GROUPING() (design note, 2026-12-07, for Marco's review)
+
+#### What MySQL 9.7 accepts (checked on the release build)
+
+- `GROUP BY a, b WITH ROLLUP` and `GROUP BY ROLLUP(a, b)`, with
+  `GROUPING(col, ...)` in the select list, HAVING and ORDER BY, and ORDER
+  BY / LIMIT on the result.
+- `CUBE(...)` and `GROUPING SETS (...)` are parsed but refused by MySQL
+  itself: error 6033 "'CUBE' is not supported", "' GROUPING_SETS' is not
+  supported". None reaches the plugin; DuckDB has both, ready when MySQL
+  accepts them.
+- Today every ROLLUP query is refused by the plugin (`rollup`).
+
+#### MySQL's result (checked: InnoDB, the same queries)
+
+- The detail rows, then for each level the subtotal rows (the rolled-up
+  columns NULL, `GROUPING(col)` 1), and the grand total.
+- Without ORDER BY the rows come sorted by the grouping keys, ascending
+  under the collation, real NULL keys first; each subtotal right after its
+  group, the grand total last:
+
+  ```
+  k     j     s   GROUPING(k) GROUPING(j)
+  NULL  NULL  6   0 0     <- real NULL k and j
+  NULL  1     2   0 0
+  NULL  NULL  8   0 1     <- subtotal of k = NULL
+  a     NULL  3   0 0
+  a     1     5   0 0
+  a     NULL  8   0 1
+  B     1     4   0 0     <- 'B' and 'b' one value of k under _ai_ci ...
+  b     2     1   0 0
+  b     NULL  5   0 1     <- ... their subtotal, one spelling
+  NULL  NULL  21  1 1     <- grand total
+  ```
+
+- With ORDER BY: that order, rows with equal ORDER BY keys keeping it
+  (`ORDER BY k`: the real NULL group 8 before the grand total 21, both
+  NULL).
+- `GROUPING(a, b)` is a bitmask, `a` the high bit, as in the standard and
+  DuckDB.
+
+#### Translation
+
+- `GROUP BY ROLLUP(<keys>)` with the keys of GROUP BY (weight columns,
+  `mysql_weight()`, PAD SPACE keys), so `'b'` and `'B'` roll up together
+  under `_ci`; the value shown for a grouped `_ci` / PAD SPACE column
+  follows `duckdb_grouped_spelling` (ANY: one of the spellings; STRICT:
+  checked or refused), as for plain GROUP BY.
+- `GROUPING(col, ...)` as DuckDB's `grouping(<the same keys>)` (DuckDB
+  requires the grouping expressions themselves).
+- MySQL's rollup items (the group columns wrapped for the rollup rows,
+  the aggregates switched per level) unwrapped to the statement's own
+  expressions.
+- Order: without ORDER BY, `ORDER BY grouping(k1), k1 ASC NULLS FIRST,
+  grouping(k2), k2 ASC NULLS FIRST, ...` (MySQL's order above); with
+  ORDER BY, the user's keys followed by the same list as the tie-break.
+- The rest as today: DISTINCT aggregates, HAVING, LIMIT, joins.
+
+#### Decisions for Marco
+
+1. Scope: ROLLUP and GROUPING() (CUBE and GROUPING SETS are refused by
+   MySQL itself).
+2. The order of MySQL without ORDER BY reproduced (sorted keys, subtotal
+   after its group, grand total last), and kept as the tie-break after a
+   user ORDER BY.
+3. Grouped `_ci` spellings in subtotal rows follow `duckdb_grouped_spelling`.
+4. One step, test `offload_rollup` (new): keys of every kind (NULLs,
+   `_ci`, PAD SPACE, ENUM, dates), one to three levels, GROUPING() in each
+   clause, HAVING, ORDER BY, LIMIT, DISTINCT aggregates, joins, compared
+   with InnoDB.
+
 ### duckdb_grouped_spelling (decided 2026-12-02)
 
 A grouped `_ci` or PAD SPACE string whose group holds values equal under

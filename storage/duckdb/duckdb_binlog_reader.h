@@ -273,7 +273,11 @@ class BinlogReader {
   size_t m_stack_size{0};
   my_thread_handle m_thread;
   BinlogPos m_committed;  // last committed position, from the observer
-  BinlogPos m_position;  // next position to read
+  BinlogPos m_position;  // next position to read (start of the next pass)
+  // End of the last transaction read, also inside a pass (status only: a
+  // pass reads to the committed end and commits batches on the way, while
+  // m_position moves only when it ends).
+  BinlogPos m_read_at;
   std::string m_state{"stopped"};
   unsigned long long m_transactions{0};
   unsigned long long m_row_events{0};
