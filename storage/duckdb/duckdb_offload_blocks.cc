@@ -444,9 +444,11 @@ bool Generator::output_kind(Item *item, Kind *kind, std::string *cast) {
       // table, view) is sent zero-filled, "0000" (Field_year::
       // send_to_protocol), a YEAR expression (MAX(y), YEAR(d)) as a plain
       // integer, "0" (Item::send): make_holder() picks the holder.
+      // A set operation's result column (TYPE_HOLDER, DWL#9 7a) is a YEAR
+      // column of its temporary table: sent zero-filled too.
       const Item::Type t = item->real_item()->type();
       if (t != Item::FIELD_ITEM && t != Item::FUNC_ITEM &&
-          t != Item::SUM_FUNC_ITEM)
+          t != Item::SUM_FUNC_ITEM && t != Item::TYPE_HOLDER_ITEM)
         return refuse("unsupported_result_type");
       *kind = Kind::INT;
       *cast = "BIGINT";

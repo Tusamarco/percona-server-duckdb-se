@@ -857,6 +857,33 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   queries in `offload_rollup` (joins, ENUM ORDER BY, the refused shape
   compared with InnoDB).
 
+### Step 7a (YEAR as a number) as implemented (2026-12-09)
+
+Agreed 2026-12-09 (G2, G3 below, and the subtraction rule).
+- MySQL types YEAR and YEAR() BIGINT UNSIGNED (measured): `+`, `*`, `/`,
+  `DIV`, `%` and unary minus run; a subtraction below 0 raises error 1690
+  on the rows MySQL evaluates. A set operation's YEAR result column is
+  sent zero-filled (`0000`) whichever operand comes first; `CAST(y AS
+  CHAR)` and `CONCAT(y, '')` of a column zero-filled, of YEAR() not.
+- `numeric()`: YEAR (column or expression) as its year number;
+  `unsigned_column_max()`: a YEAR expression at most 9999, so `+` and
+  `*` go through `unsigned_arith()` as a YEAR column does.
+- `unsigned_minus()` (new): any unsigned integer subtraction computed in
+  HUGEINT; a result outside 0..2^64-1 raises `kUnsignedRange` with
+  MySQL's text of the expression (`print(QT_NO_DATA_EXPANSION)`, as
+  `raise_numeric_overflow()`). The statement then runs first
+  (materialized, as the grouped check): a marker sends it to InnoDB
+  (`unsigned_out_of_range`), or, when it can only run in DuckDB (FULL),
+  ends it with ER_DATA_OUT_OF_RANGE and that text.
+- `output_kind()` / `make_holder()`: a YEAR `TYPE_HOLDER_ITEM` (set
+  operation result) as a YEAR column (zero-filled holder).
+- `cast()`: YEAR sources for SIGNED, UNSIGNED, DECIMAL, DOUBLE, CHAR (a
+  column `lpad(.., 4, '0')`); CONCAT likewise; `special_args()` lets a
+  YEAR column through to CAST and CONCAT. `CAST(... AS YEAR)` stays
+  refused.
+- Test `offload_year` (new). windmills_htap p2 and m2: identical to
+  InnoDB (p2 0.065 s against 1.075 s, small set).
+
 ### Gaps found by windmills_htap (2026-12-08, to schedule)
 
 The benchmark's 25 requests and reports, written as an analyst would,

@@ -288,7 +288,8 @@ Item_cache *make_holder(Item *item, Kind kind) {
     case Kind::INT:
     case Kind::UINT:
       if (item->data_type() == MYSQL_TYPE_YEAR &&
-          item->real_item()->type() == Item::FIELD_ITEM)
+          (item->real_item()->type() == Item::FIELD_ITEM ||
+           item->real_item()->type() == Item::TYPE_HOLDER_ITEM))
         h = new Year_column_holder();
       else
         h = new Item_cache_int(item->data_type());
@@ -872,6 +873,7 @@ bool optimize(THD *thd, LEX *lex) {
   std::string reason;
   bool wide = false;  // DECIMAL values declared above 38 digits
   bool grouped_check = false;  // grouped strings checked in the query
+  bool unsigned_check = false;  // unsigned subtraction checked (DWL#9 7a)
   int max_scale = 0;
   auto build = [&](int scale_cap) {
     Generator gen(thd, &reason);
@@ -882,6 +884,7 @@ bool optimize(THD *thd, LEX *lex) {
     wide = gen.decimal_wide();
     max_scale = gen.decimal_max_scale();
     grouped_check = gen.grouped_check();
+    unsigned_check = gen.unsigned_check();
   };
   if (wrote_in_transaction(thd)) {
     reason = "written_in_transaction";
@@ -981,6 +984,26 @@ bool optimize(THD *thd, LEX *lex) {
   auto ambiguous = [](const std::string &err) {
     return err.find(kGroupedAmbiguous) != std::string::npos;
   };
+  // An unsigned subtraction out of range (DWL#9 7a): InnoDB answers (MySQL
+  // raises error 1690 on the rows it evaluates); a statement that can only
+  // run in DuckDB stops with error 1690 and MySQL's text of the expression.
+  bool out_of_range_error = false;
+  auto out_of_range = [&](const std::string &err) {
+    const size_t at = err.find(kUnsignedRange);
+    if (at == std::string::npos) return false;
+    if (lex->can_execute_only_in_secondary_engine()) {
+      std::string text = err.substr(at + strlen(kUnsignedRange));
+      // DuckDB may add its own lines after the message.
+      text = text.substr(0, text.find('\n'));
+      my_error(ER_DATA_OUT_OF_RANGE, MYF(0), "BIGINT UNSIGNED", text.c_str());
+      out_of_range_error = true;
+    }
+    return true;
+  };
+  const char *const kOutOfRangeReason =
+      "unsigned_out_of_range: an unsigned subtraction is negative on a row "
+      "DuckDB evaluated; InnoDB answers as MySQL (error 1690 on the rows it "
+      "evaluates)";
   const char *const kAmbiguousReason =
       "grouped_string_value_in_join: a group holds values that are equal "
       "under the collation but stored differently ('a' and 'a ', or 'A' and "
@@ -1004,12 +1027,17 @@ bool optimize(THD *thd, LEX *lex) {
   std::unique_ptr<RunningStage> running;
   if (reason.empty() && !lex->is_explain())
     running = std::make_unique<RunningStage>(thd);
-  if (reason.empty() && (grouped_check || (wide && mode != DecimalOverflow::ERROR)) &&
+  if (reason.empty() &&
+      (grouped_check || unsigned_check ||
+       (wide && mode != DecimalOverflow::ERROR)) &&
       !lex->is_explain()) {
     std::string err;
     if (run_first(&err)) {
       if (ambiguous(err)) {
         reason = kAmbiguousReason;
+      } else if (out_of_range(err)) {
+        if (out_of_range_error) return true;
+        reason = kOutOfRangeReason;
       } else if (!wide || mode == DecimalOverflow::ERROR) {
         reason = "duckdb_execution: " + err.substr(0, 200);
       } else if (!is_decimal_overflow(run_error, err)) {
@@ -1042,6 +1070,9 @@ bool optimize(THD *thd, LEX *lex) {
                 cap, max_scale);
           } else if (ambiguous(err)) {
             reason = kAmbiguousReason;
+          } else if (out_of_range(err)) {
+            if (out_of_range_error) return true;
+            reason = kOutOfRangeReason;
           } else if (!is_decimal_overflow(run_error, err)) {
             reason = "duckdb_execution: " + err.substr(0, 200);
           }

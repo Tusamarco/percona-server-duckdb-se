@@ -18,6 +18,7 @@
 
 #include "storage/duckdb/duckdb_mysql_functions.h"  // kMaxLikeWildcards
 #include "storage/duckdb/duckdb_offload_internal.h"
+#include "storage/duckdb/duckdb_types.h"  // quote_literal
 
 #include <cstdio>
 #include <cstring>
@@ -475,6 +476,14 @@ bool Generator::numeric(Item *item, std::string *out, bool in_decimal) {
     *out = "CAST(" + n + " AS DOUBLE)";
     return false;
   }
+  // YEAR (a column, YEAR(), DWL#9 7a): its year number, as MySQL's
+  // val_int() gives it (0 for 0000), an unsigned integer below 10000.
+  if (a->data_type() == MYSQL_TYPE_YEAR) {
+    std::string e;
+    if (expr(a, &e)) return true;
+    *out = in_decimal ? e : "CAST(" + e + " AS BIGINT)";
+    return false;
+  }
   if (a->is_temporal() || a->result_type() == STRING_RESULT)
     return refuse("arithmetic_on_non_number");
   if (a->result_type() == INT_RESULT && a->unsigned_flag && !is_constant(a))
@@ -492,7 +501,9 @@ namespace {
 // The largest value an unsigned integer column can hold (BIT(n), YEAR,
 // unsigned TINYINT..BIGINT); 0 if it is not one.
 unsigned __int128 unsigned_column_max(const Item *item) {
-  if (item->type() != Item::FIELD_ITEM) return 0;
+  // A YEAR expression (YEAR(d), DWL#9 7a): a year of a date, at most 9999.
+  if (item->type() != Item::FIELD_ITEM)
+    return item->data_type() == MYSQL_TYPE_YEAR ? 9999 : 0;
   const Field *f = down_cast<const Item_field *>(item)->field;
   if (f == nullptr) return 0;
   switch (f->real_type()) {
@@ -555,6 +566,43 @@ bool Generator::unsigned_arith(Item *left, Item *right, char op,
   if (bound > kMax) return refuse("arithmetic_on_unsigned");
   *out = "(CAST(" + sql[0] + " AS UBIGINT) " + op + " CAST(" + sql[1] +
          " AS UBIGINT))";
+  return false;
+}
+
+// Unsigned integer subtraction (an operand unsigned: YEAR, an unsigned
+// column; DWL#9 7a). MySQL raises error 1690 when the result leaves
+// 0..2^64-1, on the rows it evaluates (Item_func_minus::int_op()); DuckDB
+// may evaluate other rows (filters in another order). We compute the exact
+// difference and stop the run with kUnsignedRange on a row out of range:
+// the statement then runs on InnoDB, which gives MySQL's own answer; a
+// statement that can only run in DuckDB (FULL scope) gets error 1690.
+bool Generator::unsigned_minus(Item_func *fn, std::string *out) {
+  std::string sql[2];
+  for (int i = 0; i < 2; i++) {
+    Item *a = fn->arguments()[i]->real_item();
+    if (a->result_type() != INT_RESULT) return refuse("arithmetic_on_unsigned");
+    if (is_constant(a)) {
+      if (a->is_null()) {
+        *out = "NULL";
+        return false;
+      }
+      const longlong v = a->val_int();
+      sql[i] = a->unsigned_flag ? std::to_string(static_cast<ulonglong>(v))
+                                : std::to_string(v);
+    } else if (expr(a, &sql[i])) {
+      return true;
+    }
+  }
+  String text;
+  fn->print(m_thd, &text, QT_NO_DATA_EXPANSION);
+  m_unsigned_check = true;
+  const std::string r = "(CAST(" + sql[0] + " AS HUGEINT) - CAST(" + sql[1] +
+                        " AS HUGEINT))";
+  *out = "(CASE WHEN " + r + " < 0 OR " + r +
+         " > 18446744073709551615 THEN error(" +
+         quote_literal(std::string(kUnsignedRange) +
+                       std::string(text.ptr(), text.length())) +
+         ") ELSE CAST(" + r + " AS UBIGINT) END)";
   return false;
 }
 
@@ -709,9 +757,14 @@ bool Generator::concat_text(Item *item, std::string *e) {
     return expr(a, e);
   }
   if (a->result_type() == INT_RESULT || a->result_type() == DECIMAL_RESULT) {
-    if (a->data_type() == MYSQL_TYPE_YEAR || a->data_type() == MYSQL_TYPE_BIT)
-      return refuse("concat_argument");
+    if (a->data_type() == MYSQL_TYPE_BIT) return refuse("concat_argument");
     if (expr(a, e)) return true;
+    // A YEAR column's text is zero-filled ("0000"), a YEAR expression's is
+    // not (DWL#9 7a).
+    if (a->data_type() == MYSQL_TYPE_YEAR && a->type() == Item::FIELD_ITEM) {
+      *e = "lpad(CAST(" + *e + " AS VARCHAR), 4, '0')";
+      return false;
+    }
     *e = "CAST(" + *e + " AS VARCHAR)";
     return false;
   }
@@ -1510,6 +1563,13 @@ bool Generator::special_args(Item_func *fn) {
     if (k == SpecialColumn::OTHER && fn->functype() == Item_func::LIKE_FUNC &&
         !args[i]->real_item()->is_temporal())
       continue;
+    // A YEAR column in CAST and CONCAT: its year number / zero-filled text
+    // (cast(), DWL#9 7a).
+    if (k == SpecialColumn::NUMBER &&
+        args[i]->real_item()->data_type() == MYSQL_TYPE_YEAR &&
+        (fn->functype() == Item_func::TYPECAST_FUNC ||
+         strcmp(fn->func_name(), "concat") == 0))
+      continue;
     if (k == SpecialColumn::OTHER ||
         (k == SpecialColumn::NUMBER && fn->result_type() != INT_RESULT))
       return refuse(std::string("column_type_in_function:") +
@@ -1564,6 +1624,8 @@ bool Generator::function(Item_func *fn, std::string *out) {
     if (fn->result_type() == INT_RESULT && fn->unsigned_flag &&
         (op[0] == '+' || op[0] == '*'))
       return unsigned_arith(args[0], args[1], op[0], out);
+    if (fn->result_type() == INT_RESULT && fn->unsigned_flag && op[0] == '-')
+      return unsigned_minus(fn, out);
     std::string l, r;
     // In DECIMAL arithmetic an integer operand stays as it is (DuckDB
     // turns it into DECIMAL(w, 0) exactly); CAST(.. AS BIGINT) would make
@@ -2594,14 +2656,18 @@ bool Generator::function(Item_func *fn, std::string *out) {
 bool Generator::cast(Item_func *fn, std::string *out) {
   const std::string name = fn->func_name();
   Item *a = fn->arguments()[0]->real_item();
-  if (special_column(a) != SpecialColumn::NONE || is_string(a) ||
+  // YEAR (a column, YEAR(); DWL#9 7a): its year number, an integer; as
+  // text a column is zero-filled ("0000"), an expression is not.
+  const bool year = a->data_type() == MYSQL_TYPE_YEAR;
+  if ((special_column(a) != SpecialColumn::NONE && !year) || is_string(a) ||
       (a->data_type() == MYSQL_TYPE_TIMESTAMP && is_constant(a)) ||
       a->data_type() == MYSQL_TYPE_TIME || a->data_type() == MYSQL_TYPE_JSON)
     return refuse("cast_source:" + name);
   // A TIMESTAMP column casts as its value in the session time zone
   // (temporal_arg(), as a DATETIME of the same precision).
   const bool ts = a->data_type() == MYSQL_TYPE_TIMESTAMP;
-  const bool integer = a->result_type() == INT_RESULT && !a->is_temporal();
+  const bool integer =
+      a->result_type() == INT_RESULT && (!a->is_temporal() || year);
   const bool decimal = a->result_type() == DECIMAL_RESULT && !a->is_temporal();
   const enum_field_types t = a->data_type();
   std::string e;
@@ -2671,7 +2737,10 @@ bool Generator::cast(Item_func *fn, std::string *out) {
   // cast_as_char
   if (fn->collation.collation == &my_charset_bin)
     return refuse("cast_as_binary");
-  if (integer || decimal) {
+  if (year && a->type() == Item::FIELD_ITEM) {
+    if (source(&e)) return true;
+    e = "lpad(CAST(" + e + " AS VARCHAR), 4, '0')";
+  } else if (integer || decimal) {
     if (source(&e)) return true;
   } else if (t == MYSQL_TYPE_DATE ||
              ((t == MYSQL_TYPE_DATETIME || ts) && a->decimals == 0)) {
@@ -2679,7 +2748,8 @@ bool Generator::cast(Item_func *fn, std::string *out) {
   } else {
     return refuse("cast_source:" + name);
   }
-  e = "CAST(" + e + " AS VARCHAR)";
+  if (!(year && a->type() == Item::FIELD_ITEM))
+    e = "CAST(" + e + " AS VARCHAR)";
   if (a->max_char_length() > fn->max_char_length())
     e = "left(" + e + ", " + std::to_string(fn->max_char_length()) + ")";
   *out = e;

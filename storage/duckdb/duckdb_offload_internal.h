@@ -47,6 +47,9 @@ namespace offload {
 // The error a grouped string check raises in DuckDB (grouped_value).
 inline constexpr char kGroupedAmbiguous[] =
     "duckdb_offload_grouped_value_ambiguous";
+// The error an unsigned subtraction out of 0..2^64-1 raises in DuckDB
+// (unsigned_minus()), followed by MySQL's text of the expression.
+inline constexpr char kUnsignedRange[] = "duckdb_offload_unsigned_out_of_range:";
 
 // How a select-list value comes back from DuckDB (the SQL casts it).
 enum class Kind {
@@ -125,6 +128,8 @@ class Generator {
   /** A grouped string is shown with an in-query check (grouped_value):
       the statement runs first, during optimization. */
   bool grouped_check() const { return m_grouped_check; }
+  // A range check of unsigned subtraction runs in the query (DWL#9 7a).
+  bool unsigned_check() const { return m_unsigned_check; }
   // duckdb_decimal_overflow=ROUND, after an overflow: DECIMAL results keep
   // at most this many decimals (-1: all).
   void set_decimal_scale_cap(int cap) { m_scale_cap = cap; }
@@ -145,6 +150,7 @@ class Generator {
   }
   bool m_decimal_wide{false};
   bool m_grouped_check{false};
+  bool m_unsigned_check{false};
   int m_scale_cap{-1};
   int m_max_scale{0};
   bool refuse_collation(const Item *item) {
@@ -164,6 +170,7 @@ class Generator {
   bool concat_text(Item *item, std::string *e);
   bool group_concat(Item_sum *s, std::string *out);
   bool rollup_key(Item *item, std::string *key);
+  bool unsigned_minus(Item_func *fn, std::string *out);
   bool interval_sql(Item *value, interval_type unit, std::string *out,
                     bool *null_interval);
   bool window_over(const Window *w, bool with_frame, std::string *out);

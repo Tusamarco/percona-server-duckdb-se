@@ -722,8 +722,9 @@ otherwise it runs on InnoDB:
   under a binary collation (its equal values are identical), MIN / MAX on
   one table (the tie broken on the primary key). SELECT DISTINCT of
   `utf8mb4_bin`/`utf8mb3_bin` columns is refused;
-- not translated, so answered by InnoDB: unsigned arithmetic that could
-  leave 0..2^64-1 (subtraction, possible overflow), functions outside
+- not translated, so answered by InnoDB: unsigned `+` / `*` that could
+  leave 0..2^64-1 (unsigned subtraction is checked in DuckDB, see "YEAR,
+  BIT, TIME, ENUM and SET in queries"), functions outside
   the reviewed list above (UPPER / LOWER, CAST of a string
   ...),
   date functions on TIMESTAMP columns when the session time zone has
@@ -1275,7 +1276,7 @@ They are offloaded with MySQL's results; what is not translated is refused
 
 | Type | Offloaded | Refused |
 |---|---|---|
-| YEAR | comparisons (constants as MySQL reads them: `y = 5` is 2005, `y = '0'` 2000, `y = 0` 0000), GROUP BY, ORDER BY, MIN/MAX, `y + 1`; a YEAR column is shown `0000`, an expression such as `MAX(y)` as `0`, as MySQL does | `y - 1900` (MySQL raises error 1690 for 0000), string contexts (`LIKE`, `IF(..., y, 'x')`), a YEAR column of a UNION |
+| YEAR | comparisons (constants as MySQL reads them: `y = 5` is 2005, `y = '0'` 2000, `y = 0` 0000), GROUP BY, ORDER BY, MIN/MAX; arithmetic on a YEAR column and on YEAR() (`y + 1`, `YEAR(d) - YEAR(e)`, `/`, `DIV`, `%`, unary minus; subtraction below 0, see below); CAST to SIGNED, UNSIGNED, DECIMAL, DOUBLE, CHAR and CONCAT; a YEAR column of a set operation (since DWL-09 7a, 2026-12-09); a YEAR column is shown `0000` (also as text: `CAST(y AS CHAR)`, `CONCAT(y, '')`), an expression such as `MAX(y)` or `YEAR(d)` as `0`, as MySQL does | string contexts (`LIKE`, `IF(..., y, 'x')`), `CAST(... AS YEAR)` |
 | BIT | comparisons with numbers and `b'..'` / `0x..` literals, `b + 0`, MIN/MAX (sent as bytes), GROUP BY, ORDER BY | `b64 + 1` (may pass 2^64-1), `b + 0.5`, `HEX(b)`, `BIN(b)`, string contexts |
 | TIME | comparisons with TIME columns and constants (`'12:30:45'`, `123045`, `'1 02:00:00'`, `12.5` converted to TIME as MySQL does), BETWEEN, IN, GROUP BY, ORDER BY, MIN/MAX, COUNT(DISTINCT); negative values and more than 24 hours | SUM/AVG and `t + 0` (MySQL uses the number HHMMSS), comparison with DATETIME, `HOUR()` and other functions, TIME expressions in the result (`IFNULL(t, ...)`) |
 | ENUM, SET | string comparisons with the column collation (`e = 'MEDIUM'` on `_ci`), IN, BETWEEN, LIKE (every collation), MIN/MAX (by string, as MySQL), GROUP BY, COUNT(DISTINCT); `ORDER BY e` sorts by the element position, `e = 2`, `e + 0`, `s * 2` use the index / bitmask | SUM, `FIND_IN_SET`, `CONCAT`, ORDER BY an ENUM of a materialized derived table, the existing collation rules (DISTINCT on `_ci` and PAD SPACE) |
@@ -1284,6 +1285,18 @@ Unsigned arithmetic (`+`, `*`) is offloaded only when it cannot leave
 0..2^64-1 (unsigned columns and non-negative constants whose largest values
 keep the result within 64 bits); otherwise MySQL may raise error 1690 on
 rows DuckDB evaluates differently, so it is refused.
+
+Unsigned subtraction (an operand unsigned: an unsigned column, YEAR,
+YEAR(); since DWL-09 7a, 2026-12-09) runs in DuckDB with a range check.
+MySQL raises error 1690 when the result is below 0, on the rows it
+evaluates; DuckDB may evaluate other rows (filters in another order). On a
+row out of range DuckDB stops: with `use_secondary_engine = ON` the
+statement runs on InnoDB, which answers as MySQL (the error, or the rows if
+MySQL never reaches that row); with FORCED it is a refusal
+(`unsigned_out_of_range`); a statement that can only run in DuckDB (FULL
+scope on a history table) fails with error 1690 and MySQL's text of the
+expression. The checked statement runs to the end before its first row is
+sent, as for the grouped spelling check.
 
 ### Live data or full history (`duckdb_history_scope`)
 
