@@ -163,6 +163,7 @@ class Generator {
   bool window_value(Item_sum *s, Item *arg, std::string *out);
   bool concat_text(Item *item, std::string *e);
   bool group_concat(Item_sum *s, std::string *out);
+  bool rollup_key(Item *item, std::string *key);
   bool interval_sql(Item *value, interval_type unit, std::string *out,
                     bool *null_interval);
   bool window_over(const Window *w, bool with_frame, std::string *out);
@@ -255,6 +256,10 @@ class Generator {
     // Grouped string expressions under PAD SPACE (grouped on rtrim()):
     // shown with the per-group check (grouped_expression()).
     std::vector<Item *> group_pad_exprs;
+    // ROLLUP (DWL#9 item 5): each GROUP BY item and its grouping key, for
+    // grouping() and the rollup rows' NULLs.
+    std::vector<std::pair<Item *, std::string>> group_keys;
+    bool rollup{false};
     std::set<const Field *> grouped;  // GROUP BY columns
     struct Semi {
       Table_ref *nest;
@@ -281,6 +286,9 @@ class Generator {
   // semi-join nests (not visible there) and of this nest.
   table_map m_anti_others{0};
   table_map m_anti_mine{0};
+  // While the value of a ROLLUP grouping key is printed (inside its CASE
+  // WHEN grouping() ...): not wrapped again.
+  bool m_rollup_value{false};
   Item_field *outer_equal(Item_field *f);
   Item *derived_marker(Table_ref *e, bool *anti, bool *top);
   bool unique_match(Table_ref *e);

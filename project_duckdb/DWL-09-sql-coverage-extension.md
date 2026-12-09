@@ -29,7 +29,7 @@ InnoDB today.
 | 2 | LIKE and string functions on `_ci` and other non-binary collations; GROUP BY a string expression, IN, DISTINCT / UNION DISTINCT on such strings | high | Beta | most schemas use `utf8mb4_0900_ai_ci`; may stay partial |
 | 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **done: 3a (TIMESTAMPDIFF, warnings) 2026-12-05, 3b (intervals) 2026-12-06, 3c (STR_TO_DATE) 2026-12-07** |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
-| 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering |
+| 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering; **ROLLUP and GROUPING() done 2026-12-08**; CUBE / GROUPING SETS proposed (5b) |
 | 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning; **done: 6a (BIT_*, STD / VARIANCE), 6b (GROUP_CONCAT) 2026-12-07** |
 | 7 | CAST / CONVERT from strings, DOUBLE, TIMESTAMP, TIME; casts MySQL clips with a warning; `CONVERT ... USING` | medium | GA | MySQL conversion and truncation rules |
 | 8 | `<=>`, row constructors, strings compared with numbers | medium | GA | MySQL's comparison type rules |
@@ -742,17 +742,18 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   among themselves there too).
 - Item 6 is complete (JSON_ARRAYAGG / JSON_OBJECTAGG with item 11).
 
-### Item 5: ROLLUP and GROUPING() (design note, 2026-12-07, for Marco's review)
+### Item 5: ROLLUP and GROUPING() (design note, 2026-12-07, agreed by Marco 2026-12-08)
 
 #### What MySQL 9.7 accepts (checked on the release build)
 
 - `GROUP BY a, b WITH ROLLUP` and `GROUP BY ROLLUP(a, b)`, with
   `GROUPING(col, ...)` in the select list, HAVING and ORDER BY, and ORDER
   BY / LIMIT on the result.
-- `CUBE(...)` and `GROUPING SETS (...)` are parsed but refused by MySQL
-  itself: error 6033 "'CUBE' is not supported", "' GROUPING_SETS' is not
-  supported". None reaches the plugin; DuckDB has both, ready when MySQL
-  accepts them.
+- `CUBE(...)` and `GROUPING SETS (...)`: error 6033 "'CUBE' is not
+  supported" on InnoDB. Correction found while testing (2026-12-08): 6033
+  is `ER_CANNOT_EXECUTE_IN_PRIMARY`; MySQL 9.7 runs them only in a
+  secondary engine (HeatWave does). They do reach the plugin; DuckDB has
+  both. Proposed as step 5b (below).
 - Today every ROLLUP query is refused by the plugin (`rollup`).
 
 #### MySQL's result (checked: InnoDB, the same queries)
@@ -802,8 +803,8 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
 
 #### Decisions for Marco
 
-1. Scope: ROLLUP and GROUPING() (CUBE and GROUPING SETS are refused by
-   MySQL itself).
+1. Scope: ROLLUP and GROUPING() (CUBE and GROUPING SETS: see the
+   correction above and step 5b).
 2. The order of MySQL without ORDER BY reproduced (sorted keys, subtotal
    after its group, grand total last), and kept as the tie-break after a
    user ORDER BY.
@@ -812,6 +813,84 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
    `_ci`, PAD SPACE, ENUM, dates), one to three levels, GROUPING() in each
    clause, HAVING, ORDER BY, LIMIT, DISTINCT aggregates, joins, compared
    with InnoDB.
+
+### Item 5 (ROLLUP) as implemented (2026-12-08)
+
+- `block_sql()`: `ROLLUP_TYPE` accepted; the GROUP BY items unwrapped from
+  MySQL's `Item_rollup_group_item` (as often as wrapped: twice in HAVING);
+  each item's grouping key recorded (`Block::group_keys`) by one helper
+  for every branch of the GROUP BY loop; `GROUP BY ROLLUP(<keys>)`; the
+  order `grouping(k1), k1 ASC NULLS FIRST, ...` (an ENUM / SET by
+  `min(<its index>)`, the same for the group) as ORDER BY, or appended
+  after the user's ORDER BY as its tie-break.
+- `function()`: `rollup_group_item` as `CASE WHEN grouping(key) = 1 THEN
+  NULL ELSE <value> END` (the value through the usual grouped-column
+  path: `any_value` / the grouped spelling rule); `grouping` as
+  `grouping(<keys>)`; both exempt from the special-column rule (they only
+  pass a column through). `rollup_key()` finds the key, also for a column
+  the server hands through its temporary table (`source_column()`).
+- `aggregate()`: `Item_rollup_sum_switcher` unwrapped (`unwrap_sum()`):
+  DuckDB computes every level itself.
+- STRICT with a grouped `_ci` / PAD SPACE key: refused
+  (`grouped_string_value_in_rollup`).
+- Test `offload_rollup` (new): 15 queries against InnoDB, most without
+  ORDER BY so MySQL's order is compared too (numbers, dates, YEAR() /
+  MONTH() keys, three levels, COUNT(DISTINCT), GROUPING() in the select
+  list / HAVING / ORDER BY, ORDER BY ties, LIMIT, ENUM by index, a join,
+  `_ci` and PAD SPACE keys compared case-insensitively), the STRICT
+  refusal, CUBE / GROUPING SETS: 6033 on InnoDB, refused in DuckDB.
+- Release build, 300,000 rows (TUTORIAL 4.12): two levels with GROUPING()
+  0.03 s (InnoDB 0.57 s).
+- Fixed before the commit, found by the windmills_htap benchmark
+  (2026-12-08, report a4 different from InnoDB): over a join MySQL may
+  copy the joined rows into a temporary table and hand the select list,
+  HAVING and ORDER BY plain columns instead of `rollup_group_item`; a
+  subtotal row showed a value where MySQL shows NULL. Now every grouped
+  column outside an aggregate of a ROLLUP block is wrapped the same way
+  (`expr()`, also through `source_column()`). In such a plan an ENUM / SET
+  key sorts by index or by string depending on the plan
+  (`mysql-quirks.md`): refused unless the query's ORDER BY names it
+  (`enum_key_in_rollup_over_join`, the plan read from the access path:
+  STREAM / MATERIALIZE under the rollup's sort). ORDER BY a grouped ENUM /
+  SET sorts its string (MySQL sorts the rollup's output), another ENUM /
+  SET in ORDER BY is refused (`enum_order_in_rollup`). Seven more
+  queries in `offload_rollup` (joins, ENUM ORDER BY, the refused shape
+  compared with InnoDB).
+
+### Gaps found by windmills_htap (2026-12-08, to schedule)
+
+The benchmark's 25 requests and reports, written as an analyst would,
+without regard to the plugin: 19 run in DuckDB with results identical to
+InnoDB's, six are refused (InnoDB answers under LIVE; FULL scope fails).
+Each reduced to its smallest refused form:
+
+| # | Construct | Refusal | Report |
+|---|---|---|---|
+| G1 | simple CASE on an ENUM / SET: `CASE kind WHEN 'industry' THEN ...` (the searched form `CASE WHEN kind = ...` runs) | `column_type_in_function:case` | cq1, c3 |
+| G2 | arithmetic on YEAR(): `YEAR(d) - YEAR(e)`, `YEAR(d) - 2000` | `arithmetic_on_non_number` | p2 |
+| G3 | YEAR() in a UNION ALL operand (`SELECT YEAR(since) ... UNION ALL SELECT YEAR(until) ...`) | `unsupported_result_type` | m2 |
+| G4 | ROLLUP over a join with an aggregate of an expression across tables (`SUM(ct.share * cu.id)`) | `outer_or_other_table_column` | cq2 |
+| G5 | a window function whose argument is an expression, over a join (`LAG(s.k + 1) OVER ...` with a JOIN) | `outer_or_other_table_column` | a8 |
+| G6 | the same window function twice in one expression (`(p - LAG(p) OVER w) / LAG(p) OVER w`) | `outer_or_other_table_column` | m3 |
+
+G2 and G3 probably share a cause (YEAR()'s type taken as a year, not a
+number). G4 to G6 are columns of MySQL's temporary tables the generator
+cannot trace back to the statement.
+
+### Step 5b (proposed, for Marco's review): CUBE and GROUPING SETS
+
+MySQL 9.7 parses `GROUP BY CUBE(...)` and `GROUP BY GROUPING SETS (...)`
+and runs them only in a secondary engine: on InnoDB they fail with 6033.
+DuckDB has both, with the same semantics (standard SQL). Proposal:
+translate them as ROLLUP is translated (the keys of GROUP BY, GROUPING()
+the same). Two points differ from ROLLUP:
+
+1. No InnoDB reference: the tests compare with the equivalent UNION ALL of
+   plain GROUP BY queries on InnoDB (one per grouping set, the other
+   columns NULL), which is what the standard defines them as.
+2. No MySQL order to reproduce without ORDER BY (InnoDB cannot run them):
+   proposal, the order of ROLLUP's rule extended (by grouping() of each
+   key, then the key), documented; or DuckDB's order.
 
 ### duckdb_grouped_spelling (decided 2026-12-02)
 

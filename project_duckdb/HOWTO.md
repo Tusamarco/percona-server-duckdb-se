@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-61 tests (about 1.5 hours with a debug build); see
+62 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -691,7 +691,8 @@ otherwise it runs on InnoDB:
   EXTRACT(WEEK)); COUNT, COUNT
   (DISTINCT), SUM, AVG (also DISTINCT), MIN, MAX, BIT_AND / BIT_OR /
   BIT_XOR, STD / STDDEV / VARIANCE and their POP / SAMP forms (DWL-09
-  6a), GROUP_CONCAT (6b); DISTINCT, GROUP BY, HAVING,
+  6a), GROUP_CONCAT (6b); DISTINCT, GROUP BY (also WITH ROLLUP and
+  GROUPING(), DWL-09 item 5), HAVING,
   ORDER BY, LIMIT, OFFSET; under `ONLY_FULL_GROUP_BY` (the default), columns
   that depend on the GROUP BY columns shown without an aggregate (`GROUP
   BY w_id` showing `w_ytd`; without the mode: InnoDB, `ungrouped_column`);
@@ -1053,6 +1054,40 @@ MySQL reads it).
   differ; REFUSE keeps them on InnoDB). NULL for no row, and for the
   sample forms with one row, as MySQL.
 - Both grouped and over a window, with frames.
+
+### WITH ROLLUP and GROUPING() (since DWL-09 item 5, 2026-12-08)
+
+`GROUP BY ... WITH ROLLUP` and `GROUP BY ROLLUP(...)` as DuckDB's `GROUP
+BY ROLLUP(<keys>)`, the keys those of GROUP BY (weights / PAD SPACE keys
+for text, so `'b'` and `'B'`, `'x'` and `'x '` roll up together);
+`GROUPING(col, ...)` as `grouping()` of the same keys (a bitmask, the
+first argument the high bit, as MySQL), in the select list, HAVING and
+ORDER BY.
+
+- Without ORDER BY, MySQL's order: keys sorted under the collation (ENUM
+  by index), real NULL keys first, each subtotal right after its group,
+  the grand total last. With ORDER BY, that order breaks the ties (a real
+  NULL group before the grand total).
+- ORDER BY a grouped ENUM / SET sorts its string, NULL first in the
+  rollup rows (MySQL sorts the rollup's output, where the column is a
+  string); ORDER BY another ENUM / SET column is refused
+  (`enum_order_in_rollup`).
+- Over a join MySQL may copy the joined rows into a temporary table before
+  rolling them up (STREAM / MATERIALIZE in `EXPLAIN FORMAT=TREE`); an ENUM
+  / SET key then sorts by its index or by its string depending on the
+  plan. Such a key is refused (`enum_key_in_rollup_over_join`) unless the
+  query's ORDER BY names it. Grouped columns there are NULL in the rollup
+  rows as everywhere (fixed 2026-12-08, found by the windmills_htap
+  benchmark).
+- A rolled-up column is NULL in its subtotal rows; a grouped `_ci` / PAD
+  SPACE column shows one spelling (`duckdb_grouped_spelling = ANY`);
+  under STRICT a ROLLUP over such a column is refused
+  (`grouped_string_value_in_rollup`: the per-group spelling check does
+  not reach the subtotal rows).
+- Aggregates of every kind, DISTINCT ones included, joins, LIMIT.
+- `CUBE(...)` and `GROUPING SETS (...)`: MySQL 9.7 runs them only in a
+  secondary engine (error 6033, `ER_CANNOT_EXECUTE_IN_PRIMARY`, on
+  InnoDB); not translated yet (`cube_or_grouping_sets`).
 
 ### GROUP_CONCAT (since DWL-09 step 6b, 2026-12-07)
 
@@ -1916,7 +1951,7 @@ such a CHAR value then misses them).
 - Offload covers the queries and constructs in section 6 (DWL#6 steps 6a
   to 6d, T1 to T3 step 3, weight strings, the types of section 6, the
   reviewed date, number and string functions); everything else runs on
-  InnoDB: ROLLUP, UPPER / LOWER, functions on
+  InnoDB: CUBE / GROUPING SETS, UPPER / LOWER, functions on
   TIMESTAMP columns under a time zone with daylight saving, CAST of
   strings, LIKE and string functions
   on non-binary collations, a grouped string in a join whose groups mix
@@ -1943,7 +1978,7 @@ such a CHAR value then misses them).
   deleted rows at checkpoints.
 - A refresh after DDL reloads the whole table and pauses the applier for all
   tables while it runs.
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 61 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 62 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

@@ -25,6 +25,8 @@
 #include <vector>
 
 #include "mysqld_error.h"
+#include "sql/join_optimizer/access_path.h"
+#include "sql/join_optimizer/walk_access_paths.h"
 #include "sql/sql_class.h"
 #include "sql/sql_optimizer.h"
 #include "storage/duckdb/duckdb_collation.h"
@@ -292,6 +294,29 @@ bool Generator::expr(Item *item, std::string *out) {
     }
     case Item::FIELD_ITEM: {
       auto *f = down_cast<Item_field *>(item);
+      // ROLLUP (DWL#9 item 5): MySQL wraps every grouped column outside an
+      // aggregate in rollup_group_item, NULL in the rows where it is rolled
+      // up. Over a join (found by windmills_htap, 2026-12-08) the server
+      // hands the plain column, or a column of the temporary table it copied
+      // the rows into: wrapped here the same way.
+      if (m_block->rollup && m_block->post_group && m_block->agg_depth == 0 &&
+          !m_rollup_value && f->field != nullptr) {
+        Item *src = f;
+        if (f->field->table != nullptr &&
+            f->field->table->s->tmp_table != NO_TMP_TABLE)
+          if (Item_field *s = source_column(f); s != nullptr) src = s;
+        for (const auto &k : m_block->group_keys)
+          if (k.first == src || k.first->eq(src)) {
+            std::string value;
+            m_rollup_value = true;
+            const bool failed = expr(f, &value);
+            m_rollup_value = false;
+            if (failed) return true;
+            *out = "(CASE WHEN grouping(" + k.second + ") = 1 THEN NULL ELSE " +
+                   value + " END)";
+            return false;
+          }
+      }
       // In an anti-join's condition, a column of another semi-join nest
       // (MySQL's best-equal-field substitution, TPC-H Q21): an equal outer
       // column instead (outer_equal()).
@@ -1204,9 +1229,15 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
                           bool weights_required) {
   if (qb->active_options() & OPTION_FOUND_ROWS)
     return refuse("sql_calc_found_rows");
-  if (qb->olap != UNSPECIFIED_OLAP_TYPE) return refuse("rollup");
+  // ROLLUP (DWL#9 item 5). CUBE and GROUPING SETS: MySQL 9.7 runs them
+  // only in a secondary engine (error 6033 in the primary); not translated
+  // yet (step 5b).
+  if (qb->olap != UNSPECIFIED_OLAP_TYPE && qb->olap != ROLLUP_TYPE)
+    return refuse("cube_or_grouping_sets");
+  const bool rollup = qb->olap == ROLLUP_TYPE;
   // Window functions: printed with their OVER clause (DWL#9 item 1).
   m_block->qb = qb;
+  m_block->rollup = rollup;
   const bool drop_distinct = m_drop_distinct;  // this block only
   m_drop_distinct = false;
   const std::vector<std::pair<Item *, std::string>> lateral =
@@ -1361,10 +1392,73 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
   // GROUP BY. PAD SPACE strings group on rtrim(); a plain column of the
   // select list must be grouped (DuckDB has no ONLY_FULL_GROUP_BY off mode).
   std::string group;
+  // ROLLUP: the order MySQL gives the rows (keys sorted under the
+  // collation, real NULLs first, a subtotal after its group, the grand
+  // total last), as ORDER BY or as its tie-break.
+  std::string rollup_order;
+  // sort_key: how the key orders (the key itself; an ENUM / SET by its
+  // index, the same for the whole group).
+  std::string sort_key;
+  // MySQL sorts the rows it rolls up: on the base table, an ENUM / SET by
+  // its index. Over a join it may first copy them into a temporary table
+  // (STREAM / MATERIALIZE under the sort, in the plan it chose); an ENUM /
+  // SET then sorts by its index or by its string depending on that plan
+  // (windmills_htap, 2026-12-08: a hash join's probe side by index, its
+  // build side or a nested loop's inner table by string). Such a key is
+  // refused unless the query's ORDER BY names it (the rollup's output is
+  // sorted on its string, verified on each plan).
+  bool rollup_copied = false;
+  if (rollup && qb->join != nullptr && qb->join->root_access_path() != nullptr)
+    WalkAccessPaths(qb->join->root_access_path(), qb->join,
+                    WalkAccessPathPolicy::ENTIRE_QUERY_BLOCK,
+                    [&](const AccessPath *p, const JOIN *) {
+                      if (p->type != AccessPath::AGGREGATE ||
+                          p->aggregate().olap != ROLLUP_TYPE)
+                        return false;
+                      const AccessPath *c = p->aggregate().child;
+                      if (c->type == AccessPath::SORT) c = c->sort().child;
+                      rollup_copied = c->type == AccessPath::STREAM ||
+                                      c->type == AccessPath::MATERIALIZE;
+                      return true;
+                    });
+  auto add_group_key = [&](Item *gi, const std::string &key) {
+    group += (group.empty() ? "" : ", ") + key;
+    if (!rollup) return;
+    m_block->group_keys.emplace_back(gi, key);
+    rollup_order += (rollup_order.empty() ? "" : ", ") +
+                    std::string("grouping(") + key + "), " +
+                    (sort_key.empty() ? key : sort_key) + " ASC NULLS FIRST";
+  };
   for (ORDER *o = qb->group_list.first; o != nullptr; o = o->next) {
     Item *g = (*o->item)->real_item();
+    while (g->type() == Item::FUNC_ITEM &&
+           strcmp(down_cast<Item_func *>(g)->func_name(), "rollup_group_item") == 0)
+      g = down_cast<Item_rollup_group_item *>(g)->inner_item()->real_item();
     if (special_column(g) == SpecialColumn::OPAQUE)
       return refuse("json_or_geometry_in_group_by");
+    if (rollup) {
+      // Spellings in the rollup rows: under STRICT the per-group check does
+      // not reach the subtotal rows.
+      if (is_string(g) && str_mode(g) != StrMode::RAW &&
+          grouped_spelling(m_thd) != GroupedSpelling::ANY)
+        return refuse("grouped_string_value_in_rollup");
+      const bool enum_key =
+          special_column(g) == SpecialColumn::OTHER &&
+          down_cast<Item_field *>(g)->field->real_type() != MYSQL_TYPE_TIME2;
+      if (enum_key && rollup_copied) {
+        bool ordered = false;
+        for (ORDER *u = qb->order_list.first; u != nullptr; u = u->next)
+          ordered = ordered || (*u->item)->real_item()->eq(g);
+        if (!ordered) return refuse("enum_key_in_rollup_over_join");
+      }
+      const bool by_index = enum_key && !rollup_copied;
+      sort_key.clear();
+      if (by_index) {
+        std::string idx;
+        if (enum_index(g, &idx)) return true;
+        sort_key = "min(" + idx + ")";
+      }
+    }
     if (g->type() == Item::FIELD_ITEM)
       m_block->grouped.insert(down_cast<Item_field *>(g)->field);
     std::string e;
@@ -1374,7 +1468,7 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
       // decided by grouped_value().
       if (g->type() != Item::FIELD_ITEM && exact_text(g, false)) {
         if (expr(g, &e)) return true;
-        group += (group.empty() ? "" : ", ") + e;
+        add_group_key(g, e);
         continue;
       }
       if (g->type() != Item::FIELD_ITEM) {
@@ -1387,7 +1481,7 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
         const CHARSET_INFO *gcs = g->collation.collation;
         if (string_key(g, gcs, false, g->max_length, &e)) return true;
         m_block->group_pad_exprs.push_back(g);
-        group += (group.empty() ? "" : ", ") + e;
+        add_group_key(g, e);
         continue;
       }
       m_block->group_pad.push_back(down_cast<Item_field *>(g)->field);
@@ -1398,8 +1492,9 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
         return refuse_collation(g);
       if (expr(g, &e)) return true;
     }
-    group += (group.empty() ? "" : ", ") + e;
+    add_group_key(g, e);
   }
+  if (rollup && !group.empty()) group = "ROLLUP(" + group + ")";
   m_block->post_group = !group.empty();
 
   // Select list: the top block casts each value to the type we read back; a
@@ -1518,10 +1613,21 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
     if (special_column((*o->item)->real_item()) == SpecialColumn::OPAQUE)
       return refuse("json_or_geometry_in_order_by");
     // MySQL sorts ENUM / SET on the index, not the string.
-    const bool by_index =
+    bool by_index =
         special_column((*o->item)->real_item()) == SpecialColumn::OTHER &&
         down_cast<Item_field *>((*o->item)->real_item())->field->real_type() !=
             MYSQL_TYPE_TIME2;
+    if (by_index && rollup) {
+      // MySQL sorts the rollup's output, where a grouped ENUM / SET is
+      // rollup_group_item: a string, NULL in the rolled-up rows (found by
+      // windmills_htap, 2026-12-08). The grouping key orders the same way
+      // (DuckDB gives NULL there too). Another ENUM / SET column: refused.
+      bool grouped_key = false;
+      for (const auto &k : m_block->group_keys)
+        grouped_key = grouped_key || k.first->eq((*o->item)->real_item());
+      if (!grouped_key) return refuse("enum_order_in_rollup");
+      by_index = false;
+    }
     if (by_index ? enum_index(*o->item, &s) : order_key(*o->item, &s))
       return true;
     const bool desc = o->direction == ORDER_DESC;
@@ -1542,6 +1648,8 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
   if (!having.empty()) *sql += " HAVING " + having;
   if (keyed_distinct && strict_spelling)
     *sql += " WINDOW __dw AS (PARTITION BY " + keys + ")";
+  if (rollup && !rollup_order.empty())
+    order += (order.empty() ? "" : ", ") + rollup_order;
   if (!order.empty()) *sql += " ORDER BY " + order;
   // A LIMIT 1 MySQL added to a subquery predicate (m_internal_limit, for its
   // EXISTS strategy) is not the query's: it would cut an IN list to one

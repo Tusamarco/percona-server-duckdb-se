@@ -126,6 +126,37 @@ MySQL: NULLs first ascending, last descending. What we do: `NULLS FIRST`
 / `NULLS LAST` written in every ORDER BY, window ORDER BYs included.
 Verified 2026-12-05; MTR in every offload test.
 
+### ROLLUP sorts, GROUP BY does not
+
+Since MySQL 8.0 a plain GROUP BY returns its groups in no promised order,
+but WITH ROLLUP returns them sorted by the keys (under the collation,
+real NULLs first), each subtotal right after its group, the grand total
+last; a NULL key of a real group and the NULL of a subtotal look the same
+except for GROUPING(). What we do: that order written out as ORDER BY
+`grouping(k), k ...`, also as the tie-break of a user ORDER BY (DWL-09
+item 5). Verified 2026-12-07; MTR `offload_rollup`.
+
+### ROLLUP's order of an ENUM depends on the plan
+
+MySQL sorts the rows it rolls up. On a single table it sorts the table's
+rows: an ENUM by its index. Over a join it may first copy the joined rows
+into a temporary table (STREAM under the sort): then the same query sorts
+the ENUM by its index when the table is the probe side of a hash join, by
+its string when it is the build side or the inner table of a nested loop.
+The plan, not the query, decides the order of the rows. And ORDER BY a
+rolled-up ENUM sorts its string (the rollup's output holds it as a
+string), even on a single table. What we do: an ENUM / SET key of a ROLLUP
+over copied rows is refused unless ORDER BY names it; ORDER BY a grouped
+ENUM / SET sorts the string. Found by windmills_htap 2026-12-08; MTR
+`offload_rollup`.
+
+### CUBE and GROUPING SETS exist only for secondary engines
+
+MySQL 9.7 parses `GROUP BY CUBE(...)` and `GROUPING SETS (...)` but
+InnoDB cannot run them: error 6033, `ER_CANNOT_EXECUTE_IN_PRIMARY`
+("'CUBE' is not supported"). A secondary engine may. What we do: refused
+for now; DuckDB has both (proposed, DWL-09 step 5b). Verified 2026-12-08.
+
 ## Text and collations
 
 ### `'a' = 'a '` depends on the collation

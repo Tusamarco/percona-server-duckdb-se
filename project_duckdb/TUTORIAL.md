@@ -923,6 +923,46 @@ DuckDB's under `duckdb_grouped_spelling = ANY`, refused under STRICT. The
 "Row N" of warning 1260 counts the values of the cut group, where MySQL
 counts the rows of the whole statement in its own reading order.
 
+### 4.12 Subtotals: WITH ROLLUP and GROUPING()
+
+`WITH ROLLUP` (or `ROLLUP(...)`) adds a subtotal row for each level and a
+grand total; `GROUPING(col)` is 1 in the rows where `col` is rolled up.
+They run in DuckDB (since DWL-09 item 5), in MySQL's order when the query
+has no ORDER BY (keys sorted, a subtotal after its group, the grand total
+last):
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+SELECT region, status, COUNT(*) AS n, SUM(amount) AS total,
+       GROUPING(region, status) AS g
+FROM orders GROUP BY region, status WITH ROLLUP;
+-- east   shipped   75000   3750000.00  0
+-- east   NULL      75000   3750000.00  1    (subtotal of east)
+-- ...
+-- west   NULL      75000   3757500.00  1
+-- NULL   NULL     300000  14985000.00  3    (grand total)
+
+SELECT IF(GROUPING(region) = 1, 'all regions', region) AS region,
+       SUM(amount) AS total
+FROM orders GROUP BY region WITH ROLLUP;
+-- east 3750000.00, north 3735000.00, south 3742500.00, west 3757500.00,
+-- all regions 14985000.00
+SET SESSION use_secondary_engine = ON;
+```
+
+The first query takes 0.03 s in DuckDB against 0.57 s on InnoDB (release
+build, 2026-12-08). Text keys roll up by the collation (`'b'` and `'B'`
+are one group under `_ci`, one spelling shown, as for GROUP BY).
+
+Over a join, an ENUM key of a ROLLUP needs an ORDER BY that names it:
+MySQL's own order of such rows depends on its plan (HOWTO, "WITH ROLLUP
+and GROUPING()").
+
+`CUBE(...)` and `GROUPING SETS (...)`: MySQL 9.7 runs them only in a
+secondary engine (error 6033 "not supported" on InnoDB); the plugin does
+not translate them yet.
+
 ---
 
 ## 5. Changes: how DuckDB follows InnoDB
@@ -1833,7 +1873,8 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   SUM / AVG / MIN / MAX over a window, LEAD / LAG, FIRST / LAST / NTH_VALUE,
   ROWS and RANGE frames, also with an INTERVAL: 4.9), COUNT / SUM / AVG / MIN / MAX
   (also DISTINCT), BIT_AND / BIT_OR / BIT_XOR, STD / VARIANCE (POP and SAMP),
-  GROUP_CONCAT (4.11), arithmetic and exact decimal division, CASE / IF /
+  GROUP_CONCAT (4.11), WITH ROLLUP and GROUPING() (4.12), arithmetic and
+  exact decimal division, CASE / IF /
   IFNULL / COALESCE / NULLIF, LIKE (every collation, MySQL's rules: 4.6), EXTRACT and date
   parts, DATE_ADD / DATE_SUB / INTERVAL arithmetic, DATEDIFF, TO_DAYS,
   TIMESTAMPDIFF (4.10), LAST_DAY, FLOOR / CEILING / SIGN / TRUNCATE / SQRT

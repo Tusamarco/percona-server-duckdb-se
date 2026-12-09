@@ -725,6 +725,30 @@ bool Generator::concat_text(Item *item, std::string *e) {
   return refuse("concat_argument");
 }
 
+// The grouping key of a GROUP BY item of a ROLLUP block (DWL#9 item 5), as
+// GROUP BY printed it: DuckDB's grouping() takes the grouping expressions
+// themselves.
+bool Generator::rollup_key(Item *item, std::string *key) {
+  // Unwrapped as often as MySQL wrapped it (in HAVING twice).
+  Item *it = item->real_item();
+  while (it->type() == Item::FUNC_ITEM &&
+         strcmp(down_cast<Item_func *>(it)->func_name(), "rollup_group_item") == 0)
+    it = down_cast<Item_rollup_group_item *>(it)->inner_item()->real_item();
+  // In HAVING / ORDER BY the server may hand a column of its temporary
+  // table: the statement's column it was made from.
+  Item *src = it;
+  if (it->type() == Item::FIELD_ITEM)
+    if (Item_field *f = source_column(down_cast<Item_field *>(it)); f != nullptr)
+      src = f;
+  for (const Block *b = m_block; b != nullptr; b = b->parent)
+    for (const auto &k : b->group_keys)
+      if (k.first == it || k.first->eq(it) || k.first->eq(src)) {
+        *key = k.second;
+        return false;
+      }
+  return refuse("rollup_key");
+}
+
 // The call of mysql_warning() that records MySQL's warning `code` with its
 // message formatted as MySQL formats it (one %s argument), for the rows the
 // expression is evaluated on (DWL#9 item 3).
@@ -1087,6 +1111,10 @@ bool Generator::window_function(Item_sum *s, std::string *out) {
 }
 
 bool Generator::aggregate(Item_sum *s, std::string *out) {
+  // ROLLUP: MySQL's switcher of one aggregate per level; the aggregate
+  // itself (DuckDB computes every level).
+  if (s->sum_func() == Item_sum::ROLLUP_SUM_SWITCHER_FUNC)
+    s = s->unwrap_sum();
   if (s->m_is_window_function) return window_function(s, out);
   if (m_block->agg_depth > 0) return refuse("nested_aggregate");
   if (s->aggr_query_block != nullptr && m_block->qb != nullptr &&
@@ -1516,7 +1544,11 @@ bool Generator::function(Item_func *fn, std::string *out) {
       return typed_literal(fn, m_temporal, out);
     return value_literal(fn, out);
   }
-  if (special_args(fn)) return true;
+  // rollup_group_item and grouping() (DWL#9 item 5) only pass a column
+  // through or name it: any column type.
+  const bool rollup_item = strcmp(fn->func_name(), "rollup_group_item") == 0 ||
+                           strcmp(fn->func_name(), "grouping") == 0;
+  if (!rollup_item && special_args(fn)) return true;
   auto compare = [&](const char *op) {
     std::vector<std::string> ops;
     const bool ordering = op[0] == '<' || op[0] == '>';
@@ -2044,6 +2076,33 @@ bool Generator::function(Item_func *fn, std::string *out) {
            warning_sql(m_thd, ER_DATETIME_FUNCTION_OVERFLOW, "datetime") +
            " AS " + (fn->data_type() == MYSQL_TYPE_DATE ? "DATE" : "TIMESTAMP") +
            ") ELSE " + typed + " END)";
+    return false;
+  }
+  if (name == "rollup_group_item") {
+    // A grouped column in the select list, HAVING or ORDER BY of a ROLLUP
+    // (DWL#9 item 5): NULL in the rows where it is rolled up, its value
+    // otherwise.
+    Item *inner = down_cast<Item_rollup_group_item *>(fn)->inner_item();
+    std::string key, value;
+    if (rollup_key(inner, &key)) return true;
+    m_rollup_value = true;
+    const bool failed = expr(inner, &value);
+    m_rollup_value = false;
+    if (failed) return true;
+    *out = "(CASE WHEN grouping(" + key + ") = 1 THEN NULL ELSE " + value +
+           " END)";
+    return false;
+  }
+  if (name == "grouping") {
+    // GROUPING(col, ...): DuckDB's grouping() of the same grouping keys (a
+    // bitmask, the first argument the high bit, as MySQL).
+    std::string keys;
+    for (unsigned i = 0; i < n; i++) {
+      std::string k;
+      if (rollup_key(args[i], &k)) return true;
+      keys += (keys.empty() ? "" : ", ") + k;
+    }
+    *out = "grouping(" + keys + ")";
     return false;
   }
   if (name == "str_to_date") {

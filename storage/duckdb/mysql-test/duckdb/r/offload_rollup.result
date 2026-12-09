@@ -1,0 +1,126 @@
+CREATE TABLE ru (id INT PRIMARY KEY, k VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+p VARCHAR(10) COLLATE utf8mb4_general_ci, j INT, e ENUM('z', 'a', 'm'),
+d DATE, amount DECIMAL(8,2), cat INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO ru VALUES
+(1, 'b', 'x', 2, 'a', '2024-01-05', 1.50, 1), (2, NULL, 'y ', 1, 'z', '2024-02-01', 2.00, 1),
+(3, 'a', 'x ', NULL, 'm', '2023-12-31', 3.25, 2), (4, 'B', 'Y', 1, 'a', '2024-01-20', 4.00, 2),
+(5, 'a', 'z', 1, NULL, NULL, 5.00, 1), (6, NULL, NULL, NULL, 'z', '2024-02-29', 6.75, 2),
+(7, 'c', 'x', 2, 'm', '2023-06-30', NULL, 1), (8, 'a', 'z', 3, 'a', '2024-03-01', 8.00, 2);
+CREATE TABLE rc (cat INT PRIMARY KEY, label VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO rc VALUES (1, 'one'), (2, 'two');
+ALTER TABLE ru SECONDARY_LOAD;
+ALTER TABLE rc SECONDARY_LOAD;
+# One and two levels on numbers and dates, without ORDER BY (MySQL's order)
+# SELECT j, SUM(amount) AS s, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP
+# SELECT j, cat, SUM(amount) AS s, MIN(d) AS first_d, MAX(amount) AS mx FROM ru GROUP BY ROLLUP(j, cat)
+# SELECT YEAR(d) AS y, MONTH(d) AS m, COUNT(*) AS n, AVG(amount) AS a FROM ru GROUP BY YEAR(d), MONTH(d) WITH ROLLUP
+# SELECT cat, j, d, COUNT(DISTINCT k) AS dk, SUM(amount) AS s FROM ru GROUP BY cat, j, d WITH ROLLUP
+# GROUPING() in the select list, HAVING and ORDER BY
+# SELECT j, cat, GROUPING(j) AS gj, GROUPING(cat) AS gc, GROUPING(j, cat) AS g, SUM(amount) AS s FROM ru GROUP BY j, cat WITH ROLLUP
+# SELECT cat, SUM(amount) AS s FROM ru GROUP BY cat WITH ROLLUP HAVING GROUPING(cat) = 1 OR SUM(amount) > 15
+# SELECT j, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP ORDER BY GROUPING(j) DESC, j DESC
+# SELECT IF(GROUPING(cat) = 1, 'total', CAST(cat AS CHAR)) AS label, SUM(amount) AS s FROM ru GROUP BY cat WITH ROLLUP
+# ORDER BY on the result: ties keep MySQL's order (a real NULL group before the total)
+# SELECT j, SUM(amount) AS s FROM ru GROUP BY j WITH ROLLUP ORDER BY j
+# SELECT cat, SUM(amount) AS s FROM ru GROUP BY cat WITH ROLLUP ORDER BY s DESC LIMIT 2
+# ENUM keys (sorted by index, as MySQL), a join, LIMIT
+# SELECT e, COUNT(*) AS n, SUM(amount) AS s FROM ru GROUP BY e WITH ROLLUP
+# SELECT rc.label, ru.j, SUM(ru.amount) AS s FROM ru JOIN rc ON rc.cat = ru.cat GROUP BY rc.label, ru.j WITH ROLLUP
+# SELECT j, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP LIMIT 3
+# _ci and PAD SPACE keys: 'b' / 'B' and 'x' / 'x ' roll up together (one spelling shown)
+# SELECT k, j, SUM(amount) AS s, GROUPING(k) AS gk FROM ru GROUP BY k, j WITH ROLLUP
+# SELECT p, COUNT(*) AS n FROM ru GROUP BY p WITH ROLLUP
+# Refused under STRICT: a grouped _ci string in the rollup rows; numbers still run
+SET SESSION duckdb_grouped_spelling = STRICT, use_secondary_engine = FORCED;
+SELECT k, COUNT(*) FROM ru GROUP BY k WITH ROLLUP;
+ERROR HY000: the DuckDB secondary engine cannot run this query: grouped_string_value_in_rollup
+SELECT j, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP;
+j	n
+NULL	2
+1	3
+2	2
+3	1
+NULL	8
+SET SESSION duckdb_grouped_spelling = DEFAULT, use_secondary_engine = ON;
+# CUBE and GROUPING SETS: MySQL 9.7 runs them only in a secondary engine
+# (error 6033 in the primary); the plugin refuses them for now (step 5b)
+SET SESSION use_secondary_engine = OFF;
+SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
+ERROR HY000: 'CUBE' is not supported
+SELECT j, cat, COUNT(*) FROM ru GROUP BY GROUPING SETS ((j), (cat));
+ERROR HY000: ' GROUPING_SETS' is not supported
+SET SESSION use_secondary_engine = FORCED;
+SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
+ERROR HY000: the DuckDB secondary engine cannot run this query: cube_or_grouping_sets
+SET SESSION use_secondary_engine = ON;
+DROP TABLE ru, rc;
+# Over a join (found by windmills_htap, 2026-12-08): MySQL may copy the
+# joined rows into a temporary table and hand plain columns, not the
+# rollup wrappers; the grouped columns are still NULL in the rollup rows
+CREATE TABLE rk (id INT PRIMARY KEY, loc INT, kind ENUM('residential', 'business', 'industry', 'public'),
+amount DECIMAL(8,2)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE rl (id INT PRIMARY KEY, region INT, name VARCHAR(20) COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb;
+INSERT INTO rl VALUES (1, 1, 'Málaga 1'), (2, 1, 'Bretagne 2'), (3, 2, 'malaga 3'), (4, 2, 'Kiruna 4');
+INSERT INTO rk VALUES
+(1, 1, 'residential', 10.00), (2, 1, 'business', 20.50), (3, 1, 'public', 5.25), (4, 1, 'residential', 1.00),
+(5, 2, 'industry', 100.00), (6, 2, 'business', 7.75), (7, 2, 'residential', 3.00), (8, 3, 'public', 8.00),
+(9, 3, 'residential', 2.50), (10, 3, 'industry', 50.00), (11, 4, 'business', 9.00), (12, 4, 'residential', 4.00),
+(13, 4, 'residential', 6.00), (14, 1, 'industry', 70.00), (15, 2, 'public', 11.00), (16, 3, 'business', 12.00);
+ALTER TABLE rk SECONDARY_LOAD;
+ALTER TABLE rl SECONDARY_LOAD;
+# SELECT rl.region, rk.loc, SUM(rk.amount) AS s, COUNT(DISTINCT rk.id) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.region, rk.loc WITH ROLLUP
+# SELECT rl.region, rl.name, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.region, rl.name WITH ROLLUP
+# ORDER BY a grouped ENUM: MySQL sorts the rollup's output, where it is a
+# string (NULL in the rollup rows), with or without a join
+# SELECT rl.region, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.region, rk.kind WITH ROLLUP ORDER BY rk.kind, rl.region
+# SELECT rl.name, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.name, rk.kind WITH ROLLUP ORDER BY n DESC, rl.name, rk.kind
+# SELECT kind, COUNT(*) AS n FROM rk GROUP BY kind WITH ROLLUP ORDER BY kind
+# SELECT loc, kind, SUM(amount) AS s FROM rk GROUP BY loc, kind WITH ROLLUP ORDER BY kind DESC, loc
+# An ENUM key over a join without ORDER BY: when MySQL copies the rows its
+# order depends on the plan (by index or by string): refused then, the
+# result is InnoDB's either way
+SET SESSION use_secondary_engine = OFF;
+SELECT rk.loc, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rk.loc, rk.kind WITH ROLLUP;
+loc	kind	n
+1	residential	2
+1	business	1
+1	industry	1
+1	public	1
+1	NULL	5
+2	residential	1
+2	business	1
+2	industry	1
+2	public	1
+2	NULL	4
+3	residential	1
+3	business	1
+3	industry	1
+3	public	1
+3	NULL	4
+4	residential	2
+4	business	1
+4	NULL	3
+NULL	NULL	16
+SET SESSION use_secondary_engine = ON;
+SELECT rk.loc, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rk.loc, rk.kind WITH ROLLUP;
+loc	kind	n
+1	residential	2
+1	business	1
+1	industry	1
+1	public	1
+1	NULL	5
+2	residential	1
+2	business	1
+2	industry	1
+2	public	1
+2	NULL	4
+3	residential	1
+3	business	1
+3	industry	1
+3	public	1
+3	NULL	4
+4	residential	2
+4	business	1
+4	NULL	3
+NULL	NULL	16
+DROP TABLE rk, rl;
