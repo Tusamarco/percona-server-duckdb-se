@@ -26,9 +26,11 @@
 
 #include "mysqld_error.h"
 #include "sql/join_optimizer/access_path.h"
+#include "sql/join_optimizer/materialize_path_parameters.h"
 #include "sql/join_optimizer/walk_access_paths.h"
 #include "sql/sql_class.h"
 #include "sql/sql_optimizer.h"
+#include "sql/temp_table_param.h"
 #include "storage/duckdb/duckdb_collation.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
@@ -269,6 +271,59 @@ bool Generator::grouped_expression(Item *item, std::string *out) {
   return false;
 }
 
+// The expression the server copies into the temporary-table column of f
+// (DWL#9 7c, gaps G4 to G6 found by windmills_htap): MySQL computes some
+// expressions into a temporary table (STREAM before a sort, a window's
+// frame buffer, MATERIALIZE) and hands the following steps a column of it.
+// Each such table's Temp_table_param lists the copies (items_to_copy: the
+// expression and its result field); we look in the plans of this block and
+// the enclosing ones. nullptr when the column is not a copy (the caller
+// refuses).
+Item *Generator::temp_table_source(const Item_field *f) {
+  if (f->field == nullptr) return nullptr;
+  Item *found = nullptr;
+  auto look = [&](const Temp_table_param *p) {
+    if (found != nullptr || p == nullptr || p->items_to_copy == nullptr)
+      return;
+    for (const Func_ptr &fp : *p->items_to_copy)
+      if (fp.result_field() == f->field && fp.func() != nullptr &&
+          fp.func()->real_item() != f) {
+        found = fp.func();
+        return;
+      }
+  };
+  for (const Block *b = m_block; b != nullptr && found == nullptr;
+       b = b->parent) {
+    if (b->qb == nullptr || b->qb->join == nullptr ||
+        b->qb->join->root_access_path() == nullptr)
+      continue;
+    WalkAccessPaths(b->qb->join->root_access_path(), b->qb->join,
+                    WalkAccessPathPolicy::ENTIRE_TREE,
+                    [&](const AccessPath *p, const JOIN *) {
+                      switch (p->type) {
+                        case AccessPath::STREAM:
+                          look(p->stream().temp_table_param);
+                          break;
+                        case AccessPath::WINDOW:
+                          look(p->window().temp_table_param);
+                          break;
+                        case AccessPath::TEMPTABLE_AGGREGATE:
+                          look(p->temptable_aggregate().temp_table_param);
+                          break;
+                        case AccessPath::MATERIALIZE:
+                          for (const auto &op :
+                               p->materialize().param->m_operands)
+                            look(op.temp_table_param);
+                          break;
+                        default:
+                          break;
+                      }
+                      return found != nullptr;
+                    });
+  }
+  return found;
+}
+
 bool Generator::expr(Item *item, std::string *out) {
   item = item->real_item();
   if (!m_block->marker_sql.empty()) {
@@ -341,6 +396,12 @@ bool Generator::expr(Item *item, std::string *out) {
         // reads it after GROUP BY (SUM(SUM(x)) OVER ...): the aggregate.
         if (Item_sum *agg = grouped_aggregate(f); agg != nullptr)
           return aggregate(agg, out);
+        // An expression the server computed into its temporary table (a
+        // window's argument over a join, an aggregate's argument in rows
+        // copied before a ROLLUP, a window function used twice): that
+        // expression (DWL#9 7c).
+        if (Item *src = temp_table_source(f); src != nullptr)
+          return expr(src, out);
       }
       if (f->field == nullptr || owner == nullptr)
         return refuse(std::string("outer_or_other_table_column:") +

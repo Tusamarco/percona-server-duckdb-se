@@ -36,7 +36,7 @@ InnoDB today.
 | 9 | DATE_FORMAT week codes and comparisons with constants | low | GA | |
 | 10 | UPPER / LOWER, ASCII, REGEXP, WEEK, SOUNDEX, FORMAT | low | GA | case mapping and regex engines differ |
 | 11 | Recursive CTEs, JSON_TABLE, JSON and spatial functions | low | GA | |
-| 12 | Unsigned subtraction, EXP / POW overflow errors, RAND | low | GA | MySQL raises errors DuckDB does not |
+| 12 | Unsigned subtraction, EXP / POW overflow errors, RAND | low | GA | MySQL raises errors DuckDB does not; **unsigned subtraction done with 7a (2026-12-09)** |
 | 13 | Columns functionally dependent on the GROUP BY columns, shown without an aggregate (`GROUP BY w_id` showing `w_ytd`) | high | Beta | **done 2026-12-02**: found by the sysbench-tpcc duckdb_check (TPC-C checks 8 and 9 were refused with a DuckDB binder error) |
 
 Each item: translated exactly or refused with a reason; the offload
@@ -856,6 +856,29 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   SET in ORDER BY is refused (`enum_order_in_rollup`). Seven more
   queries in `offload_rollup` (joins, ENUM ORDER BY, the refused shape
   compared with InnoDB).
+
+### Step 7c (expressions in MySQL's temporary tables) as implemented (2026-12-10)
+
+- MySQL computes some expressions into a temporary table and hands the
+  next steps a column of it: the rows copied (STREAM) before a ROLLUP's
+  sort, a window's input over a join, a window function's result used
+  twice in one expression. The generator traced back only plain columns
+  (`source_column()`); such a column was refused
+  (`outer_or_other_table_column`).
+- `temp_table_source()` (new): walks the access paths of the block and
+  of the enclosing ones (STREAM, WINDOW, TEMPTABLE_AGGREGATE,
+  MATERIALIZE operands) and looks the column up in each
+  `Temp_table_param::items_to_copy` (expression, result field); the
+  expression is printed in its place. Used by `expr()` after the plain
+  column and grouped-aggregate traces, and by `weight_expr()`. A column
+  it cannot find stays refused.
+- Test `offload_temp_expr` (new); the minimal forms of G4 to G6 and the
+  benchmark's reports cq2 (G4), a8 (G5) and m3 (G6) compared on the
+  release build.
+- windmills_htap after 7a to 7c (small set, release build): 25 of 25
+  requests and reports identical to InnoDB (cq2 and a4 with an ORDER BY
+  naming their ENUM key, the ROLLUP-over-join rule); DuckDB 0.02 to
+  0.13 s, InnoDB up to 3.3 s on the larger reports.
 
 ### Step 7b (simple CASE on an ENUM / SET) as implemented (2026-12-09)
 

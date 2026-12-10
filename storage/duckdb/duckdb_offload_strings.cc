@@ -210,6 +210,9 @@ bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
     // from.
     if (Item_field *src = source_column(f); src != nullptr)
       return weight_expr(src, cs, out);
+    // An expression copied into a temporary table (DWL#9 7c).
+    if (Item *src = temp_table_source(f); src != nullptr)
+      return weight_expr(src, cs, out);
     return refuse("outer_or_other_table_column");
   }
   const TableInfo &ti = m_info[f->field->table];

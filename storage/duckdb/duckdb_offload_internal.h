@@ -171,6 +171,7 @@ class Generator {
   bool group_concat(Item_sum *s, std::string *out);
   bool rollup_key(Item *item, std::string *key);
   bool unsigned_minus(Item_func *fn, std::string *out);
+  Item *temp_table_source(const Item_field *f);
   bool interval_sql(Item *value, interval_type unit, std::string *out,
                     bool *null_interval);
   bool window_over(const Window *w, bool with_frame, std::string *out);
