@@ -1,0 +1,26 @@
+CREATE TABLE te (id INT PRIMARY KEY,
+e ENUM('residential', 'business', 'industry', 'public') COLLATE utf8mb4_0900_ai_ci,
+s SET('a', 'b', 'c'), eb ENUM('x', 'X ', 'y') COLLATE utf8mb4_bin,
+v VARCHAR(20) COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb;
+INSERT INTO te VALUES (1, 'residential', 'a', 'x', 'Residential'), (2, 'business', 'a,b', 'X ', 'BUSINESS'),
+(3, 'industry', NULL, 'y', 'industry'), (4, 'public', 'c', NULL, NULL), (5, NULL, '', 'x', 'public');
+ALTER TABLE te SECONDARY_LOAD;
+# String WHEN values: the text under the collation
+# SELECT id, CASE e WHEN 'INDUSTRY' THEN 1 WHEN 'business ' THEN 2 ELSE 0 END AS a, CASE e WHEN 'résidential' THEN 'accent' END AS b, CASE e WHEN NULL THEN 'n' ELSE 'x' END AS c FROM te ORDER BY id
+# SELECT id, CASE s WHEN 'a,b' THEN 'ab' WHEN 'c' THEN 'c' ELSE '-' END AS a, CASE eb WHEN 'X' THEN 'bigX' WHEN 'x' THEN 'smallx' END AS b, CASE eb WHEN 'X ' THEN 'bigX' ELSE 'no' END AS c FROM te ORDER BY id
+# SELECT SUM(CASE e WHEN 'industry' THEN 10 WHEN 'public' THEN 1 ELSE 0 END) AS s, COUNT(CASE e WHEN 'Business' THEN 1 END) AS n FROM te
+# Integer WHEN values: the index / bitmask
+# SELECT id, CASE e WHEN 3 THEN 'three' WHEN 1 THEN 'one' END AS a, CASE s WHEN 3 THEN 'ab' WHEN 0 THEN 'empty' END AS b FROM te ORDER BY id
+# After GROUP BY: a dependent column compared under its collation
+# SELECT id, CASE e WHEN 'INDUSTRY' THEN 1 ELSE 0 END AS a, v = 'INDUSTRY' AS b, CASE v WHEN 'business' THEN 1 ELSE 0 END AS c, COUNT(*) AS n FROM te GROUP BY id ORDER BY id
+# SELECT id, v FROM te GROUP BY id HAVING v = 'BUSINESS' ORDER BY id
+# Refused: mixed WHEN values, an ENUM as the result
+# SELECT id, CASE e WHEN 'industry' THEN 'i' WHEN 2 THEN 'two' END FROM te ORDER BY id
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, CASE e WHEN 'industry' THEN 'i' WHEN 2 THEN 'two' END FROM te ORDER BY id;
+Got one of the listed errors
+# SELECT id, CASE e WHEN 'Industry' THEN e ELSE 'other' END FROM te ORDER BY id
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, CASE e WHEN 'Industry' THEN e ELSE 'other' END FROM te ORDER BY id;
+Got one of the listed errors
+DROP TABLE te;

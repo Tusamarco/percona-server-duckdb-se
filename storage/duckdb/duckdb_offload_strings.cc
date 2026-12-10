@@ -222,6 +222,13 @@ bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
     return refuse(std::string("collation:") + f->field_name + " (" +
                   cs->m_coll_name + ", copy without weights: reload it)");
   *out = ti.alias + "." + quote_ident(std::string(kWeightPrefix) + name);
+  // After GROUP BY, a column neither grouped nor in an aggregate depends on
+  // the group (ONLY_FULL_GROUP_BY): its weight is the same in every row of
+  // the group, which DuckDB wants as any_value() (found with DWL#9 7b,
+  // 2026-12-09: `GROUP BY id` then `v = 'X'` on a _ci column).
+  if (owner == m_block && m_block->post_group && m_block->agg_depth == 0 &&
+      m_block->grouped.count(f->field) == 0)
+    *out = "any_value(" + *out + ")";
   return false;
 }
 

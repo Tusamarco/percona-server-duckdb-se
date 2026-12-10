@@ -1557,7 +1557,14 @@ bool Generator::special_args(Item_func *fn) {
       break;
   }
   Item **args = fn->arguments();
+  // Simple CASE on an ENUM / SET column (DWL#9 7b): the operand compares
+  // with each WHEN value (the CASE_FUNC branch of function()); its THEN /
+  // ELSE values still follow the rule below.
+  int case_operand = -1;
+  if (fn->functype() == Item_func::CASE_FUNC)
+    case_operand = down_cast<Item_func_case *>(fn)->get_first_expr_num();
   for (unsigned i = 0; i < fn->argument_count(); i++) {
+    if (static_cast<int>(i) == case_operand) continue;
     const SpecialColumn k = special_column(args[i]->real_item());
     // LIKE on ENUM / SET matches the string value, as stored.
     if (k == SpecialColumn::OTHER && fn->functype() == Item_func::LIKE_FUNC &&
@@ -1877,6 +1884,41 @@ bool Generator::function(Item_func *fn, std::string *out) {
         // Simple CASE compares the operand with each WHEN value: numbers and
         // strings (no conversion rules to reproduce).
         Item *op = args[first]->real_item();
+        const SpecialColumn k = special_column(op);
+        if (k != SpecialColumn::NONE) {
+          // An ENUM / SET column (DWL#9 7b): with string WHEN values MySQL
+          // compares its text under the CASE's collation (the string path
+          // below); with integer constants its index / bitmask. Mixed WHEN
+          // values (MySQL compares each by its own type) are refused, as
+          // are other special columns (TIME, YEAR, BIT).
+          if (k != SpecialColumn::OTHER || op->is_temporal())
+            return refuse("simple_case_on_special_column");
+          bool strings = true, ints = true;
+          for (unsigned i = 0; i < pairs; i++) {
+            Item *w = args[2 * i]->real_item();
+            strings = strings && is_string(w);
+            ints = ints && w->type() == Item::INT_ITEM;
+          }
+          if (ints && !strings) {
+            std::string idx;
+            if (enum_index(op, &idx)) return true;
+            text += " " + idx;
+            for (unsigned i = 0; i < pairs; i++) {
+              std::string w, t;
+              if (expr(args[2 * i], &w) || expr(args[2 * i + 1], &t))
+                return true;
+              text += " WHEN " + w + " THEN " + t;
+            }
+            if (els >= 0) {
+              std::string e;
+              if (expr(args[els], &e)) return true;
+              text += " ELSE " + e;
+            }
+            *out = text + " END)";
+            return false;
+          }
+          if (!strings) return refuse("simple_case_types");
+        }
         if (op->is_temporal()) return refuse("simple_case_on_temporal");
         for (unsigned i = 0; i < pairs; i++)
           if (is_string(op) != is_string(args[2 * i]->real_item()))

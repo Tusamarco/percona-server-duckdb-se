@@ -857,6 +857,28 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   queries in `offload_rollup` (joins, ENUM ORDER BY, the refused shape
   compared with InnoDB).
 
+### Step 7b (simple CASE on an ENUM / SET) as implemented (2026-12-09)
+
+- Measured on InnoDB: string WHEN values compare the ENUM / SET text under
+  the CASE's collation (`'INDUSTRY'` matches `industry` under `_ai_ci`,
+  `'business '` does not under NO PAD, `'X'` matches `'X '` under the
+  PAD SPACE `utf8mb4_bin`); integer WHEN values compare the index /
+  bitmask; mixed WHEN values compare each by its own type.
+- `special_args()`: the operand of a simple CASE is left to the CASE
+  branch. `function()` CASE_FUNC: an ENUM / SET operand with string WHEN
+  values goes through the existing string path (keys under
+  `compare_collation()`); with integer constants it is printed as
+  `CASE <index> WHEN n ...` (`enum_index()`). Mixed WHEN values, other
+  special columns (TIME, YEAR, BIT) as operand and an ENUM / SET as a
+  THEN / ELSE value stay refused.
+- Found on the way: after GROUP BY, a column that depends on the group (a
+  primary key grouped) compared under a weight collation printed its
+  weight column bare, a DuckDB binder error (a refusal: InnoDB answered),
+  also for VARCHAR. `weight_expr()` now wraps it in `any_value()` (the
+  weights are equal within the group). PAD SPACE keys already worked.
+- Test `offload_case_enum` (new). windmills_htap cq1 and c3: identical to
+  InnoDB (c3 0.085 s against 2.2 s, small set).
+
 ### Step 7a (YEAR as a number) as implemented (2026-12-09)
 
 Agreed 2026-12-09 (G2, G3 below, and the subtraction rule).

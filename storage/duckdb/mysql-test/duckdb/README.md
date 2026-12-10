@@ -68,6 +68,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_string_expr_ci` | DWL-09 2b: string expressions under non-binary collations through `mysql_weight()` (MySQL's weight computed in DuckDB), 30 queries against InnoDB: comparisons with constants and columns, a join on an expression, IN, BETWEEN, ORDER BY, GROUP BY counts and values, HAVING, COUNT(DISTINCT), MIN / MAX, simple CASE, IN / NOT IN subqueries (NULL, correlated); a group with two spellings refused (2026-12-01) |
 | `offload_grouped_char` | grouped CHAR under binary collations shown in a join (exact); VARCHAR and _ci refused; PAD_CHAR_TO_FULL_LENGTH refused (41) |
 | `offload_functions` | functions reviewed against DuckDB: date, number and string functions with edge values; the refused ones (42) |
+| `offload_case_enum` | DWL-09 7b: simple CASE on ENUM / SET against InnoDB (string WHEN values under the collation, integer ones on the index / bitmask), dependent `_ci` columns after GROUP BY; mixed WHEN types and an ENUM result refused (2026-12-09) |
 | `offload_year` | DWL-09 7a: YEAR columns and YEAR() as numbers against InnoDB (arithmetic, CAST, CONCAT, set operations zero-filled), unsigned subtraction below 0: InnoDB's error 1690 under ON, refusal under FORCED, error 1690 under FULL (2026-12-09) |
 | `offload_yb` | YEAR and BIT: load, applier, results (YEAR columns zero-filled, BIT as bytes), unsigned arithmetic, refusals (36) |
 | `offload_refusals` | the refusal lists `project_duckdb/offload_queries/duckdb_offload_*_refusals.sql` |
