@@ -125,11 +125,14 @@ SET SESSION duckdb_grouped_spelling = STRICT;
 --error ER_SECONDARY_ENGINE_PLUGIN
 SELECT a.g, GROUP_CONCAT(b.n) FROM gc a JOIN gc b ON b.g = a.g GROUP BY a.g ORDER BY a.g;
 SET SESSION duckdb_grouped_spelling = DEFAULT;
---echo # Refused: the same table joined to itself, a column of both copies in the
---echo # aggregate (the server's temporary column does not say which copy)
---error ER_SECONDARY_ENGINE_PLUGIN
-SELECT a.g, GROUP_CONCAT(b.n ORDER BY b.n, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g;
 SET SESSION use_secondary_engine = ON;
+--echo # The same table joined to itself, a column of both copies in the
+--echo # aggregate: the server's temporary column traced to its expression
+--echo # (DWL#9 7c; refused before)
+--let $query= SELECT a.g, GROUP_CONCAT(b.n ORDER BY b.n, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g
+--source ../include/duckdb_compare.inc
+--let $query= SELECT a.g, GROUP_CONCAT(a.n, '-', b.n ORDER BY a.id, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g
+--source ../include/duckdb_compare.inc
 DROP TABLE gc;
 
 DROP TABLE ag;

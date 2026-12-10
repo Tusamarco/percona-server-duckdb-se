@@ -100,12 +100,13 @@ SELECT g, GROUP_CONCAT(DISTINCT n ORDER BY id) FROM gc GROUP BY g ORDER BY g;
 ERROR HY000: the DuckDB secondary engine cannot run this query: group_concat_distinct_order
 SET SESSION duckdb_grouped_spelling = STRICT;
 SELECT a.g, GROUP_CONCAT(b.n) FROM gc a JOIN gc b ON b.g = a.g GROUP BY a.g ORDER BY a.g;
-ERROR HY000: the DuckDB secondary engine cannot run this query: outer_or_other_table_column:gc.n
+ERROR HY000: the DuckDB secondary engine cannot run this query: group_concat_order
 SET SESSION duckdb_grouped_spelling = DEFAULT;
-# Refused: the same table joined to itself, a column of both copies in the
-# aggregate (the server's temporary column does not say which copy)
-SELECT a.g, GROUP_CONCAT(b.n ORDER BY b.n, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g;
-ERROR HY000: the DuckDB secondary engine cannot run this query: outer_or_other_table_column:gc.n
 SET SESSION use_secondary_engine = ON;
+# The same table joined to itself, a column of both copies in the
+# aggregate: the server's temporary column traced to its expression
+# (DWL#9 7c; refused before)
+# SELECT a.g, GROUP_CONCAT(b.n ORDER BY b.n, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g
+# SELECT a.g, GROUP_CONCAT(a.n, '-', b.n ORDER BY a.id, b.id) FROM gc a JOIN gc b ON b.g = a.g AND b.id <> a.id GROUP BY a.g ORDER BY a.g
 DROP TABLE gc;
 DROP TABLE ag;
