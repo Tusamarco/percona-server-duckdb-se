@@ -1862,8 +1862,57 @@ bool Generator::function(Item_func *fn, std::string *out) {
       // MySQL rounds half to even. TRUNCATE is not translated.
       if (name != "round") return refuse("truncate");
       if (fn->result_type() == REAL_RESULT ||
-          args[0]->result_type() == REAL_RESULT)
-        return refuse("round_of_double");
+          args[0]->result_type() == REAL_RESULT) {
+        // ROUND of a DOUBLE (DWL#9, 2026-12-11): MySQL's my_double_round(),
+        // rint(v * 10^d) / 10^d, rint rounding half to even. rint is
+        // written with exact operations (x - trunc(x), x / 2, 2 * y are
+        // exact on doubles), not with DuckDB's own rounding functions:
+        // a .5 fraction goes to the even neighbour, 2 * round(x / 2),
+        // any other to the nearest, round(x). 10^d is the double literal
+        // 1e<d>, as MySQL's table of powers.
+        longlong dec = 0;
+        bool dec_unsigned = false;
+        if (n > 1) {
+          if (is_constant(args[1]) && args[1]->is_null()) {
+            *out = "CAST(NULL AS DOUBLE)";
+            return false;
+          }
+          if (!is_constant(args[1]) || args[1]->result_type() != INT_RESULT)
+            return refuse("round_digits_not_constant");
+          dec = args[1]->val_int();
+          dec_unsigned = args[1]->unsigned_flag;
+        }
+        std::string a;
+        if (numeric(args[0], &a)) return true;
+        const std::string v = "CAST(" + a + " AS DOUBLE)";
+        auto rint = [](const std::string &x) {
+          return "(CASE WHEN abs(" + x + " - trunc(" + x +
+                 ")) = 0.5 THEN 2 * round(" + x + " / 2) ELSE round(" + x +
+                 ") END)";
+        };
+        const bool negative = dec < 0 && !dec_unsigned;
+        if (negative && dec <= -309) {
+          *out = "(CASE WHEN " + v + " IS NULL THEN NULL ELSE 0.0::DOUBLE END)";
+          return false;
+        }
+        const unsigned long long abs_dec =
+            negative ? static_cast<unsigned long long>(-dec)
+                     : static_cast<unsigned long long>(dec);
+        if (!negative && abs_dec >= 309) {
+          // 10^d is infinite: MySQL returns the value as it is.
+          *out = v;
+          return false;
+        }
+        const std::string p = "1e" + std::to_string(abs_dec);
+        if (negative) {
+          *out = "(" + rint("(" + v + " / " + p + ")") + " * " + p + ")";
+        } else {
+          const std::string m = "(" + v + " * " + p + ")";
+          *out = "(CASE WHEN isfinite(" + m + ") THEN " + rint(m) + " / " + p +
+                 " ELSE " + v + " END)";
+        }
+        return false;
+      }
       std::string a;
       if (numeric(args[0], &a)) return true;
       if (n == 1) {

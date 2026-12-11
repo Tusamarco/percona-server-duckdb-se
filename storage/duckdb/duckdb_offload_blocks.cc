@@ -648,6 +648,10 @@ bool Generator::table_ref(Table_ref *tr, std::string *out) {
     m_lateral_keys = keys;
     std::string sql;
     // Columns of weight collations carry their weights when they can.
+    // A simple block also exports the index of its ENUM / SET columns:
+    // MySQL's copy keeps the ENUM type, so an ORDER BY outside sorts by
+    // the index (measured 2026-12-11).
+    if (unit->is_simple()) m_index_out = &ti.indexes;
     const bool failed =
         unit->is_simple()
             ? block_sql(unit->first_query_block(), &names, nullptr, &sql,
@@ -1290,11 +1294,12 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
                           const std::string *from_sql,
                           std::set<std::string> *weights_out,
                           bool weights_required) {
+  // Only this block exports index columns (not its subqueries).
+  std::set<std::string> *const index_out = m_index_out;
+  m_index_out = nullptr;
   if (qb->active_options() & OPTION_FOUND_ROWS)
     return refuse("sql_calc_found_rows");
-  // ROLLUP (DWL#9 item 5). CUBE and GROUPING SETS: MySQL 9.7 runs them
-  // only in a secondary engine (error 6033 in the primary); not translated
-  // yet (step 5b).
+  // ROLLUP (DWL#9 item 5), CUBE and GROUPING SETS (5b).
   if (qb->olap != UNSPECIFIED_OLAP_TYPE && qb->olap != ROLLUP_TYPE &&
       qb->olap != CUBE_TYPE && qb->olap != GROUPING_SETS_TYPE)
     return refuse("unknown_olap_type");
@@ -1688,6 +1693,23 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
           return true;
         } else {
           *m_reason = saved_reason;  // best effort: no weight for it
+        }
+      }
+      // A plain ENUM / SET column carries its index (min() when grouped),
+      // for ORDER BY outside (best effort: without it that ORDER BY is
+      // refused).
+      if (index_out != nullptr && targets == nullptr &&
+          special_column(item->real_item()) == SpecialColumn::OTHER &&
+          down_cast<Item_field *>(item->real_item())->field->real_type() !=
+              MYSQL_TYPE_TIME2) {
+        std::string idx;
+        const std::string saved_reason = *m_reason;
+        if (!enum_index(item, &idx)) {
+          value += ", " + idx + " AS " +
+                   quote_ident(std::string(kIndexPrefix) + (*names)[col]);
+          index_out->insert((*names)[col]);
+        } else {
+          *m_reason = saved_reason;
         }
       }
     }

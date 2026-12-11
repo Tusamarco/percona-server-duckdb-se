@@ -39,10 +39,9 @@ Got one of the listed errors
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, CONCAT(e, '!') FROM et ORDER BY id;
 Got one of the listed errors
+# An ENUM of a derived table ordered outside: by its index (the derived
+# table exports it, 2026-12-11; refused before)
 # SELECT x.e FROM (SELECT e FROM et WHERE id < 10 LIMIT 100) x ORDER BY x.e
-SET SESSION use_secondary_engine = FORCED;
-SELECT x.e FROM (SELECT e FROM et WHERE id < 10 LIMIT 100) x ORDER BY x.e;
-Got one of the listed errors
 # LIKE on the SET value under its collation: mysql_like() (DWL#9 2a)
 # SELECT id FROM et WHERE s LIKE '%green%' ORDER BY id
 # DISTINCT on an ENUM under a PAD SPACE collation: on its PAD SPACE key

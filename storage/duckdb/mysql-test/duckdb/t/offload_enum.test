@@ -82,8 +82,10 @@
 --source ../include/duckdb_refused.inc
 --let $query= SELECT id, CONCAT(e, '!') FROM et ORDER BY id
 --source ../include/duckdb_refused.inc
+--echo # An ENUM of a derived table ordered outside: by its index (the derived
+--echo # table exports it, 2026-12-11; refused before)
 --let $query= SELECT x.e FROM (SELECT e FROM et WHERE id < 10 LIMIT 100) x ORDER BY x.e
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --echo # LIKE on the SET value under its collation: mysql_like() (DWL#9 2a)
 --let $query= SELECT id FROM et WHERE s LIKE '%green%' ORDER BY id
 --source ../include/duckdb_compare.inc

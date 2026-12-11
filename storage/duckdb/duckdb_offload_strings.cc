@@ -128,6 +128,17 @@ bool Generator::enum_index(Item *item, std::string *out) {
     return refuse("enum_index");
   const Field *f = down_cast<Item_field *>(e)->field;
   const auto info = m_info.find(f->table);
+  // A derived table's column that carries its index (block_sql()).
+  if (info != m_info.end() && info->second.derived &&
+      info->second.indexes.count(f->field_name) != 0 &&
+      m_block->tables.count(f->table) != 0) {
+    const std::string col = info->second.alias + "." +
+                            quote_ident(std::string(kIndexPrefix) +
+                                        f->field_name);
+    *out = m_block->post_group && m_block->agg_depth == 0 ? "min(" + col + ")"
+                                                          : col;
+    return false;
+  }
   if (info == m_info.end() || info->second.derived ||
       info->second.positional || info->second.scalar ||
       m_block->tables.count(f->table) == 0)

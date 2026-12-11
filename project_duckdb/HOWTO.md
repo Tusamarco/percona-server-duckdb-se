@@ -670,7 +670,7 @@ otherwise it runs on InnoDB:
   LIKE code run inside DuckDB, since DWL-09 step 2a; patterns with more
   than 256 `%` stay on InnoDB), IS [NOT] NULL, AND, OR, NOT; `+ - *`, `/` on DOUBLE
   values and exact division of integers and decimals (as MySQL, with
-  div_precision_increment), DIV, MOD, ABS, ROUND (not of DOUBLE); CASE, IF,
+  div_precision_increment), DIV, MOD, ABS, ROUND (of a DOUBLE too since 2026-12-11: MySQL's half-to-even rounding of v * 10^d); CASE, IF,
   IFNULL, COALESCE,
   NULLIF; YEAR, MONTH, DAYOFMONTH, DAYOFYEAR, QUARTER, DAYOFWEEK, WEEKDAY,
   HOUR, MINUTE, SECOND, DATE of DATE and DATETIME columns; and the
@@ -1282,7 +1282,7 @@ They are offloaded with MySQL's results; what is not translated is refused
 | YEAR | comparisons (constants as MySQL reads them: `y = 5` is 2005, `y = '0'` 2000, `y = 0` 0000), GROUP BY, ORDER BY, MIN/MAX; arithmetic on a YEAR column and on YEAR() (`y + 1`, `YEAR(d) - YEAR(e)`, `/`, `DIV`, `%`, unary minus; subtraction below 0, see below); CAST to SIGNED, UNSIGNED, DECIMAL, DOUBLE, CHAR and CONCAT; a YEAR column of a set operation (since DWL-09 7a, 2026-12-09); a YEAR column is shown `0000` (also as text: `CAST(y AS CHAR)`, `CONCAT(y, '')`), an expression such as `MAX(y)` or `YEAR(d)` as `0`, as MySQL does | string contexts (`LIKE`, `IF(..., y, 'x')`), `CAST(... AS YEAR)` |
 | BIT | comparisons with numbers and `b'..'` / `0x..` literals, `b + 0`, MIN/MAX (sent as bytes), GROUP BY, ORDER BY | `b64 + 1` (may pass 2^64-1), `b + 0.5`, `HEX(b)`, `BIN(b)`, string contexts |
 | TIME | comparisons with TIME columns and constants (`'12:30:45'`, `123045`, `'1 02:00:00'`, `12.5` converted to TIME as MySQL does), BETWEEN, IN, GROUP BY, ORDER BY, MIN/MAX, COUNT(DISTINCT); negative values and more than 24 hours | SUM/AVG and `t + 0` (MySQL uses the number HHMMSS), comparison with DATETIME, `HOUR()` and other functions, TIME expressions in the result (`IFNULL(t, ...)`) |
-| ENUM, SET | string comparisons with the column collation (`e = 'MEDIUM'` on `_ci`), IN, BETWEEN, LIKE (every collation), MIN/MAX (by string, as MySQL), GROUP BY, COUNT(DISTINCT); `ORDER BY e` sorts by the element position, `e = 2`, `e + 0`, `s * 2` use the index / bitmask; simple CASE (`CASE e WHEN 'industry' THEN ...` compares the text under the collation, `CASE e WHEN 3 THEN ...` the index; since DWL-09 7b, 2026-12-09) | SUM, `FIND_IN_SET`, `CONCAT`, ORDER BY an ENUM of a materialized derived table, the existing collation rules (DISTINCT on `_ci` and PAD SPACE), a simple CASE mixing string and number WHEN values, an ENUM / SET as a CASE result |
+| ENUM, SET | string comparisons with the column collation (`e = 'MEDIUM'` on `_ci`), IN, BETWEEN, LIKE (every collation), MIN/MAX (by string, as MySQL), GROUP BY, COUNT(DISTINCT); `ORDER BY e` sorts by the element position (also for a column of a derived table or CTE, since 2026-12-11), `e = 2`, `e + 0`, `s * 2` use the index / bitmask; simple CASE (`CASE e WHEN 'industry' THEN ...` compares the text under the collation, `CASE e WHEN 3 THEN ...` the index; since DWL-09 7b, 2026-12-09) | SUM, `FIND_IN_SET`, `CONCAT`, ORDER BY an ENUM computed by an expression in a derived table (`MIN(e)`), the existing collation rules (DISTINCT on `_ci` and PAD SPACE), a simple CASE mixing string and number WHEN values, an ENUM / SET as a CASE result |
 
 Unsigned arithmetic (`+`, `*`) is offloaded only when it cannot leave
 0..2^64-1 (unsigned columns and non-negative constants whose largest values

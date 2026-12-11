@@ -34,8 +34,9 @@ SET SESSION duckdb_grouped_spelling = STRICT;
 --source ../include/duckdb_refused.inc
 --let $query= SELECT id, EXP(amount / 100) FROM p6 WHERE id <= 5 ORDER BY id
 --source ../include/duckdb_refused.inc
+--echo # ROUND of a DOUBLE: MySQL's rounding since 2026-12-11 (offload_round_enum)
 --let $query= SELECT id, ROUND(price) FROM p6 WHERE id <= 5 ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --echo # Unsigned subtraction: checked in DuckDB since DWL#9 7a (offload_year)
 --let $query= SELECT id, u - 1 FROM p6 WHERE id <= 5 ORDER BY id
 --source ../include/duckdb_compare.inc

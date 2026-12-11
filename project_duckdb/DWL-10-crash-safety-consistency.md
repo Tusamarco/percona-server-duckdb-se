@@ -1,6 +1,6 @@
 # DWL#10: Crash safety and consistency check
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: planned (created 2026-11-28; requirements 4-7 added 2026-12-11) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -33,6 +33,32 @@ consistency command (design document, "Production readiness": missing).
    blocking writes for long.
 3. A divergence found by the command can be repaired (reload of the table
    or of the differing ranges; history: live rows only).
+
+Added 2026-12-11 (Marco, after a reviewer's comment: "in MySQL the main
+concern is transaction synchronization between two engines; with the
+binary log DUCKDB_SE may lose the latest updates on a highly loaded
+server while InnoDB stays true; tests would encourage users"). The design
+claims the copy is never wrong, only behind: InnoDB commits first, the
+applier follows the binary log in order, the applied position is
+committed with the data. These tests prove it, and users can run them:
+
+4. Kill -9 loop under load (release build): windmills_htap writers and
+   reporters for hours, mysqld killed every N minutes (random stage);
+   after each restart and catch-up, `duckdb_check` (row counts, every
+   report against InnoDB, archived rows against the tagged purges) finds
+   no difference. The applied position never goes backwards nor skips a
+   transaction.
+5. Lag, measured and published: the applier lag over time under rising
+   write load (writer threads, batch settings), and the guarantee that a
+   read with `duckdb_offload_wait_applied = ON` never sees data older
+   than the session's last commit (InnoDB answers on timeout; FULL scope
+   waits).
+6. Binary log purged while the copy lags: the gap is detected
+   (`duckdb_apply_gap_action`), the copy is marked stale and no query is
+   answered from it; reload restores it. No silent loss.
+7. A script users can run: a `crash_loop` command (or wrapper) in
+   windmills_htap that drives 4 and prints a verdict, documented in its
+   README and the HOWTO.
 
 ## Dependent Tasks
 

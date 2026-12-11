@@ -14,10 +14,8 @@ Got one of the listed errors
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, EXP(amount / 100) FROM p6 WHERE id <= 5 ORDER BY id;
 Got one of the listed errors
+# ROUND of a DOUBLE: MySQL's rounding since 2026-12-11 (offload_round_enum)
 # SELECT id, ROUND(price) FROM p6 WHERE id <= 5 ORDER BY id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id, ROUND(price) FROM p6 WHERE id <= 5 ORDER BY id;
-Got one of the listed errors
 # Unsigned subtraction: checked in DuckDB since DWL#9 7a (offload_year)
 # SELECT id, u - 1 FROM p6 WHERE id <= 5 ORDER BY id
 # SELECT DISTINCT b4 FROM p6 ORDER BY b4

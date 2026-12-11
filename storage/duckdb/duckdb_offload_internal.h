@@ -248,6 +248,9 @@ class Generator {
     bool scalar{false};      // a scalar subquery the server made a table:
                              // exactly one row (or none)
     std::set<std::string> weights;  // columns with a weight column
+    // ENUM / SET columns of a derived table that carry their index column
+    // (DWL#9, 2026-12-11).
+    std::set<std::string> indexes;
     std::vector<const Field *> pk_fields;  // base tables
   };
   // What is being printed in one query block.
@@ -297,6 +300,9 @@ class Generator {
   // While the value of a ROLLUP grouping key is printed (inside its CASE
   // WHEN grouping() ...): not wrapped again.
   bool m_rollup_value{false};
+  // Set while a derived table's own block is printed: its ENUM / SET
+  // columns export their index there (block_sql()).
+  std::set<std::string> *m_index_out{nullptr};
   Item_field *outer_equal(Item_field *f);
   Item *derived_marker(Table_ref *e, bool *anti, bool *top);
   bool unique_match(Table_ref *e);

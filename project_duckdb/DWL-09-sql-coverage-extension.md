@@ -258,7 +258,8 @@ analytic set extended with a few ranking queries.
   (to cover under the coverage rule): `ROUND()` of a DOUBLE
   (`round_of_double`, e.g. `ROUND(PERCENT_RANK() OVER w, 4)`), and an ENUM
   column of a derived table in the outer ORDER BY
-  (`enum_order_outside_base_table`).
+  (`enum_order_outside_base_table`). **Both covered 2026-12-11** (section
+  "The two refusals from the tutorial").
 
 ### Step 1b as implemented (2026-12-04)
 
@@ -858,6 +859,29 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   SET in ORDER BY is refused (`enum_order_in_rollup`). Seven more
   queries in `offload_rollup` (joins, ENUM ORDER BY, the refused shape
   compared with InnoDB).
+
+### The two refusals from the tutorial, as implemented (2026-12-11)
+
+- ROUND of a DOUBLE / FLOAT: MySQL's `my_double_round()`: `rint(v *
+  10^d) / 10^d` (`d < 0`: `rint(v / 10^d) * 10^d`), the value itself
+  when the product is not finite or `d >= 309`, 0 when `d <= -309`. rint
+  (half to even) written with operations exact on doubles: a fraction of
+  exactly .5 (`abs(x - trunc(x)) = 0.5`) goes to `2 * round(x / 2)`, any
+  other to `round(x)`; DuckDB's own rounding functions are not relied
+  on. 10^d as the double literal `1e<d>`, as MySQL's table of powers.
+  NULL digits give NULL. Compared on halves, 2.675, 1.005, -0.0, 1e+-300,
+  subnormals, d from -400 to 400, FLOAT, AVG / STD, PERCENT_RANK.
+- An ENUM / SET column of a derived table or CTE ordered outside:
+  measured, MySQL's materialized copy keeps the ENUM type and sorts by the
+  index (a UNION result sorts by the string, already handled). A simple
+  derived block now exports, for a plain ENUM / SET column, its index
+  column `__n_<name>` (`min()` when grouped; `TableInfo::indexes`), and
+  `enum_index()` uses it. An ENUM computed by an expression (`MIN(e)`)
+  stays refused (its order in MySQL not measured).
+- Test `offload_round_enum` (new).
+
+With these, the DWL-09 Beta items are done: 1 to 6 and 13, and the gaps
+G1 to G6 found by windmills_htap. Items 7 to 12 are GA.
 
 ### Item 4 (named time zones) as implemented (2026-12-10)
 
