@@ -43,7 +43,7 @@ NULL	2
 NULL	8
 SET SESSION duckdb_grouped_spelling = DEFAULT, use_secondary_engine = ON;
 # CUBE and GROUPING SETS: MySQL 9.7 runs them only in a secondary engine
-# (error 6033 in the primary); the plugin refuses them for now (step 5b)
+# (error 6033 in the primary); in DuckDB since step 5b (offload_cube)
 SET SESSION use_secondary_engine = OFF;
 SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
 ERROR HY000: 'CUBE' is not supported
@@ -51,7 +51,19 @@ SELECT j, cat, COUNT(*) FROM ru GROUP BY GROUPING SETS ((j), (cat));
 ERROR HY000: ' GROUPING_SETS' is not supported
 SET SESSION use_secondary_engine = FORCED;
 SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
-ERROR HY000: the DuckDB secondary engine cannot run this query: cube_or_grouping_sets
+j	cat	COUNT(*)
+NULL	2	2
+NULL	NULL	2
+1	1	2
+1	2	1
+1	NULL	3
+2	1	2
+2	NULL	2
+3	2	1
+3	NULL	1
+NULL	1	4
+NULL	2	4
+NULL	NULL	8
 SET SESSION use_secondary_engine = ON;
 DROP TABLE ru, rc;
 # Over a join (found by windmills_htap, 2026-12-08): MySQL may copy the

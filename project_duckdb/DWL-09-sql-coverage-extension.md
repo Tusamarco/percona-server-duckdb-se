@@ -29,7 +29,7 @@ InnoDB today.
 | 2 | LIKE and string functions on `_ci` and other non-binary collations; GROUP BY a string expression, IN, DISTINCT / UNION DISTINCT on such strings | high | Beta | most schemas use `utf8mb4_0900_ai_ci`; may stay partial |
 | 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **done: 3a (TIMESTAMPDIFF, warnings) 2026-12-05, 3b (intervals) 2026-12-06, 3c (STR_TO_DATE) 2026-12-07** |
 | 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | **done 2026-12-10**: MySQL's own conversion (`mysql_local_time()`) |
-| 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering; **ROLLUP and GROUPING() done 2026-12-08**; CUBE / GROUPING SETS proposed (5b) |
+| 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering; **ROLLUP and GROUPING() done 2026-12-08; CUBE / GROUPING SETS done 2026-12-11 (5b)** |
 | 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning; **done: 6a (BIT_*, STD / VARIANCE), 6b (GROUP_CONCAT) 2026-12-07** |
 | 7 | CAST / CONVERT from strings, DOUBLE, TIMESTAMP, TIME; casts MySQL clips with a warning; `CONVERT ... USING` | medium | GA | MySQL conversion and truncation rules |
 | 8 | `<=>`, row constructors, strings compared with numbers | medium | GA | MySQL's comparison type rules |
@@ -974,7 +974,26 @@ G2 and G3 probably share a cause (YEAR()'s type taken as a year, not a
 number). G4 to G6 are columns of MySQL's temporary tables the generator
 cannot trace back to the statement.
 
-### Step 5b (proposed, for Marco's review): CUBE and GROUPING SETS
+### Step 5b (CUBE and GROUPING SETS) as implemented (2026-12-11)
+
+Agreed 2026-12-10 (order: ROLLUP's extended).
+- `block_sql()`: CUBE_TYPE and GROUPING_SETS_TYPE handled as ROLLUP
+  (`rollup` now means any of the three). `GROUP BY CUBE(<keys>)`;
+  GROUPING SETS rebuilt from MySQL's own representation, the set bits of
+  each GROUP BY element (`ORDER::grouping_set_info`, set i holds the
+  elements whose bit i is set; `()` included).
+- Order without ORDER BY: per key `grouping(key)`, the key, NULLs first;
+  an ENUM / SET key by its index whatever the plan (no MySQL order to
+  match, so the ROLLUP-over-join ENUM refusal does not apply: it would
+  only make the query fail, InnoDB cannot answer).
+- Test `offload_cube` (new) with `duckdb_compare_sets.inc` (new): each
+  statement against its definition, a UNION ALL of plain GROUP BYs on
+  InnoDB, rows compared sorted, then recorded in DuckDB's order (CUBE of
+  two keys, CUBE over a join with HAVING GROUPING() and COUNT(DISTINCT),
+  GROUPING SETS with `()`, a `_ci` key with a real NULL).
+  `offload_rollup`: CUBE under FORCED runs.
+
+### Step 5b (as proposed 2026-12-08): CUBE and GROUPING SETS
 
 MySQL 9.7 parses `GROUP BY CUBE(...)` and `GROUP BY GROUPING SETS (...)`
 and runs them only in a secondary engine: on InnoDB they fail with 6033.

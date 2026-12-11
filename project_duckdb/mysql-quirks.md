@@ -154,6 +154,10 @@ ENUM / SET sorts the string. Found by windmills_htap 2026-12-08; MTR
 
 ### CUBE and GROUPING SETS exist only for secondary engines
 
+(Run in DuckDB since DWL-09 step 5b, 2026-12-11: MySQL gives no order of
+its own; we use ROLLUP's order extended, documented in the HOWTO.)
+
+
 MySQL 9.7 parses `GROUP BY CUBE(...)` and `GROUPING SETS (...)` but
 InnoDB cannot run them: error 6033, `ER_CANNOT_EXECUTE_IN_PRIMARY`
 ("'CUBE' is not supported"). A secondary engine may. What we do: refused

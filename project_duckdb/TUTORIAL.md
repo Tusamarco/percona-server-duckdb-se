@@ -960,8 +960,29 @@ MySQL's own order of such rows depends on its plan (HOWTO, "WITH ROLLUP
 and GROUPING()").
 
 `CUBE(...)` and `GROUPING SETS (...)`: MySQL 9.7 runs them only in a
-secondary engine (error 6033 "not supported" on InnoDB); the plugin does
-not translate them yet.
+secondary engine (error 6033 "not supported" on InnoDB); they run in
+DuckDB (since DWL-09 step 5b):
+
+```sql
+SET SESSION use_secondary_engine = ON;
+
+SELECT region, status, COUNT(*) AS n, GROUPING(region, status) AS g
+FROM orders GROUP BY CUBE(region, status);
+-- east   shipped   75000  0
+-- east   NULL      75000  1    (subtotal of east)
+-- ...
+-- NULL   new       75000  2    (subtotal of new, all regions)
+-- ...
+-- NULL   NULL     300000  3    (grand total)
+
+SELECT region, status, COUNT(*) AS n
+FROM orders GROUP BY GROUPING SETS ((region), (status), ());
+-- east NULL 75000 ... west NULL 75000, NULL new 75000 ... NULL returned
+-- 75000, NULL NULL 300000
+```
+
+Without ORDER BY the rows come in the same order as ROLLUP's, extended to
+every key (MySQL defines none: InnoDB cannot run these statements).
 
 ---
 

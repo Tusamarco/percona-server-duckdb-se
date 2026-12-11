@@ -1084,9 +1084,15 @@ ORDER BY.
   (`grouped_string_value_in_rollup`: the per-group spelling check does
   not reach the subtotal rows).
 - Aggregates of every kind, DISTINCT ones included, joins, LIMIT.
-- `CUBE(...)` and `GROUPING SETS (...)`: MySQL 9.7 runs them only in a
-  secondary engine (error 6033, `ER_CANNOT_EXECUTE_IN_PRIMARY`, on
-  InnoDB); not translated yet (`cube_or_grouping_sets`).
+- `CUBE(...)` and `GROUPING SETS (...)` (since DWL-09 step 5b,
+  2026-12-11): MySQL 9.7 runs them only in a secondary engine (error
+  6033, `ER_CANNOT_EXECUTE_IN_PRIMARY`, on InnoDB), so DuckDB is where
+  they run; no InnoDB fallback (a refusal is an error). The grouping sets
+  are MySQL's own (the GROUP BY elements' set bits), `()` included;
+  GROUPING() and the NULLs of rolled-up rows as for ROLLUP. Without ORDER
+  BY the rows come in ROLLUP's order extended: for each key in turn,
+  `grouping(key)` then the key (collation order, ENUM by index whatever
+  the plan, NULLs first). MySQL defines no order of its own here.
 
 ### GROUP_CONCAT (since DWL-09 step 6b, 2026-12-07)
 

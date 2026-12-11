@@ -17,7 +17,8 @@
 # compared with InnoDB. Most queries have no ORDER BY: MySQL's own order
 # (keys sorted under the collation, real NULLs first, a subtotal after its
 # group, the grand total last) is reproduced and compared too. CUBE and
-# GROUPING SETS: MySQL 9.7 refuses them itself (error 6033).
+# GROUPING SETS: MySQL 9.7 refuses them itself (error 6033); they run in
+# DuckDB since step 5b (offload_cube).
 --source ../include/have_duckdb.inc
 CREATE TABLE ru (id INT PRIMARY KEY, k VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
   p VARCHAR(10) COLLATE utf8mb4_general_ci, j INT, e ENUM('z', 'a', 'm'),
@@ -80,14 +81,13 @@ SELECT k, COUNT(*) FROM ru GROUP BY k WITH ROLLUP;
 SELECT j, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP;
 SET SESSION duckdb_grouped_spelling = DEFAULT, use_secondary_engine = ON;
 --echo # CUBE and GROUPING SETS: MySQL 9.7 runs them only in a secondary engine
---echo # (error 6033 in the primary); the plugin refuses them for now (step 5b)
+--echo # (error 6033 in the primary); in DuckDB since step 5b (offload_cube)
 SET SESSION use_secondary_engine = OFF;
 --error ER_CANNOT_EXECUTE_IN_PRIMARY
 SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
 --error ER_CANNOT_EXECUTE_IN_PRIMARY
 SELECT j, cat, COUNT(*) FROM ru GROUP BY GROUPING SETS ((j), (cat));
 SET SESSION use_secondary_engine = FORCED;
---error ER_SECONDARY_ENGINE_PLUGIN
 SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
 SET SESSION use_secondary_engine = ON;
 
