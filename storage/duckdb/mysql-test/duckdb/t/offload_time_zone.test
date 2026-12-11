@@ -1,0 +1,69 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#9 item 4 (2026-12-10): date functions on TIMESTAMP columns under a
+# named time zone with daylight saving, compared with InnoDB. DuckDB calls
+# MySQL's own conversion (mysql_local_time(): the zone's
+# gmt_sec_to_TIME(), MySQL's zone tables, leap seconds included). MTR
+# loads MET (European DST), Europe/Moscow (DST until 2011),
+# leap/Europe/Moscow and Japan.
+--source ../include/have_duckdb.inc
+CREATE TABLE tz (id INT PRIMARY KEY, ts TIMESTAMP(3) NULL) SECONDARY_ENGINE = duckdb;
+SET SESSION time_zone = '+00:00';
+INSERT INTO tz VALUES
+  (1, '2024-03-31 00:59:59.500'), (2, '2024-03-31 01:00:00'), (3, '2024-03-31 01:30:00'),
+  (4, '2024-10-27 00:30:00'), (5, '2024-10-27 01:00:00'), (6, '2024-10-27 01:30:00'),
+  (7, '2024-07-01 12:00:00'), (8, '2024-12-31 23:30:00'), (9, NULL), (10, '1970-01-01 00:00:01'),
+  (11, '2038-01-19 03:14:07'), (12, '2008-12-31 23:59:59'), (13, '2010-03-27 22:59:59'),
+  (14, '2010-03-27 23:00:00'), (15, '2010-10-30 22:30:00'), (16, '2010-10-30 23:30:00');
+ALTER TABLE tz SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--let $tz_query1= SELECT id, DATE(ts), HOUR(ts), MINUTE(ts), DATE_FORMAT(ts, '%Y-%m-%d %H:%i:%s.%f') AS f, YEAR(ts), DAYOFWEEK(ts) FROM tz ORDER BY id
+--let $tz_query2= SELECT DATE(ts) AS d, HOUR(ts) AS h, COUNT(*) AS n FROM tz GROUP BY DATE(ts), HOUR(ts) ORDER BY d, h
+--let $tz_query3= SELECT id, DATE_ADD(ts, INTERVAL 1 HOUR) AS a, CAST(ts AS DATE) AS c, TIMESTAMPDIFF(MINUTE, ts, '2024-10-27 03:00:00') AS m FROM tz WHERE HOUR(ts) BETWEEN 1 AND 3 ORDER BY id
+
+--echo # MET: European daylight saving
+SET SESSION time_zone = 'MET';
+--let $query= $tz_query1
+--source ../include/duckdb_compare.inc
+--let $query= $tz_query2
+--source ../include/duckdb_compare.inc
+--let $query= $tz_query3
+--source ../include/duckdb_compare.inc
+
+--echo # Europe/Moscow (daylight saving until 2011) and its leap-second variant
+SET SESSION time_zone = 'Europe/Moscow';
+--let $query= $tz_query1
+--source ../include/duckdb_compare.inc
+--let $query= $tz_query2
+--source ../include/duckdb_compare.inc
+SET SESSION time_zone = 'leap/Europe/Moscow';
+--let $query= $tz_query1
+--source ../include/duckdb_compare.inc
+
+--echo # Japan (no daylight saving, a named zone) and a fixed offset, as before
+SET SESSION time_zone = 'Japan';
+--let $query= $tz_query1
+--source ../include/duckdb_compare.inc
+SET SESSION time_zone = '-05:30';
+--let $query= $tz_query1
+--source ../include/duckdb_compare.inc
+--let $query= $tz_query3
+--source ../include/duckdb_compare.inc
+
+SET SESSION time_zone = DEFAULT;
+DROP TABLE tz;
+--source ../include/cleanup.inc

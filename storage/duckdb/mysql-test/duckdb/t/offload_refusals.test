@@ -15,27 +15,37 @@
 #
 # Queries that must be refused (reason recorded) and give the InnoDB rows with ON.
 --source ../include/have_duckdb.inc
+# Byte-for-byte comparisons with InnoDB, refusals of groups with several
+# spellings: duckdb_grouped_spelling = STRICT (the default ANY, any spelling
+# of the group, is tested in offload_grouped_spelling).
+SET SESSION duckdb_grouped_spelling = STRICT;
 --source ../include/tables_g.inc
 --source ../include/tables_p6.inc
 --source ../include/tables_6c.inc
 --source ../include/tables_cw.inc
 
+--echo # GROUP BY a string expression under the connection's _ci collation:
+--echo # offloaded since DWL#9 2b (mysql_weight())
 --let $query= SELECT CASE WHEN qty < 0 THEN 'neg' ELSE 'pos' END AS k, COUNT(*) FROM p6 GROUP BY k ORDER BY k
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT HEX(b4), COUNT(*) FROM p6 GROUP BY b4 ORDER BY b4
 --source ../include/duckdb_refused.inc
 --let $query= SELECT COUNT(*) FROM p6 WHERE raw LIKE 'k_'
 --source ../include/duckdb_refused.inc
 --let $query= SELECT id, EXP(amount / 100) FROM p6 WHERE id <= 5 ORDER BY id
 --source ../include/duckdb_refused.inc
+--echo # ROUND of a DOUBLE: MySQL's rounding since 2026-12-11 (offload_round_enum)
 --let $query= SELECT id, ROUND(price) FROM p6 WHERE id <= 5 ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
+--echo # Unsigned subtraction: checked in DuckDB since DWL#9 7a (offload_year)
 --let $query= SELECT id, u - 1 FROM p6 WHERE id <= 5 ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT DISTINCT b4 FROM p6 ORDER BY b4
 --source ../include/duckdb_refused.inc
+--echo # A TIMESTAMP under the SYSTEM zone (TZ=GMT-3 in MTR): MySQL's own
+--echo # conversion in DuckDB since DWL#9 item 4
 --let $query= SELECT id, HOUR(ts) FROM p6 WHERE id <= 5 ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT COUNT(*) FROM p6 WHERE b4 = 1
 --source ../include/duckdb_refused.inc
 --let $query= SELECT a.b4, COUNT(*) FROM p6 a JOIN dim d ON a.grp = d.grp GROUP BY a.b4 ORDER BY a.b4
@@ -62,14 +72,17 @@
 --source ../include/duckdb_refused.inc
 --let $query= SELECT d.grp, (d.grp, d.region) IN (SELECT grp, region FROM dim WHERE grp < 3) FROM dim d ORDER BY 1
 --source ../include/duckdb_refused.inc
+--echo # IN (subquery) with both sides under one PAD SPACE collation: since DWL#9 2b
 --let $query= SELECT d.grp, d.label IN (SELECT b4 FROM p6 WHERE id < 20) FROM dim d ORDER BY 1
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
+--echo # IN (subquery) with both sides under one _ci collation: since DWL#9 2b
 --let $query= SELECT d.grp, d.ci IN (SELECT ci FROM p6 WHERE id < 20) FROM dim d ORDER BY 1
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT d.grp, d.grp IN (SELECT name FROM dim) FROM dim d ORDER BY 1
 --source ../include/duckdb_refused.inc
+--echo # LIKE on a _ci column: offloaded since DWL#9 2a (mysql_like())
 --let $query= SELECT COUNT(*) FROM cw WHERE c LIKE 'a%'
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT DISTINCT c FROM cw ORDER BY c
 --source ../include/duckdb_refused.inc
 --let $query= SELECT c FROM cw WHERE id < 10 UNION SELECT c FROM cwd ORDER BY 1

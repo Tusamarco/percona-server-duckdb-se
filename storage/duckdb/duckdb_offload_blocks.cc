@@ -19,12 +19,18 @@
 #include "storage/duckdb/duckdb_offload_internal.h"
 
 #include <cstring>
+#include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "mysqld_error.h"
+#include "sql/join_optimizer/access_path.h"
+#include "sql/join_optimizer/materialize_path_parameters.h"
+#include "sql/join_optimizer/walk_access_paths.h"
 #include "sql/sql_class.h"
 #include "sql/sql_optimizer.h"
+#include "sql/temp_table_param.h"
 #include "storage/duckdb/duckdb_collation.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
@@ -85,34 +91,135 @@ bool same_class(Kind a, Kind b) { return kind_class(a) == kind_class(b); }
 // rollback in a regular statement). We translate the statement, not that
 // plan: a temporary column made from a table column keeps that column's
 // database, table and name (Field::new_field), and we find the column again
-// among the tables of this block and the enclosing ones. Ambiguous (the same
-// table twice in the query) or not a plain column: nullptr, and the query
-// is refused as before.
+// among the tables of this block and the enclosing ones. The same table
+// twice in the query: the one whose alias the Item_field still names (a
+// window function's argument, DWL#9 1b, keeps it), else ambiguous. Not
+// found, ambiguous or not a plain column: nullptr, and the query is refused
+// as before.
 Item_field *Generator::source_column(Item_field *f) {
   const Field *tf = f->field;
   if (tf == nullptr || tf->table == nullptr ||
       tf->table->s->tmp_table == NO_TMP_TABLE || tf->orig_table_name == nullptr ||
-      tf->orig_db_name == nullptr || tf->field_name == nullptr)
+      tf->field_name == nullptr)
     return nullptr;
   Field *found = nullptr;
+  int found_n = 0;
+  Field *by_alias = nullptr;
+  int alias_n = 0;
+  // A field of a table of this block or an enclosing one with the same
+  // origin: database, table and column (a base table's own fields carry
+  // its name; a materialized derived table's or view's fields the origin of
+  // the column they were made from, DWL#9 1c).
+  const auto same = [](const char *x, const char *y) {
+    return x != nullptr && y != nullptr && strcmp(x, y) == 0;
+  };
+  // The alias the query used: the table's own, or that of a merged derived
+  // table or view defined over it (`(SELECT ... FROM ws) b`: after the
+  // merge only ws is in the plan; b is still in the query block's table
+  // list, with ws among its underlying tables).
+  std::set<const TABLE *> under_alias;
+  const std::function<void(const Table_ref *)> leaves =
+      [&](const Table_ref *d) {
+        for (const Table_ref *u = d->merge_underlying_list; u != nullptr;
+             u = u->next_local) {
+          if (u->merge_underlying_list != nullptr)
+            leaves(u);
+          else if (u->table != nullptr)
+            under_alias.insert(u->table);
+        }
+      };
+  if (f->table_name != nullptr)
+    for (const Block *b = m_block; b != nullptr; b = b->parent)
+      if (b->qb != nullptr)
+        for (const Table_ref *d = b->qb->get_table_list(); d != nullptr;
+             d = d->next_local)
+          if (d->is_merged() && same(d->alias, f->table_name)) leaves(d);
+  const auto named = [&](const Table_ref *tr) {
+    return same(tr->alias, f->table_name) || under_alias.count(tr->table) > 0;
+  };
   for (const Block *b = m_block; b != nullptr; b = b->parent) {
     for (const TABLE *t : b->tables) {
       const Table_ref *tr = t->pos_in_table_list;
-      if (tr == nullptr || tr->db == nullptr || tr->table_name == nullptr ||
-          strcmp(tr->db, tf->orig_db_name) != 0 ||
-          strcmp(tr->table_name, tf->orig_table_name) != 0)
-        continue;
+      if (tr == nullptr) continue;
       for (Field **fp = t->field; *fp != nullptr; fp++) {
-        if (my_strcasecmp(system_charset_info, (*fp)->field_name,
+        const Field *c = *fp;
+        const bool base_column =
+            !tr->is_view_or_derived() && same(tr->db, tf->orig_db_name) &&
+            same(tr->table_name, tf->orig_table_name);
+        const bool derived_column =
+            tr->is_view_or_derived() &&
+            same(c->orig_table_name, tf->orig_table_name) &&
+            same(c->orig_db_name, tf->orig_db_name);
+        if ((!base_column && !derived_column) ||
+            my_strcasecmp(system_charset_info, c->field_name,
                           tf->field_name) != 0)
           continue;
-        if (found != nullptr) return nullptr;  // the table twice: ambiguous
         found = *fp;
+        found_n++;
+        if (named(tr)) {
+          by_alias = *fp;
+          alias_n++;
+        }
+      }
+    }
+  }
+  if (found_n > 1) {
+    if (alias_n != 1) return nullptr;  // the table twice: ambiguous
+    found = by_alias;
+  }
+  // No origin (a derived table's computed column, `SUM(x) AS tot`): the
+  // column the query names, alias and column, in the nearest block that
+  // has the alias (DWL#9 1c).
+  if (found == nullptr && f->table_name != nullptr && f->field_name != nullptr) {
+    for (const Block *b = m_block; b != nullptr && found == nullptr;
+         b = b->parent) {
+      for (const TABLE *t : b->tables) {
+        const Table_ref *tr = t->pos_in_table_list;
+        if (tr == nullptr || !named(tr)) continue;
+        for (Field **fp = t->field; *fp != nullptr; fp++)
+          if (my_strcasecmp(system_charset_info, (*fp)->field_name,
+                            f->field_name) == 0) {
+            if (found != nullptr) return nullptr;  // ambiguous
+            found = *fp;
+          }
       }
     }
   }
   if (found == nullptr) return nullptr;
   return new (m_thd->mem_root) Item_field(found);
+}
+
+// A window function after GROUP BY reads the block's aggregates from the
+// server's temporary tables: the plan replaces an aggregate inside a window
+// function's arguments (SUM(SUM(x)) OVER ..., DWL#9 1b) with a column of
+// the window's table, named after the aggregate's result column (its alias,
+// or the text of the aggregate for a hidden one, e.g. `sum(t.x)`). We find
+// the aggregate again among the block's items by that name; two different
+// aggregates with the same name (an alias equal to another one's text):
+// nullptr, and the query is refused as before.
+Item_sum *Generator::grouped_aggregate(Item_field *f) {
+  const Field *tf = f->field;
+  if (tf == nullptr || tf->table == nullptr ||
+      tf->table->s->tmp_table == NO_TMP_TABLE || tf->field_name == nullptr ||
+      m_block->qb == nullptr || !m_block->qb->has_windows())
+    return nullptr;
+  std::string name = tf->field_name;
+  if (name.size() > 2 && name.front() == '`' && name.back() == '`')
+    name = name.substr(1, name.size() - 2);
+  Item_sum *found = nullptr;
+  for (Item *item : m_block->qb->fields) {
+    if (item->type() != Item::SUM_FUNC_ITEM) continue;
+    Item_sum *s = down_cast<Item_sum *>(item);
+    const Field *rf = s->get_result_field();
+    if (s->m_is_window_function || rf == nullptr) continue;
+    if (rf == tf) return s;
+    if (rf->field_name == nullptr ||
+        my_strcasecmp(system_charset_info, rf->field_name, name.c_str()) != 0)
+      continue;
+    if (found != nullptr && !found->eq(s)) return nullptr;
+    found = s;
+  }
+  return found;
 }
 
 // TPC-H Q21: EXISTS (... l2 ... l2.k = l1.k) AND NOT EXISTS (... l3 ...
@@ -153,10 +260,68 @@ bool Generator::grouped_expression(Item *item, std::string *out) {
   } leave{m_block->agg_depth};
   std::string e;
   if (expr(item, &e)) return true;
+  // duckdb_grouped_spelling = ANY: any spelling of the group (DWL#9).
+  if (grouped_spelling(m_thd) == GroupedSpelling::ANY) {
+    *out = "any_value(" + e + ")";
+    return false;
+  }
   m_grouped_check = true;
   *out = "CASE WHEN count(DISTINCT " + e + ") > 1 THEN error('" +
          kGroupedAmbiguous + "') ELSE any_value(" + e + ") END";
   return false;
+}
+
+// The expression the server copies into the temporary-table column of f
+// (DWL#9 7c, gaps G4 to G6 found by windmills_htap): MySQL computes some
+// expressions into a temporary table (STREAM before a sort, a window's
+// frame buffer, MATERIALIZE) and hands the following steps a column of it.
+// Each such table's Temp_table_param lists the copies (items_to_copy: the
+// expression and its result field); we look in the plans of this block and
+// the enclosing ones. nullptr when the column is not a copy (the caller
+// refuses).
+Item *Generator::temp_table_source(const Item_field *f) {
+  if (f->field == nullptr) return nullptr;
+  Item *found = nullptr;
+  auto look = [&](const Temp_table_param *p) {
+    if (found != nullptr || p == nullptr || p->items_to_copy == nullptr)
+      return;
+    for (const Func_ptr &fp : *p->items_to_copy)
+      if (fp.result_field() == f->field && fp.func() != nullptr &&
+          fp.func()->real_item() != f) {
+        found = fp.func();
+        return;
+      }
+  };
+  for (const Block *b = m_block; b != nullptr && found == nullptr;
+       b = b->parent) {
+    if (b->qb == nullptr || b->qb->join == nullptr ||
+        b->qb->join->root_access_path() == nullptr)
+      continue;
+    WalkAccessPaths(b->qb->join->root_access_path(), b->qb->join,
+                    WalkAccessPathPolicy::ENTIRE_TREE,
+                    [&](const AccessPath *p, const JOIN *) {
+                      switch (p->type) {
+                        case AccessPath::STREAM:
+                          look(p->stream().temp_table_param);
+                          break;
+                        case AccessPath::WINDOW:
+                          look(p->window().temp_table_param);
+                          break;
+                        case AccessPath::TEMPTABLE_AGGREGATE:
+                          look(p->temptable_aggregate().temp_table_param);
+                          break;
+                        case AccessPath::MATERIALIZE:
+                          for (const auto &op :
+                               p->materialize().param->m_operands)
+                            look(op.temp_table_param);
+                          break;
+                        default:
+                          break;
+                      }
+                      return found != nullptr;
+                    });
+  }
+  return found;
 }
 
 bool Generator::expr(Item *item, std::string *out) {
@@ -184,6 +349,29 @@ bool Generator::expr(Item *item, std::string *out) {
     }
     case Item::FIELD_ITEM: {
       auto *f = down_cast<Item_field *>(item);
+      // ROLLUP (DWL#9 item 5): MySQL wraps every grouped column outside an
+      // aggregate in rollup_group_item, NULL in the rows where it is rolled
+      // up. Over a join (found by windmills_htap, 2026-12-08) the server
+      // hands the plain column, or a column of the temporary table it copied
+      // the rows into: wrapped here the same way.
+      if (m_block->rollup && m_block->post_group && m_block->agg_depth == 0 &&
+          !m_rollup_value && f->field != nullptr) {
+        Item *src = f;
+        if (f->field->table != nullptr &&
+            f->field->table->s->tmp_table != NO_TMP_TABLE)
+          if (Item_field *s = source_column(f); s != nullptr) src = s;
+        for (const auto &k : m_block->group_keys)
+          if (k.first == src || k.first->eq(src)) {
+            std::string value;
+            m_rollup_value = true;
+            const bool failed = expr(f, &value);
+            m_rollup_value = false;
+            if (failed) return true;
+            *out = "(CASE WHEN grouping(" + k.second + ") = 1 THEN NULL ELSE " +
+                   value + " END)";
+            return false;
+          }
+      }
       // In an anti-join's condition, a column of another semi-join nest
       // (MySQL's best-equal-field substitution, TPC-H Q21): an equal outer
       // column instead (outer_equal()).
@@ -203,6 +391,16 @@ bool Generator::expr(Item *item, std::string *out) {
         // A column of a temporary table of the server's plan, made from a
         // column of this statement: that column.
         if (Item_field *src = source_column(f); src != nullptr)
+          return expr(src, out);
+        // The result of an aggregate of this block, as a window function
+        // reads it after GROUP BY (SUM(SUM(x)) OVER ...): the aggregate.
+        if (Item_sum *agg = grouped_aggregate(f); agg != nullptr)
+          return aggregate(agg, out);
+        // An expression the server computed into its temporary table (a
+        // window's argument over a join, an aggregate's argument in rows
+        // copied before a ROLLUP, a window function used twice): that
+        // expression (DWL#9 7c).
+        if (Item *src = temp_table_source(f); src != nullptr)
           return expr(src, out);
       }
       if (f->field == nullptr || owner == nullptr)
@@ -234,6 +432,24 @@ bool Generator::expr(Item *item, std::string *out) {
         group_pad = group_pad || g == f->field;
       if (m_block->post_group && m_block->agg_depth == 0 && group_pad)
         return grouped_value(f->field, ti, col, out);
+      // A column neither grouped nor in an aggregate, in the select list,
+      // HAVING or ORDER BY of a grouped block (TPC-C: GROUP BY w_id, showing
+      // w_ytd). Under ONLY_FULL_GROUP_BY MySQL accepted it because it is
+      // functionally dependent on the GROUP BY columns (a primary key, an
+      // equality): one value per group, which DuckDB wants as any_value().
+      // A _ci or PAD SPACE string may still be spelled differently in a
+      // group (dependent through an equality under the collation): the
+      // grouped string rule (grouped_value()). Without ONLY_FULL_GROUP_BY
+      // MySQL shows the first row's value: refused (DWL#9, 2026-12-02).
+      if (m_block->post_group && m_block->agg_depth == 0 &&
+          m_block->grouped.count(f->field) == 0) {
+        if ((m_thd->variables.sql_mode & MODE_ONLY_FULL_GROUP_BY) == 0)
+          return refuse(std::string("ungrouped_column:") + f->field_name);
+        if (is_string(item) && str_mode(item) != StrMode::RAW)
+          return grouped_value(f->field, ti, col, out);
+        *out = "any_value(" + col + ")";
+        return false;
+      }
       *out = col;
       return false;
     }
@@ -289,9 +505,11 @@ bool Generator::output_kind(Item *item, Kind *kind, std::string *cast) {
       // table, view) is sent zero-filled, "0000" (Field_year::
       // send_to_protocol), a YEAR expression (MAX(y), YEAR(d)) as a plain
       // integer, "0" (Item::send): make_holder() picks the holder.
+      // A set operation's result column (TYPE_HOLDER, DWL#9 7a) is a YEAR
+      // column of its temporary table: sent zero-filled too.
       const Item::Type t = item->real_item()->type();
       if (t != Item::FIELD_ITEM && t != Item::FUNC_ITEM &&
-          t != Item::SUM_FUNC_ITEM)
+          t != Item::SUM_FUNC_ITEM && t != Item::TYPE_HOLDER_ITEM)
         return refuse("unsupported_result_type");
       *kind = Kind::INT;
       *cast = "BIGINT";
@@ -309,10 +527,16 @@ bool Generator::output_kind(Item *item, Kind *kind, std::string *cast) {
       return false;
     }
     case MYSQL_TYPE_TIME: {
-      // A TIME column or MIN/MAX of one (signed microseconds in the lake).
-      // Other TIME expressions (IF, CASE, functions) are not translated.
-      const Item::Type t = item->real_item()->type();
-      if (t != Item::FIELD_ITEM && t != Item::SUM_FUNC_ITEM)
+      // A TIME column or MIN/MAX of one (signed microseconds in the lake),
+      // or STR_TO_DATE with a TIME result (mysql_str_to_time(): the same
+      // microseconds, DWL#9 3c). Other TIME expressions (IF, CASE,
+      // functions) are not translated.
+      Item *ri = item->real_item();
+      const Item::Type t = ri->type();
+      const bool str_to_time =
+          t == Item::FUNC_ITEM &&
+          strcmp(down_cast<Item_func *>(ri)->func_name(), "str_to_date") == 0;
+      if (t != Item::FIELD_ITEM && t != Item::SUM_FUNC_ITEM && !str_to_time)
         return refuse("unsupported_result_type");
       *kind = Kind::TIME;
       *cast = "BIGINT";
@@ -335,6 +559,16 @@ bool Generator::output_kind(Item *item, Kind *kind, std::string *cast) {
       return false;
     case MYSQL_TYPE_ENUM:
     case MYSQL_TYPE_SET:
+      // A window function returning an ENUM / SET column's value (LAG,
+      // FIRST_VALUE ..., DWL#9 1c): MySQL types it as the column's ENUM
+      // and sends its text, which the copy stores.
+      if (item->real_item()->type() == Item::SUM_FUNC_ITEM &&
+          down_cast<Item_sum *>(item->real_item())->m_is_window_function) {
+        *kind = Kind::STRING;
+        *cast = "VARCHAR";
+        return false;
+      }
+      return refuse("unsupported_result_type");
     case MYSQL_TYPE_VECTOR:
       return refuse("unsupported_result_type");
     default:
@@ -414,6 +648,10 @@ bool Generator::table_ref(Table_ref *tr, std::string *out) {
     m_lateral_keys = keys;
     std::string sql;
     // Columns of weight collations carry their weights when they can.
+    // A simple block also exports the index of its ENUM / SET columns:
+    // MySQL's copy keeps the ENUM type, so an ORDER BY outside sorts by
+    // the index (measured 2026-12-11).
+    if (unit->is_simple()) m_index_out = &ti.indexes;
     const bool failed =
         unit->is_simple()
             ? block_sql(unit->first_query_block(), &names, nullptr, &sql,
@@ -1056,11 +1294,21 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
                           const std::string *from_sql,
                           std::set<std::string> *weights_out,
                           bool weights_required) {
+  // Only this block exports index columns (not its subqueries).
+  std::set<std::string> *const index_out = m_index_out;
+  m_index_out = nullptr;
   if (qb->active_options() & OPTION_FOUND_ROWS)
     return refuse("sql_calc_found_rows");
-  if (qb->olap != UNSPECIFIED_OLAP_TYPE) return refuse("rollup");
-  if (qb->has_windows()) return refuse("window");
+  // ROLLUP (DWL#9 item 5), CUBE and GROUPING SETS (5b).
+  if (qb->olap != UNSPECIFIED_OLAP_TYPE && qb->olap != ROLLUP_TYPE &&
+      qb->olap != CUBE_TYPE && qb->olap != GROUPING_SETS_TYPE)
+    return refuse("unknown_olap_type");
+  // ROLLUP, CUBE and GROUPING SETS (DWL#9 item 5, 5b): grouping sets of
+  // the GROUP BY keys, handled alike ("rollup" below means any of them).
+  const bool rollup = qb->olap != UNSPECIFIED_OLAP_TYPE;
+  // Window functions: printed with their OVER clause (DWL#9 item 1).
   m_block->qb = qb;
+  m_block->rollup = rollup;
   const bool drop_distinct = m_drop_distinct;  // this block only
   m_drop_distinct = false;
   const std::vector<std::pair<Item *, std::string>> lateral =
@@ -1215,10 +1463,77 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
   // GROUP BY. PAD SPACE strings group on rtrim(); a plain column of the
   // select list must be grouped (DuckDB has no ONLY_FULL_GROUP_BY off mode).
   std::string group;
+  // ROLLUP: the order MySQL gives the rows (keys sorted under the
+  // collation, real NULLs first, a subtotal after its group, the grand
+  // total last), as ORDER BY or as its tie-break.
+  std::string rollup_order;
+  // sort_key: how the key orders (the key itself; an ENUM / SET by its
+  // index, the same for the whole group).
+  std::string sort_key;
+  // MySQL sorts the rows it rolls up: on the base table, an ENUM / SET by
+  // its index. Over a join it may first copy them into a temporary table
+  // (STREAM / MATERIALIZE under the sort, in the plan it chose); an ENUM /
+  // SET then sorts by its index or by its string depending on that plan
+  // (windmills_htap, 2026-12-08: a hash join's probe side by index, its
+  // build side or a nested loop's inner table by string). Such a key is
+  // refused unless the query's ORDER BY names it (the rollup's output is
+  // sorted on its string, verified on each plan).
+  bool rollup_copied = false;
+  if (rollup && qb->join != nullptr && qb->join->root_access_path() != nullptr)
+    WalkAccessPaths(qb->join->root_access_path(), qb->join,
+                    WalkAccessPathPolicy::ENTIRE_QUERY_BLOCK,
+                    [&](const AccessPath *p, const JOIN *) {
+                      if (p->type != AccessPath::AGGREGATE ||
+                          p->aggregate().olap == UNSPECIFIED_OLAP_TYPE)
+                        return false;
+                      const AccessPath *c = p->aggregate().child;
+                      if (c->type == AccessPath::SORT) c = c->sort().child;
+                      rollup_copied = c->type == AccessPath::STREAM ||
+                                      c->type == AccessPath::MATERIALIZE;
+                      return true;
+                    });
+  auto add_group_key = [&](Item *gi, const std::string &key) {
+    group += (group.empty() ? "" : ", ") + key;
+    if (!rollup) return;
+    m_block->group_keys.emplace_back(gi, key);
+    rollup_order += (rollup_order.empty() ? "" : ", ") +
+                    std::string("grouping(") + key + "), " +
+                    (sort_key.empty() ? key : sort_key) + " ASC NULLS FIRST";
+  };
   for (ORDER *o = qb->group_list.first; o != nullptr; o = o->next) {
     Item *g = (*o->item)->real_item();
+    while (g->type() == Item::FUNC_ITEM &&
+           strcmp(down_cast<Item_func *>(g)->func_name(), "rollup_group_item") == 0)
+      g = down_cast<Item_rollup_group_item *>(g)->inner_item()->real_item();
     if (special_column(g) == SpecialColumn::OPAQUE)
       return refuse("json_or_geometry_in_group_by");
+    if (rollup) {
+      // Spellings in the rollup rows: under STRICT the per-group check does
+      // not reach the subtotal rows.
+      if (is_string(g) && str_mode(g) != StrMode::RAW &&
+          grouped_spelling(m_thd) != GroupedSpelling::ANY)
+        return refuse("grouped_string_value_in_rollup");
+      const bool enum_key =
+          special_column(g) == SpecialColumn::OTHER &&
+          down_cast<Item_field *>(g)->field->real_type() != MYSQL_TYPE_TIME2;
+      // CUBE / GROUPING SETS (5b) have no MySQL order to match (InnoDB
+      // cannot run them): our documented order, an ENUM / SET by its index
+      // whatever the plan.
+      const bool mysql_order = qb->olap == ROLLUP_TYPE;
+      if (enum_key && rollup_copied && mysql_order) {
+        bool ordered = false;
+        for (ORDER *u = qb->order_list.first; u != nullptr; u = u->next)
+          ordered = ordered || (*u->item)->real_item()->eq(g);
+        if (!ordered) return refuse("enum_key_in_rollup_over_join");
+      }
+      const bool by_index = enum_key && (!rollup_copied || !mysql_order);
+      sort_key.clear();
+      if (by_index) {
+        std::string idx;
+        if (enum_index(g, &idx)) return true;
+        sort_key = "min(" + idx + ")";
+      }
+    }
     if (g->type() == Item::FIELD_ITEM)
       m_block->grouped.insert(down_cast<Item_field *>(g)->field);
     std::string e;
@@ -1228,25 +1543,20 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
       // decided by grouped_value().
       if (g->type() != Item::FIELD_ITEM && exact_text(g, false)) {
         if (expr(g, &e)) return true;
-        group += (group.empty() ? "" : ", ") + e;
+        add_group_key(g, e);
         continue;
       }
       if (g->type() != Item::FIELD_ITEM) {
         // An expression (Q22: SUBSTR(c_phone, 1, 2)) has no weight column:
-        // only PAD SPACE, grouped on rtrim() (2026-11-22).
-        // Also a binary PAD SPACE collation of latin1 / ascii (weights for
-        // columns; string_key() keys an expression on rtrim()).
+        // PAD SPACE groups on rtrim() (2026-11-22), a binary PAD SPACE
+        // collation of latin1 / ascii likewise, every other collation on
+        // MySQL's weight computed in DuckDB (mysql_weight(), DWL#9 2b).
+        // The value shown is the group's only spelling, checked in the
+        // query (grouped_expression()); otherwise InnoDB answers.
         const CHARSET_INFO *gcs = g->collation.collation;
-        const bool binary_pad = (gcs->state & MY_CS_BINSORT) != 0 &&
-                                gcs->pad_attribute != NO_PAD &&
-                                (strcmp(gcs->csname, "latin1") == 0 ||
-                                 strcmp(gcs->csname, "ascii") == 0);
-        if (str_mode(g) != StrMode::PAD && !binary_pad)
-          return refuse(std::string("group_by_expression (") +
-                        gcs->m_coll_name + ")");
         if (string_key(g, gcs, false, g->max_length, &e)) return true;
         m_block->group_pad_exprs.push_back(g);
-        group += (group.empty() ? "" : ", ") + e;
+        add_group_key(g, e);
         continue;
       }
       m_block->group_pad.push_back(down_cast<Item_field *>(g)->field);
@@ -1257,13 +1567,58 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
         return refuse_collation(g);
       if (expr(g, &e)) return true;
     }
-    group += (group.empty() ? "" : ", ") + e;
+    add_group_key(g, e);
+  }
+  if (rollup && !group.empty()) {
+    if (qb->olap == ROLLUP_TYPE) {
+      group = "ROLLUP(" + group + ")";
+    } else if (qb->olap == CUBE_TYPE) {
+      group = "CUBE(" + group + ")";
+    } else {
+      // GROUPING SETS (5b): set i holds the GROUP BY elements whose bit i
+      // is set (ORDER::grouping_set_info, MySQL's own representation).
+      const int sets = qb->get_number_of_grouping_sets();
+      if (sets <= 0) return refuse("grouping_sets_count");
+      std::vector<ORDER *> elems;
+      for (ORDER *o = qb->group_list.first; o != nullptr; o = o->next)
+        elems.push_back(o);
+      if (elems.size() != m_block->group_keys.size())
+        return refuse("grouping_sets_keys");
+      std::string all;
+      for (int s = 0; s < sets; s++) {
+        std::string one;
+        for (size_t i = 0; i < elems.size(); i++) {
+          if (elems[i]->grouping_set_info == nullptr)
+            return refuse("grouping_sets_info");
+          if (bitmap_is_set(elems[i]->grouping_set_info, s))
+            one += (one.empty() ? "" : ", ") + m_block->group_keys[i].second;
+        }
+        all += (all.empty() ? "" : ", ") + std::string("(") + one + ")";
+      }
+      group = "GROUPING SETS (" + all + ")";
+    }
   }
   m_block->post_group = !group.empty();
 
   // Select list: the top block casts each value to the type we read back; a
   // derived table keeps DuckDB types and names its columns.
   const bool distinct = qb->is_distinct() && !drop_distinct;
+  // DISTINCT over strings whose equal values may differ in bytes (_ci, PAD
+  // SPACE: 'Rome' and 'ROME'): DISTINCT ON the collation keys of the select
+  // items, after any GROUP BY / aggregate of this block, as MySQL's
+  // DISTINCT (DWL#9 2c). The value shown for such a string:
+  // duckdb_grouped_spelling ANY, one of the spellings; STRICT, checked over
+  // the row's keys (named window __dw): a key with two spellings stops the
+  // query with the marker, InnoDB answers.
+  bool keyed_distinct = false;
+  if (distinct)
+    for (Item *item : qb->visible_fields())
+      if (is_string(item) && str_mode(item) != StrMode::RAW &&
+          !exact_text(item, false))
+        keyed_distinct = true;
+  const bool strict_spelling =
+      grouped_spelling(m_thd) == GroupedSpelling::STRICT;
+  std::vector<std::string> distinct_keys;
   std::string select;
   size_t col = 0;
   for (Item *item : qb->visible_fields()) {
@@ -1271,14 +1626,32 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
         (distinct || targets != nullptr))
       return refuse(distinct ? "json_or_geometry_in_distinct"
                              : "json_or_geometry_in_set_operation");
-    if (distinct && is_string(item) && str_mode(item) != StrMode::RAW &&
-        !exact_text(item, false))
-      return str_mode(item) == StrMode::PAD
-                 ? refuse("distinct_padded_string")
-                 : refuse_collation(item);
+    if (distinct && is_string(item) && str_mode(item) == StrMode::REFUSE)
+      return refuse_collation(item);
     std::string e, cast;
     Kind kind;
     if (output_kind(item, &kind, &cast) || expr(item, &e)) return true;
+    if (keyed_distinct) {
+      std::string key = e;
+      if (is_string(item) && str_mode(item) != StrMode::RAW &&
+          !exact_text(item, false)) {
+        // The item's key: its weight column / mysql_weight() / PAD SPACE
+        // key; after GROUP BY the key of the value itself (a column there
+        // may be an aggregate or any_value()).
+        const CHARSET_INFO *cs = item->collation.collation;
+        if (m_block->post_group
+                ? text_key(e, item, cs, &key)
+                : string_key(item, cs, false, item->max_length, &key))
+          return true;
+        if (strict_spelling) {
+          m_grouped_check = true;
+          e = "(CASE WHEN min(" + e + ") OVER __dw IS DISTINCT FROM max(" + e +
+              ") OVER __dw THEN error('" + kGroupedAmbiguous + "') ELSE " + e +
+              " END)";
+        }
+      }
+      distinct_keys.push_back(key);
+    }
     if (targets != nullptr) {
       // An operand of a set operation: cast to the column type MySQL
       // computed for the result. Mixing kinds (number and string, temporal
@@ -1322,6 +1695,23 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
           *m_reason = saved_reason;  // best effort: no weight for it
         }
       }
+      // A plain ENUM / SET column carries its index (min() when grouped),
+      // for ORDER BY outside (best effort: without it that ORDER BY is
+      // refused).
+      if (index_out != nullptr && targets == nullptr &&
+          special_column(item->real_item()) == SpecialColumn::OTHER &&
+          down_cast<Item_field *>(item->real_item())->field->real_type() !=
+              MYSQL_TYPE_TIME2) {
+        std::string idx;
+        const std::string saved_reason = *m_reason;
+        if (!enum_index(item, &idx)) {
+          value += ", " + idx + " AS " +
+                   quote_ident(std::string(kIndexPrefix) + (*names)[col]);
+          index_out->insert((*names)[col]);
+        } else {
+          *m_reason = saved_reason;
+        }
+      }
     }
     col++;
     select += (select.empty() ? "" : ", ") + value;
@@ -1343,10 +1733,21 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
     if (special_column((*o->item)->real_item()) == SpecialColumn::OPAQUE)
       return refuse("json_or_geometry_in_order_by");
     // MySQL sorts ENUM / SET on the index, not the string.
-    const bool by_index =
+    bool by_index =
         special_column((*o->item)->real_item()) == SpecialColumn::OTHER &&
         down_cast<Item_field *>((*o->item)->real_item())->field->real_type() !=
             MYSQL_TYPE_TIME2;
+    if (by_index && rollup) {
+      // MySQL sorts the rollup's output, where a grouped ENUM / SET is
+      // rollup_group_item: a string, NULL in the rolled-up rows (found by
+      // windmills_htap, 2026-12-08). The grouping key orders the same way
+      // (DuckDB gives NULL there too). Another ENUM / SET column: refused.
+      bool grouped_key = false;
+      for (const auto &k : m_block->group_keys)
+        grouped_key = grouped_key || k.first->eq((*o->item)->real_item());
+      if (!grouped_key) return refuse("enum_order_in_rollup");
+      by_index = false;
+    }
     if (by_index ? enum_index(*o->item, &s) : order_key(*o->item, &s))
       return true;
     const bool desc = o->direction == ORDER_DESC;
@@ -1354,12 +1755,21 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
              (desc ? " DESC NULLS LAST" : " ASC NULLS FIRST");
   }
 
-  *sql = std::string("SELECT ") + (distinct ? "DISTINCT " : "") + select +
-         (from.empty() ? "" : " FROM " + from);
+  std::string keys;
+  for (const std::string &k : distinct_keys)
+    keys += (keys.empty() ? "" : ", ") + k;
+  *sql = std::string("SELECT ") +
+         (keyed_distinct ? "DISTINCT ON (" + keys + ") "
+                         : (distinct ? "DISTINCT " : "")) +
+         select + (from.empty() ? "" : " FROM " + from);
   for (size_t i = 0; i < where.size(); i++)
     *sql += (i == 0 ? " WHERE " : " AND ") + where[i];
   if (!group.empty()) *sql += " GROUP BY " + group;
   if (!having.empty()) *sql += " HAVING " + having;
+  if (keyed_distinct && strict_spelling)
+    *sql += " WINDOW __dw AS (PARTITION BY " + keys + ")";
+  if (rollup && !rollup_order.empty())
+    order += (order.empty() ? "" : ", ") + rollup_order;
   if (!order.empty()) *sql += " ORDER BY " + order;
   // A LIMIT 1 MySQL added to a subquery predicate (m_internal_limit, for its
   // EXISTS strategy) is not the query's: it would cut an IN list to one
@@ -1472,14 +1882,31 @@ bool Generator::subquery(Item_subselect *sub, std::string *out) {
         if (inner == nullptr) inner = item->real_item();
       if (inner == nullptr) return refuse("in_subquery_columns");
       // Compared as MySQL compares them: byte strings, same kinds.
+      const CHARSET_INFO *keyed = nullptr;
       if (is_string(left) && is_string(inner)) {
         if (str_mode(left) == StrMode::REFUSE) return refuse_collation(left);
-        if (str_mode(left) != StrMode::RAW || str_mode(inner) != StrMode::RAW)
-          return refuse("in_subquery_collation");
+        if (str_mode(left) != StrMode::RAW || str_mode(inner) != StrMode::RAW) {
+          // Both sides under one collation (DWL#9 2b): compared on the keys
+          // = uses, the subquery's values keyed in DuckDB. Mixed
+          // collations stay refused.
+          if (left->collation.collation != inner->collation.collation)
+            return refuse("in_subquery_collation");
+          keyed = left->collation.collation;
+        }
       }
       if (!comparable(left, inner)) return refuse("in_subquery_types");
       std::string l;
-      if (expr(left, &l) || subquery_sql(unit, &q)) return true;
+      if (keyed != nullptr) {
+        if (string_key(left, keyed, false, left->max_length, &l)) return true;
+      } else if (expr(left, &l)) {
+        return true;
+      }
+      if (subquery_sql(unit, &q)) return true;
+      if (keyed != nullptr) {
+        std::string v;
+        if (text_key("s.v", inner, keyed, &v)) return true;
+        q = "SELECT " + v + " FROM (" + q + ") AS s(v)";
+      }
       bool ok = true;
       *out = truth("(" + l + " IN (" + q + "))", in->value_transform, &ok);
       return ok ? false : refuse("truth_test");
@@ -1488,6 +1915,129 @@ bool Generator::subquery(Item_subselect *sub, std::string *out) {
       // ALL / ANY: the server rewrites the usual cases into joins.
       return refuse("quantified_subquery");
   }
+}
+
+// A set operation comparing strings whose equal values may differ in bytes
+// (_ci, PAD SPACE: 'Rome', 'ROME'), as MySQL compares them: on the
+// collation keys of the columns (the weight column __w_cN every operand
+// carries, the PAD SPACE key, or the value), the operands combined left to
+// right as MySQL evaluates them (DWL#9 2c):
+// - UNION ALL: UNION ALL;
+// - UNION DISTINCT: UNION ALL, then one row per key (DISTINCT ON);
+// - INTERSECT / EXCEPT DISTINCT: the left rows with (without) a right row
+//   of the same keys (IS NOT DISTINCT FROM: NULLs match, as in set
+//   operations), then one row per key;
+// - INTERSECT / EXCEPT ALL: the left rows numbered per key, kept while the
+//   number is at most (above) the count of right rows with those keys.
+// The values come from the left operand, as MySQL's. Which spelling of a
+// key is shown follows duckdb_grouped_spelling: ANY, any; STRICT, a key
+// whose left rows hold two spellings stops the query with the marker
+// (InnoDB answers).
+bool Generator::combine_keyed(Query_term_set_op *t,
+                              const std::vector<Item *> &types,
+                              const std::vector<std::string> &cols,
+                              const std::vector<std::string> &operands,
+                              std::string *out) {
+  const Query_term_type op = t->term_type();
+  const bool strict = grouped_spelling(m_thd) == GroupedSpelling::STRICT;
+  auto key = [&](const std::string &a, size_t i) {
+    const std::string c = a + "." + cols[i];
+    if (!is_string(types[i])) return c;
+    switch (str_mode(types[i])) {
+      case StrMode::WEIGHT:
+        return a + "." + quote_ident(std::string(kWeightPrefix) + cols[i]);
+      case StrMode::PAD:
+        return pad_equal_key(c);
+      default:
+        return c;
+    }
+  };
+  auto keys = [&](const std::string &a) {
+    std::string k;
+    for (size_t i = 0; i < cols.size(); i++)
+      k += (k.empty() ? "" : ", ") + key(a, i);
+    return k;
+  };
+  auto equal = [&](const std::string &l, const std::string &r) {
+    std::string e;
+    for (size_t i = 0; i < cols.size(); i++)
+      e += (e.empty() ? "" : " AND ") + key(l, i) + " IS NOT DISTINCT FROM " +
+           key(r, i);
+    return e;
+  };
+  // The columns of a row of alias a; under STRICT a string column whose
+  // key holds two spellings in the input raises the marker.
+  auto projection = [&](const std::string &a) {
+    if (!strict) return a + ".*";
+    std::string p;
+    // The operands' layout: each value, then its weight column if any.
+    for (size_t i = 0; i < cols.size(); i++) {
+      const std::string c = a + "." + cols[i];
+      p += (p.empty() ? "" : ", ") +
+           (is_string(types[i]) && str_mode(types[i]) != StrMode::RAW
+                ? "(CASE WHEN min(" + c + ") OVER __dw IS DISTINCT FROM max(" +
+                      c + ") OVER __dw THEN error('" + kGroupedAmbiguous +
+                      "') ELSE " + c + " END) AS " + cols[i]
+                : c);
+      if (is_string(types[i]) && str_mode(types[i]) == StrMode::WEIGHT)
+        p += ", " + key(a, i);
+    }
+    return p;
+  };
+  auto window = [&](const std::string &a) {
+    return strict ? " WINDOW __dw AS (PARTITION BY " + keys(a) + ")"
+                  : std::string();
+  };
+  // One row per key of the rows of src.
+  auto distinct = [&](const std::string &src) {
+    return "SELECT DISTINCT ON (" + keys("u") + ") " + projection("u") +
+           " FROM (" + src + ") AS u" + window("u");
+  };
+  // Under STRICT, the rows of src checked for two spellings per key.
+  auto checked = [&](const std::string &src) {
+    if (!strict) return src;
+    return "SELECT " + projection("u") + " FROM (" + src + ") AS u" +
+           window("u");
+  };
+  if (strict) m_grouped_check = true;
+
+  std::string cur = operands[0];
+  for (size_t i = 1; i < operands.size(); i++) {
+    const int64_t idx = static_cast<int64_t>(i);
+    const std::string &right = operands[i];
+    switch (op) {
+      case QT_UNION: {
+        const std::string all = "(" + cur + ") UNION ALL (" + right + ")";
+        cur = idx <= t->last_distinct() ? distinct(all) : all;
+        break;
+      }
+      case QT_INTERSECT:
+      case QT_EXCEPT: {
+        const bool is_distinct = op == QT_INTERSECT
+                                     ? t->last_distinct() > 0
+                                     : idx >= t->first_distinct();
+        const bool keep_matching = op == QT_INTERSECT;
+        if (is_distinct) {
+          cur = distinct("SELECT l.* FROM (" + cur + ") AS l WHERE " +
+                         (keep_matching ? "" : "NOT ") +
+                         "EXISTS (SELECT 1 FROM (" + right + ") AS r WHERE " +
+                         equal("l", "r") + ")");
+        } else {
+          cur = "SELECT l.* EXCLUDE (__rn) FROM (SELECT x.*, row_number() "
+                "OVER (PARTITION BY " +
+                keys("x") + ") AS __rn FROM (" + checked(cur) +
+                ") AS x) AS l WHERE l.__rn " + (keep_matching ? "<=" : ">") +
+                " (SELECT count(*) FROM (" + right + ") AS r WHERE " +
+                equal("l", "r") + ")";
+        }
+        break;
+      }
+      default:
+        return refuse("set_operation_type");
+    }
+  }
+  *out = cur;
+  return false;
 }
 
 // A set operation (UNION, INTERSECT, EXCEPT, or a parenthesized query with
@@ -1518,17 +2068,21 @@ bool Generator::setop_sql(Query_term_set_op *t,
 
   const Query_term_type op = t->term_type();
   const size_t n = t->child_count();
-  // Comparing rows: strings must compare as bytes.
+  // Comparing rows: binary strings compare as bytes; strings whose equal
+  // values may differ in bytes (_ci, PAD SPACE) compare on their collation
+  // keys (keyed, below; DWL#9 2c).
   const bool compares = op == QT_INTERSECT || op == QT_EXCEPT ||
                         (op == QT_UNION && t->last_distinct() > 0);
+  bool keyed = false;
   if (compares)
     for (Item *type : types)
-      if (is_string(type) && str_mode(type) != StrMode::RAW)
-        return str_mode(type) == StrMode::PAD
-                   ? refuse("set_operation_padded_string")
-                   : refuse_collation(type);
+      if (is_string(type) && str_mode(type) != StrMode::RAW) {
+        if (str_mode(type) == StrMode::REFUSE) return refuse_collation(type);
+        keyed = true;
+      }
 
   std::string chain;
+  std::vector<std::string> operands;
   for (size_t i = 0; i < n; i++) {
     Query_term *c = t->child(i);
     std::string csql;
@@ -1546,6 +2100,10 @@ bool Generator::setop_sql(Query_term_set_op *t,
                         nullptr, &csql, &child_weights, true);
     m_block = outer;
     if (failed) return true;
+    if (keyed) {
+      operands.push_back(csql);
+      continue;
+    }
     if (i > 0) {
       const int64_t idx = static_cast<int64_t>(i);
       switch (op) {
@@ -1564,6 +2122,7 @@ bool Generator::setop_sql(Query_term_set_op *t,
     }
     chain += "(" + csql + ")";
   }
+  if (keyed && combine_keyed(t, types, cols, operands, &chain)) return true;
 
   TableInfo ti;
   ti.alias = "t" + std::to_string(m_next_alias++);

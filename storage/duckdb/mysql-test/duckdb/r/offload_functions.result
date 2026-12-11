@@ -1,3 +1,4 @@
+SET SESSION duckdb_grouped_spelling = STRICT;
 SET NAMES utf8mb4;
 # SELECT id, EXTRACT(YEAR FROM dt), EXTRACT(QUARTER FROM dt), EXTRACT(MONTH FROM dt), EXTRACT(DAY FROM dt), EXTRACT(YEAR_MONTH FROM dt) FROM fx ORDER BY id
 # SELECT id, EXTRACT(HOUR FROM t6), EXTRACT(MINUTE FROM t6), EXTRACT(SECOND FROM t6), EXTRACT(MICROSECOND FROM t6), EXTRACT(HOUR FROM dt) FROM fx ORDER BY id
@@ -44,10 +45,8 @@ Got one of the listed errors
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, LENGTH(sl) FROM fx ORDER BY id;
 Got one of the listed errors
+# INSTR under a non-binary collation: mysql_locate() since DWL#9 2d
 # SELECT id, INSTR(sc, 'h') FROM fx ORDER BY id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id, INSTR(sc, 'h') FROM fx ORDER BY id;
-Got one of the listed errors
 # SELECT id, TRIM(BOTH 'xy' FROM s) FROM fx ORDER BY id
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, TRIM(BOTH 'xy' FROM s) FROM fx ORDER BY id;
@@ -60,10 +59,8 @@ Got one of the listed errors
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, CONCAT(f) FROM fx ORDER BY id;
 Got one of the listed errors
+# Two-unit intervals run in DuckDB since DWL#9 step 3b (2026-12-06)
 # SELECT id, DATE_ADD(ts, INTERVAL '1:30' HOUR_MINUTE) FROM fx ORDER BY id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id, DATE_ADD(ts, INTERVAL '1:30' HOUR_MINUTE) FROM fx ORDER BY id;
-Got one of the listed errors
 # An expression under latin1_bin (2026-11-22): compared and ordered on its value
 # SELECT id FROM fx WHERE SUBSTR(sl, 1, 2) > 'h' ORDER BY id
 # SELECT id, SUBSTR(sl, 1, 3) AS p FROM fx ORDER BY p, id

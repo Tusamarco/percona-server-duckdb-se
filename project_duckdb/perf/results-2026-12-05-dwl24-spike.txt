@@ -1,0 +1,203 @@
+DWL#24 measurement spike, phase 1 (DuckDB alone), 2026-12-05
+==============================================================
+
+Engine: DuckDB v2.0.0 (the plugin's submodule, release build's
+libduckdb.so), through dwl24/duckbench.c (one process, one connection,
+statements timed one by one). threads = 4, memory_limit = 6GB.
+Machine: 8 cores, 23 GB RAM, data on an HDD (/opt/duckdb_tmp/dwl24).
+Times: "cold" is the first run after the process opened the file, "warm"
+the median of the next two runs (the 1.5 GB table fits the OS cache).
+
+Data (dwl24/gen.sql, gen2.sql): one history table, 100,000,000 rows, dates
+1995-01-01 to 2026-12-31, shaped like a plugin history copy:
+  id (insert order), d (date, rising with id), cust (1..1,000,000, 100 rows
+  each, scattered), m10k / m1k / m100 / m10 (10k / 100k / 1M / 10M rows per
+  value, scattered), price, status, name,
+  __archived_at: set for d < 2025 (93.75 % archived, clustered: purge by
+  age, Marco's case "InnoDB has 2026, history 1995-2026"),
+  __archived_mix: 30 % archived, scattered (purge by other criteria).
+Layouts, the same rows: h_time (insert = time order, auto-increment key),
+h_rand (random order, like a composite primary key), h_cust (sorted by
+cust). Size 1.5 GB per layout. Sorting 100M rows for a layout: 115-131 s.
+
+Caveat: the synthetic columns are computed with modular arithmetic of id,
+so some are correlated with each other. In h_cust only the cust query is
+meaningful (the other columns are accidentally ordered there); queries
+mixing cust with status / __archived_mix return correlated counts. Times
+of scans are not affected.
+
+LIVE queries are written as the plugin writes them for a history table:
+SELECT ... FROM (SELECT * FROM t WHERE __archived_at IS NULL) x WHERE ...
+
+1. No index (zone maps only), warm ms (cold in brackets)
+---------------------------------------------------------
+                                          h_time      h_rand      h_cust
+U1 d BETWEEN one month (FULL)             3.8 (34)    200 (1996)  168 (991)
+U1 YEAR(d)=1997 AND MONTH(d)=9 (FULL)     14 (23)     283 (284)   253 (224)
+S1 cust = 42, 100 rows (FULL)             113 (797)   128 (1319)  2.8 (6.7)
+S1 cust = 42 (LIVE, archive clustered)    11 (13)     148 (165)   3.6 (8)
+S9 id = 12345678 (FULL)                   2.9 (5.4)   125 (686)   132 (514)
+m10k = 7, 10k rows, 0.01 % (FULL)         128-168     118         -
+m1k = 7, 100k rows, 0.1 % (FULL)          195-306     154         -
+m100 = 7, 1M rows, 1 % (FULL)             183         171         -
+m10 = 7, 10M rows, 10 % (FULL)            197         155         -
+price range, 0.1 % (FULL)                 172         142         -
+all rows, count + sum (FULL)              91          81          46
+live rows, archive clustered (LIVE)       11          185         129
+live rows, archive scattered 30 % (LIVE)  191-224     183         195
+
+Reading:
+- Time order (h_time) gives pruning for free: a month of 1997 in 32 years
+  3.8 ms; in random order (composite key) 200 ms: clustering is worth 50x.
+- DuckDB already prunes through YEAR() / MONTH() (14 ms on h_time, not a
+  full scan): the rewrite into a range gains 3.7x there, 1.4x on h_rand.
+- A scattered needle (cust = 42 in h_time) is a full scan: 113 ms warm,
+  0.8-1.3 s cold. Sorted by cust (h_cust): 2.8 ms.
+- LIVE on a copy archived by age prunes the archive (null statistics of
+  __archived_at): 11 ms against 91 ms for all rows. Archived in place
+  scattered: 191-224 ms, worse than reading everything; the same when the
+  table is not in time order (h_rand, 185 ms).
+
+2. ART indexes on h_time (dwl24/art.sql)
+-----------------------------------------
+Build: cust 41.4 s, id 17.0 s, m10k 83.7 s, m1k 43.0 s.
+File: 4.74 GB -> 14.25 GB for the 4 indexes: about 2.4 GB per index on
+100M rows (the table itself is 1.5 GB). DuckDB reported 341 MB in memory
+after the build: the indexes are paged, not held in memory. A fresh
+process doing one index lookup: 0.39 s, max RSS 127 MB (index loaded
+lazily, 168 ms for the query cold).
+
+Plan type from EXPLAIN ANALYZE (the plain EXPLAIN always says Sequential
+Scan: DuckDB chooses the index scan when the scan starts):
+
+                                                   type          warm ms (cold)  no index
+S1 cust = 42 (FULL)                                Index Scan    3.5 (383)       113
+S1 cust = 42 (LIVE, as the plugin writes it)       Sequential    11 (55)         11
+   same, archive scattered (__archived_mix)        Sequential    108 (294)       -
+S1 LIVE rewrite: rowid IN (SELECT rowid ...)       Index + Seq   45 (87)         -
+S1 LIVE rewrite: index first, live filter after    Index Scan    4.4 (5.1)       -
+   same, archive scattered                         Index Scan    3.3 (48)        -
+   (SELECT ... WHERE cust = 42 OFFSET 0) x WHERE __archived_* IS NULL
+S5 cust = 42 AND status = 'paid' (FULL)            Sequential    129 (1205)      -
+S2 cust IN (42, 77, 1003) (FULL)                   Index Scan    6.0 (159)       -
+S3 cust BETWEEN 42 AND 51, 1000 rows (FULL)        Sequential    150 (426)       -
+S3 cust > 999990, about 1000 rows (FULL)           Index Scan    (61)            -
+S9 id = 12345678 (FULL, id clustered)              Index Scan    2.5 (6.1)       2.9
+m10k = 7, 10k rows (FULL)                          Index Scan    34 (1032)       128-168
+m1k = 7, 100k rows (FULL)                          Index Scan    216 (614)       195-306
+
+Reading:
+- One column, equality or IN or a one-sided range, few rows: the index is
+  used and pays 30x for 100 rows, 4x for 10k rows, nothing at 100k rows
+  (0.1 %, DuckDB's own limit). BETWEEN (two bounds) and two filtered
+  columns: no index.
+- LIVE as the plugin writes it never uses the index (the live filter is a
+  second filtered column). Rewritten "index first, live filter after" it
+  does: 3.3 ms against 108 ms with a scattered archive (33x).
+- rowid IN (subquery): the outer side is a scan again; not useful.
+
+3. Applier writes, no index (h_noidx) against 4 ART (h_time), ms
+------------------------------------------------------------------
+(dwl24/apply_gen.py; "join" = the applier's form: keys in a temporary
+table, UPDATE ... FROM / DELETE ... WHERE EXISTS; "inlist" = WHERE id IN
+(constants))
+                                          no index    4 ART
+insert 10k rows                           15-32       13,052 first, 294-298
+archive marks, 100 random keys, join      357-376     305-364
+archive marks, 100 random keys, inlist    65-66       60-67
+archive marks, 1000 random keys, join     838-999     1,563-7,184
+archive marks, 1000 random keys, inlist   804-827     1,778-1,892
+archive marks, 100 recent keys, join      9-11        147-247
+archive marks, 1000 recent keys, join     5-8         91-119
+archive marks, 1000 recent keys, inlist   30-32       175-192
+delete 1000 random keys, join             312-381     6,730-8,842
+delete 1000 random keys, inlist           303-332     4,741-5,189
+delete 1000 recent keys, join             6-9         1,960-2,394
+delete 1000 recent keys, inlist           31-36       1,876-1,981
+checkpoint after the writes               216         46,391
+
+Reading:
+- The indexes are never used by the applier's writes (the IN list does not
+  help either), and these four together (one unique, three non-unique)
+  make every write slower: inserts 10-20x (the first write loads the
+  indexes: 13 s), deletes 20-300x, archive marks of recent keys 15-20x,
+  the checkpoint 46 s against 0.2 s. Section 5 separates the indexes.
+- Without an index, recent keys are cheap (zone maps / join filter
+  pushdown: 5-36 ms); random keys cost a scan (300-1000 ms per batch on
+  100M rows). For 100 random keys an IN list is 5x faster than the join
+  (66 against 365 ms); at 1000 keys the same.
+
+4. More rewrites and limits (dwl24 p2a, same h_time with its ART), warm ms
+---------------------------------------------------------------------------
+                                                   type          warm (cold)
+S5 cust = 42 AND status = 'paid', as written       Sequential    110-124 (485)
+S5 index first: (SELECT ... WHERE cust = 42
+   OFFSET 0) x WHERE status = 'paid'               Index Scan    3.9-4.0 (144)
+S5 index first as a MATERIALIZED CTE               Index Scan    5.1-5.7 (6.2)
+LIVE index first as a MATERIALIZED CTE,
+   archive scattered                               Index Scan    4.1-5.2 (99)
+S3 cust >= 42 AND cust <= 51 (two bounds)          Sequential    152-159 (293)
+S3 cust >= 999990 (one bound)                      Index Scan    10.4 (143)
+S3 one bound inside, the other after               Sequential    1000-1046
+S2 cust IN (100 values), 10k rows                  Index Scan    36-37 (265)
+S2 cust IN (1000 values), 100k rows                Sequential    574-581 (2180)
+join of 100 keys with h_time on cust               Sequential    201-207
+
+Reading: a filter on several columns can use one ART when the indexed
+filter is evaluated first behind an optimizer barrier (OFFSET 0 or a
+MATERIALIZED CTE): 25x. Two-bounded ranges never use the ART. IN lists use
+it up to DuckDB's row limit. Joins never do.
+
+5. One index at a time, applier writes on h_noidx (100M rows, HDD), ms
+-----------------------------------------------------------------------
+(dwl24/apply1_gen.py: 2 runs each)
+                                        no index     ART cust        ART id
+                                                     (non-unique,    (unique,
+                                                     scattered)      insert order)
+build                                   -            43,829          19,044
+insert 10k rows                         17-53        150-210         32-34
+archive marks, 1000 random keys, join   793-1,684    2,355-8,501     829-939
+delete 1000 random keys, join           372         2,002-2,910     717-934
+checkpoint after the writes             279          35,091          1,847
+
+Reading: the cost is the non-unique index on scattered values (writes
+3-9x, the checkpoint 35 s on the HDD); a unique index on the insert-order
+key costs about 2x on inserts and deletes and nothing on archive marks.
+
+6. Phase 2: through the plugin (release build, throwaway instance)
+-------------------------------------------------------------------
+Table spike.hist, retain_history, 20,000,000 rows 1995-2026 (dwl24: InnoDB
+fill 5 min in 1M-row chunks, SECONDARY_LOAD 63 s), purged by year
+1995-2024: 18,750,856 archived rows, 1,249,144 live. The repository of
+this instance is on tmpfs (RAM): no disk effects in this section.
+Times measured in one mysql session with NOW(6) (dwl24/p2run.py), 3 runs.
+
+The SQL the plugin sends for a LIVE needle (EXPLAIN, SHOW WARNINGS):
+  Seq Scan lake.spike.hist  Filters: __archived_at IS NULL, cust = 42
+
+                                                no index           ART on cust
+FULL cust = 42 (20 rows of 20M)                 38-48              6.4-6.9 (42 first)
+LIVE cust = 42 (plugin's form)                  9-10               8-11 (no index used)
+LIVE cust = 42 on InnoDB (no index on cust)     429-491            465-510
+FULL cust IN (42, 77, 1003)                     136-181            4.8-5.4 (19 first)
+FULL a month of 1997, range                     5.4-6.5            5.8-7.3
+FULL a month of 1997, YEAR() AND MONTH()        21-22              22-35
+FULL all rows                                   37-39              36-72
+LIVE all rows (archive by age)                  7.9-8.4            6.9-8.4
+LIVE all rows on InnoDB                         504-549            484-554
+
+ART on 20M rows: built in 7.0 s, repository 135 MB -> 778 MB.
+
+Applier through the plugin (dwl24/p2apply.py): a batch committed on
+InnoDB, then the time until duckdb_apply_lag_bytes is 0, 2 rounds, ms:
+                                        ART on cust     no index
+insert 100k rows                        741-779         556-740
+update price, 10k scattered live rows   1,318-1,340     1,113-1,129
+plain delete, 10k scattered live rows   1,133-1,163     1,107-1,114
+purge, 10k scattered live rows          1,253-2,513     1,189-1,197
+
+Reading: through MySQL a FULL needle gains 6x (the 20M-row scan is cheap
+and MySQL adds a few ms), an IN list 30x; LIVE is unchanged (the plugin's
+form has two filters). On RAM storage at 20M rows one non-unique ART
+costs the applier 5-20 % (one purge batch 2x); the large costs of section
+5 come with the HDD and 100M rows, mostly at checkpoint.

@@ -1,0 +1,31 @@
+CREATE TABLE tr (id INT PRIMARY KEY, x DOUBLE, f FLOAT) SECONDARY_ENGINE = duckdb;
+INSERT INTO tr VALUES (1, 0.5, 0.5), (2, 1.5, 1.5), (3, 2.5, 2.5), (4, -0.5, -0.5), (5, -1.5, -1.5),
+(6, -2.5, -2.5), (7, 2.675, 2.675), (8, 1.005, 1.005), (9, 0.125, 0.125), (10, -0.4, -0.4),
+(11, 1e300, 1e30), (12, -1e300, 1e-30), (13, 123456.789, 123456.789), (14, NULL, NULL),
+(15, 4503599627370497.5, 0), (16, 0.0000001234, 0.0000001234), (17, 9.999999999999999e22, 9.99e10),
+(18, -0.0, -0.0), (19, 2.5e-320, 1.0), (20, 155.5, 155.5);
+CREATE TABLE te (id INT PRIMARY KEY, loc INT, kind ENUM('residential', 'business', 'industry', 'public'),
+s SET('a', 'b', 'c'), amount DECIMAL(8,2)) SECONDARY_ENGINE = duckdb;
+INSERT INTO te VALUES (1, 1, 'residential', 'a', 10.00), (2, 1, 'business', 'a,b', 20.50),
+(3, 2, 'public', 'c', 5.25), (4, 2, 'residential', NULL, 1.00), (5, 3, 'industry', 'b', 100.00),
+(6, 3, NULL, 'a,c', 7.75), (7, 4, 'business', '', 3.00);
+ALTER TABLE tr SECONDARY_LOAD;
+ALTER TABLE te SECONDARY_LOAD;
+# ROUND of a DOUBLE / FLOAT
+# SELECT id, ROUND(x), ROUND(x, 0), ROUND(x, 1), ROUND(x, 2), ROUND(x, 3), ROUND(x, 10) FROM tr ORDER BY id
+# SELECT id, ROUND(x, -1), ROUND(x, -2), ROUND(x, 300), ROUND(x, -300), ROUND(x, 400), ROUND(x, -400), ROUND(x, NULL) FROM tr ORDER BY id
+# SELECT id, ROUND(f), ROUND(f, 1), ROUND(x * 3, 2), ROUND(x / 7, 4) FROM tr ORDER BY id
+# SELECT ROUND(AVG(x), 2) AS a, ROUND(STD(x), 3) AS s FROM tr WHERE id < 11
+# SELECT id, ROUND(PERCENT_RANK() OVER (ORDER BY id), 4) AS pr FROM tr ORDER BY id
+# An ENUM / SET of a derived table or CTE ordered outside: by its index
+# SELECT d.kind FROM (SELECT DISTINCT kind FROM te) d ORDER BY d.kind
+# SELECT d.kind, d.n FROM (SELECT kind, COUNT(*) AS n FROM te GROUP BY kind) d ORDER BY d.kind DESC
+# WITH c AS (SELECT kind, s, SUM(amount) AS t FROM te GROUP BY kind, s) SELECT kind, s, t FROM c ORDER BY s, kind
+# SELECT x.kind FROM (SELECT d.kind FROM (SELECT kind FROM te LIMIT 100) d) x ORDER BY x.kind, x.kind
+# SELECT kind, RANK() OVER (ORDER BY kind) AS r FROM (SELECT DISTINCT kind FROM te) d ORDER BY 1
+# Refused: an ENUM computed by an expression in the derived table
+# SELECT d.m FROM (SELECT MIN(kind) AS m FROM te GROUP BY loc) d ORDER BY d.m
+SET SESSION use_secondary_engine = FORCED;
+SELECT d.m FROM (SELECT MIN(kind) AS m FROM te GROUP BY loc) d ORDER BY d.m;
+Got one of the listed errors
+DROP TABLE tr, te;

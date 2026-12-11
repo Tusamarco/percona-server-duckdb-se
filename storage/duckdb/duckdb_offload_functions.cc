@@ -16,7 +16,9 @@
 // Query offload, functions: comparisons, arithmetic, temporal and DATE_FORMAT
 // helpers, aggregates, Generator::function and Generator::cast.
 
+#include "storage/duckdb/duckdb_mysql_functions.h"  // kMaxLikeWildcards
 #include "storage/duckdb/duckdb_offload_internal.h"
+#include "storage/duckdb/duckdb_types.h"  // quote_literal
 
 #include <cstdio>
 #include <cstring>
@@ -25,11 +27,14 @@
 #include <vector>
 
 #include "my_time.h"
+#include "sql/derror.h"  // ER_THD_NONCONST
 #include "sql/item_timefunc.h"  // Item_extract, Item_func_add_interval
 #include "sql/mysqld.h"         // system_time_zone_dst_on / _off
 #include "sql/sql_class.h"
 #include "sql/sql_locale.h"  // MY_LOCALE (lc_time_names)
 #include "sql/tztime.h"
+#include "sql/parse_tree_nodes.h"  // PT_order_list
+#include "sql/window.h"            // Window
 
 namespace duckdb_se {
 namespace offload {
@@ -471,6 +476,14 @@ bool Generator::numeric(Item *item, std::string *out, bool in_decimal) {
     *out = "CAST(" + n + " AS DOUBLE)";
     return false;
   }
+  // YEAR (a column, YEAR(), DWL#9 7a): its year number, as MySQL's
+  // val_int() gives it (0 for 0000), an unsigned integer below 10000.
+  if (a->data_type() == MYSQL_TYPE_YEAR) {
+    std::string e;
+    if (expr(a, &e)) return true;
+    *out = in_decimal ? e : "CAST(" + e + " AS BIGINT)";
+    return false;
+  }
   if (a->is_temporal() || a->result_type() == STRING_RESULT)
     return refuse("arithmetic_on_non_number");
   if (a->result_type() == INT_RESULT && a->unsigned_flag && !is_constant(a))
@@ -488,7 +501,9 @@ namespace {
 // The largest value an unsigned integer column can hold (BIT(n), YEAR,
 // unsigned TINYINT..BIGINT); 0 if it is not one.
 unsigned __int128 unsigned_column_max(const Item *item) {
-  if (item->type() != Item::FIELD_ITEM) return 0;
+  // A YEAR expression (YEAR(d), DWL#9 7a): a year of a date, at most 9999.
+  if (item->type() != Item::FIELD_ITEM)
+    return item->data_type() == MYSQL_TYPE_YEAR ? 9999 : 0;
   const Field *f = down_cast<const Item_field *>(item)->field;
   if (f == nullptr) return 0;
   switch (f->real_type()) {
@@ -554,6 +569,43 @@ bool Generator::unsigned_arith(Item *left, Item *right, char op,
   return false;
 }
 
+// Unsigned integer subtraction (an operand unsigned: YEAR, an unsigned
+// column; DWL#9 7a). MySQL raises error 1690 when the result leaves
+// 0..2^64-1, on the rows it evaluates (Item_func_minus::int_op()); DuckDB
+// may evaluate other rows (filters in another order). We compute the exact
+// difference and stop the run with kUnsignedRange on a row out of range:
+// the statement then runs on InnoDB, which gives MySQL's own answer; a
+// statement that can only run in DuckDB (FULL scope) gets error 1690.
+bool Generator::unsigned_minus(Item_func *fn, std::string *out) {
+  std::string sql[2];
+  for (int i = 0; i < 2; i++) {
+    Item *a = fn->arguments()[i]->real_item();
+    if (a->result_type() != INT_RESULT) return refuse("arithmetic_on_unsigned");
+    if (is_constant(a)) {
+      if (a->is_null()) {
+        *out = "NULL";
+        return false;
+      }
+      const longlong v = a->val_int();
+      sql[i] = a->unsigned_flag ? std::to_string(static_cast<ulonglong>(v))
+                                : std::to_string(v);
+    } else if (expr(a, &sql[i])) {
+      return true;
+    }
+  }
+  String text;
+  fn->print(m_thd, &text, QT_NO_DATA_EXPANSION);
+  m_unsigned_check = true;
+  const std::string r = "(CAST(" + sql[0] + " AS HUGEINT) - CAST(" + sql[1] +
+                        " AS HUGEINT))";
+  *out = "(CASE WHEN " + r + " < 0 OR " + r +
+         " > 18446744073709551615 THEN error(" +
+         quote_literal(std::string(kUnsignedRange) +
+                       std::string(text.ptr(), text.length())) +
+         ") ELSE CAST(" + r + " AS UBIGINT) END)";
+  return false;
+}
+
 namespace {
 
 // The session time zone as a fixed offset from UTC, in seconds: UTC, an
@@ -595,14 +647,21 @@ bool session_fixed_offset(THD *thd, long *seconds) {
 
 // A TIMESTAMP column or expression (stored in UTC in DuckDB) as the value
 // in the session time zone, which MySQL's date functions use: the UTC
-// value plus the zone's fixed offset (T3 step 4, 2026-11-26). Zones with
-// daylight saving are refused (the offset changes with the date; MySQL's
-// zone tables and DuckDB's ICU data could also differ).
+// value plus the zone's fixed offset (T3 step 4, 2026-11-26). A zone with
+// daylight saving (a named zone, a SYSTEM zone with DST) goes through
+// MySQL's own conversion run in DuckDB, mysql_local_time() (DWL#9 item 4,
+// 2026-12-10): its zone tables, not DuckDB's ICU data, which could differ.
 bool Generator::local_timestamp(Item *a, std::string *out) {
   long offset = 0;
-  if (!session_fixed_offset(m_thd, &offset))
-    return refuse("timestamp_function_time_zone");
   std::string e;
+  if (!session_fixed_offset(m_thd, &offset)) {
+    const Time_zone *tz = m_thd->time_zone();
+    if (tz == nullptr) return refuse("timestamp_function_time_zone");
+    if (expr(a, &e)) return true;
+    *out = "mysql_local_time(" + e + ", " +
+           std::to_string(time_zone_id(tz)) + ")";
+    return false;
+  }
   if (expr(a, &e)) return true;
   *out = offset == 0 ? e
                      : "(" + e + " + INTERVAL (" + std::to_string(offset) +
@@ -630,12 +689,648 @@ bool Generator::temporal_arg(Item *item, std::string *out) {
   return expr(a, out);
 }
 
+// A constant interval (DWL#9 step 3b), as a DuckDB interval expression with
+// its sign: the parts as MySQL reads them (get_interval_value(): its own
+// parsing of '1:30' HOUR_MINUTE, '1-6' YEAR_MONTH, its rounding of 1.5 DAY,
+// 1.5 SECOND as 1 s and 500000 us), added as MySQL's date_add_interval()
+// adds them: YEAR / QUARTER / MONTH / YEAR_MONTH as months (clamped to the
+// month's end), DAY / WEEK as days, every other unit as one number of
+// microseconds. *null_interval: MySQL reads no interval (NULL), so the
+// result is NULL. Refused: a value MySQL reads with a warning (MySQL would
+// raise it for each row), parts beyond MySQL's limits.
+bool Generator::interval_sql(Item *value, interval_type unit,
+                             std::string *out, bool *null_interval) {
+  *null_interval = false;
+  Diagnostics_area *da = m_thd->get_stmt_da();
+  const ulong before = da->current_statement_cond_count();
+  String buf;
+  Interval iv;
+  const bool none = get_interval_value(value, unit, &buf, &iv);
+  if (da->current_statement_cond_count() != before)
+    return refuse("interval_value_with_warning");
+  if (none) {
+    *null_interval = true;
+    return false;
+  }
+  const std::string sign = iv.neg ? "-" : "";
+  const unsigned long long max_day = MAX_DAY_NUMBER;
+  switch (unit) {
+    case INTERVAL_YEAR:
+    case INTERVAL_QUARTER:
+    case INTERVAL_MONTH:
+    case INTERVAL_YEAR_MONTH: {
+      const unsigned long long months =
+          static_cast<unsigned long long>(iv.year) * 12 + iv.month;
+      if (iv.year > 10000 || months > 120000)
+        return refuse("interval_out_of_range");
+      *out = "to_months(" + sign + std::to_string(months) + ")";
+      return false;
+    }
+    case INTERVAL_DAY:
+    case INTERVAL_WEEK:
+      if (iv.day > max_day) return refuse("interval_out_of_range");
+      *out = "to_days(" + sign + std::to_string(iv.day) + ")";
+      return false;
+    default: {
+      if (iv.day > max_day || iv.hour > max_day * 24 ||
+          iv.minute > max_day * 24 * 60 || iv.second > max_day * 24 * 3600 ||
+          iv.second_part > max_day * 24 * 3600 * 1000000ULL)
+        return refuse("interval_out_of_range");
+      const unsigned long long seconds =
+          ((static_cast<unsigned long long>(iv.day) * 24 + iv.hour) * 60 +
+           iv.minute) * 60 + iv.second;
+      if (seconds > max_day * 24 * 3600 * 4)
+        return refuse("interval_out_of_range");
+      const unsigned long long us = seconds * 1000000ULL + iv.second_part;
+      *out = "to_microseconds(" + sign + std::to_string(us) + ")";
+      return false;
+    }
+  }
+}
+
+// A value as the text CONCAT and GROUP_CONCAT make of it, as MySQL prints
+// it: strings as they are, integers and DECIMAL (with its scale), DATE and
+// DATETIME(0); others refused (DOUBLE, fractional seconds: MySQL prints
+// them its own way).
+bool Generator::concat_text(Item *item, std::string *e) {
+  Item *a = item->real_item();
+  if (a->type() == Item::NULL_ITEM) {
+    *e = "NULL";
+    return false;
+  }
+  if (is_string(a)) {
+    if (a->collation.collation == &my_charset_bin)
+      return refuse("concat_of_binary");
+    return expr(a, e);
+  }
+  if (a->result_type() == INT_RESULT || a->result_type() == DECIMAL_RESULT) {
+    if (a->data_type() == MYSQL_TYPE_BIT) return refuse("concat_argument");
+    if (expr(a, e)) return true;
+    // A YEAR column's text is zero-filled ("0000"), a YEAR expression's is
+    // not (DWL#9 7a).
+    if (a->data_type() == MYSQL_TYPE_YEAR && a->type() == Item::FIELD_ITEM) {
+      *e = "lpad(CAST(" + *e + " AS VARCHAR), 4, '0')";
+      return false;
+    }
+    *e = "CAST(" + *e + " AS VARCHAR)";
+    return false;
+  }
+  if (a->data_type() == MYSQL_TYPE_DATE ||
+      (a->data_type() == MYSQL_TYPE_DATETIME && a->decimals == 0)) {
+    if (is_constant(a)) return refuse("concat_argument");
+    if (expr(a, e)) return true;
+    *e = "CAST(" + *e + " AS VARCHAR)";
+    return false;
+  }
+  return refuse("concat_argument");
+}
+
+// The grouping key of a GROUP BY item of a ROLLUP block (DWL#9 item 5), as
+// GROUP BY printed it: DuckDB's grouping() takes the grouping expressions
+// themselves.
+bool Generator::rollup_key(Item *item, std::string *key) {
+  // Unwrapped as often as MySQL wrapped it (in HAVING twice).
+  Item *it = item->real_item();
+  while (it->type() == Item::FUNC_ITEM &&
+         strcmp(down_cast<Item_func *>(it)->func_name(), "rollup_group_item") == 0)
+    it = down_cast<Item_rollup_group_item *>(it)->inner_item()->real_item();
+  // In HAVING / ORDER BY the server may hand a column of its temporary
+  // table: the statement's column it was made from.
+  Item *src = it;
+  if (it->type() == Item::FIELD_ITEM)
+    if (Item_field *f = source_column(down_cast<Item_field *>(it)); f != nullptr)
+      src = f;
+  for (const Block *b = m_block; b != nullptr; b = b->parent)
+    for (const auto &k : b->group_keys)
+      if (k.first == it || k.first->eq(it) || k.first->eq(src)) {
+        *key = k.second;
+        return false;
+      }
+  return refuse("rollup_key");
+}
+
+// The call of mysql_warning() that records MySQL's warning `code` with its
+// message formatted as MySQL formats it (one %s argument), for the rows the
+// expression is evaluated on (DWL#9 item 3).
+static std::string warning_sql(THD *thd, unsigned code, const char *arg) {
+  char msg[MYSQL_ERRMSG_SIZE];
+  snprintf(msg, sizeof(msg), ER_THD_NONCONST(thd, code), arg);
+  std::string quoted;
+  for (const char *p = msg; *p != '\0'; p++) {
+    if (*p == '\'') quoted += '\'';
+    quoted += *p;
+  }
+  return "mysql_warning(" + std::to_string(code) + ", '" + quoted + "')";
+}
+
+// The OVER clause of a window function (DWL#9 item 1), from MySQL's
+// resolved window (named windows and inheritance already applied):
+// PARTITION BY the items' equality keys (weights / PAD SPACE keys for
+// strings, as GROUP BY), ORDER BY their sort keys with MySQL's NULL
+// placement (as the query's ORDER BY), so partitions and peers follow the
+// collation. with_frame: the frame too, as MySQL resolved it (the
+// aggregates; the ranking functions ignore it).
+bool Generator::window_over(const Window *w, bool with_frame,
+                            std::string *out) {
+  std::string partition;
+  if (const PT_order_list *p = w->effective_partition_by(); p != nullptr) {
+    for (ORDER *o = p->value.first; o != nullptr; o = o->next) {
+      Item *item = (*o->item)->real_item();
+      if (special_column(item) == SpecialColumn::OPAQUE)
+        return refuse("json_or_geometry_in_window");
+      std::string k;
+      if (is_string(item) && str_mode(item) != StrMode::RAW) {
+        if (string_key(item, item->collation.collation, false,
+                       item->max_length, &k))
+          return true;
+      } else if (expr(item, &k)) {
+        return true;
+      }
+      partition += (partition.empty() ? "" : ", ") + k;
+    }
+  }
+  // The frame, read first: RANGE with an offset changes the ORDER BY key.
+  const PT_frame *f = with_frame ? w->frame() : nullptr;
+  if (f != nullptr && f->m_originally_absent) f = nullptr;
+  const auto offset = [](const PT_border *b) {
+    return b->m_border_type == WBT_VALUE_PRECEDING ||
+           b->m_border_type == WBT_VALUE_FOLLOWING;
+  };
+  const bool range = f != nullptr && f->m_query_expression == WFU_RANGE;
+  const bool range_offset =
+      range && (offset(f->m_from) || offset(f->m_to));
+  const bool range_interval =
+      range_offset && ((offset(f->m_from) && f->m_from->m_date_time) ||
+                       (offset(f->m_to) && f->m_to->m_date_time));
+  std::string order;
+  if (const PT_order_list *ob = w->effective_order_by(); ob != nullptr) {
+    if (range_offset) {
+      // RANGE with an offset: MySQL requires one ORDER BY item, numeric
+      // for a number, DATE / DATETIME / TIMESTAMP for an INTERVAL (step
+      // 1c). The offset is added to the value itself, so the key is the
+      // value: a number, or the date as a timestamp (MySQL's DATE minus
+      // an INTERVAL of hours is a DATETIME), a TIMESTAMP in the session
+      // time zone (MySQL adds the INTERVAL to the local time).
+      Item *key = ob->value.elements != 1
+                      ? nullptr
+                      : (*ob->value.first->item)->real_item();
+      if (key == nullptr || is_string(key) ||
+          special_column(key) != SpecialColumn::NONE)
+        return refuse("window_range_order");
+      const enum_field_types t = key->data_type();
+      const bool temporal = t == MYSQL_TYPE_DATE || t == MYSQL_TYPE_NEWDATE ||
+                            t == MYSQL_TYPE_DATETIME ||
+                            t == MYSQL_TYPE_TIMESTAMP;
+      if (range_interval ? !temporal : key->is_temporal())
+        return refuse("window_range_order");
+      std::string k;
+      if (!range_interval) {
+        if (expr(key, &k)) return true;
+      } else if (t == MYSQL_TYPE_TIMESTAMP) {
+        if (local_timestamp(key, &k)) return true;
+      } else {
+        if (expr(key, &k)) return true;
+        k = "CAST(" + k + " AS TIMESTAMP)";
+      }
+      const bool desc = ob->value.first->direction == ORDER_DESC;
+      order = k + (desc ? " DESC NULLS LAST" : " ASC NULLS FIRST");
+    }
+    for (ORDER *o = range_offset ? nullptr : ob->value.first; o != nullptr;
+         o = o->next) {
+      Item *item = (*o->item)->real_item();
+      if (special_column(item) == SpecialColumn::OPAQUE)
+        return refuse("json_or_geometry_in_window");
+      // MySQL sorts ENUM / SET on the index, not the string.
+      const bool by_index =
+          special_column(item) == SpecialColumn::OTHER &&
+          down_cast<Item_field *>(item)->field->real_type() !=
+              MYSQL_TYPE_TIME2;
+      std::string k;
+      if (by_index ? enum_index(*o->item, &k) : order_key(*o->item, &k))
+        return true;
+      const bool desc = o->direction == ORDER_DESC;
+      order += (order.empty() ? "" : ", ") + k +
+               (desc ? " DESC NULLS LAST" : " ASC NULLS FIRST");
+    }
+  }
+  // The frame (step 1b). A frame the query did not write is the standard's
+  // default, the same in DuckDB (with ORDER BY: RANGE from UNBOUNDED
+  // PRECEDING to CURRENT ROW, peers included; without: the partition).
+  std::string frame;
+  if (f != nullptr) {
+    if (f->m_query_expression == WFU_GROUPS || f->m_exclusion != nullptr)
+      return refuse("window_frame");  // MySQL refuses both itself
+    if (range_offset && w->effective_order_by() == nullptr)
+      return refuse("window_range_order");
+    std::string from, to;
+    if (window_border(f->m_from, &from) || window_border(f->m_to, &to))
+      return true;
+    frame = std::string(range ? "RANGE" : "ROWS") + " BETWEEN " + from +
+            " AND " + to;
+  }
+  std::string spec =
+      partition.empty() ? std::string() : "PARTITION BY " + partition;
+  for (const std::string *part : {&order, &frame}) {
+    if (part->empty()) continue;
+    if (!spec.empty()) spec += " ";
+    spec += (part == &order ? "ORDER BY " : "") + *part;
+  }
+  *out = "OVER (" + spec + ")";
+  return false;
+}
+
+// One border of a window frame. An offset is a constant or a parameter
+// (MySQL checks it is not negative); an INTERVAL offset is step 1c.
+bool Generator::window_border(const PT_border *b, std::string *out) {
+  switch (b->m_border_type) {
+    case WBT_CURRENT_ROW:
+      *out = "CURRENT ROW";
+      return false;
+    case WBT_UNBOUNDED_PRECEDING:
+      *out = "UNBOUNDED PRECEDING";
+      return false;
+    case WBT_UNBOUNDED_FOLLOWING:
+      *out = "UNBOUNDED FOLLOWING";
+      return false;
+    case WBT_VALUE_PRECEDING:
+    case WBT_VALUE_FOLLOWING: {
+      Item *v = b->border() == nullptr ? nullptr : b->border()->real_item();
+      if (v == nullptr || !is_constant(v) || v->is_null())
+        return refuse("window_frame_offset");
+      std::string k;
+      if (b->m_date_time) {
+        // INTERVAL value unit (steps 1c, 3b): any unit, the value as MySQL
+        // reads it (interval_sql(), as DATE_ADD); months clamp to the
+        // month's end in both. MySQL refuses a negative or NULL offset
+        // itself.
+        bool null_interval = false;
+        if (interval_sql(v, b->m_int_type, &k, &null_interval)) return true;
+        if (null_interval || k.find("(-") != std::string::npos)
+          return refuse("window_frame_offset");
+      } else if (expr(v, &k)) {
+        return true;
+      }
+      *out = k + (b->m_border_type == WBT_VALUE_PRECEDING ? " PRECEDING"
+                                                          : " FOLLOWING");
+      return false;
+    }
+  }
+  return refuse("window_frame");
+}
+
+// A value a navigation function returns (LEAD / LAG and their default,
+// FIRST / LAST / NTH_VALUE; DWL#9 1c), converted to the function's result
+// type as MySQL converts it. MySQL types LEAD / LAG as IFNULL(expr,
+// default): the aggregated type of both. Numbers become the result's
+// number type (an integer default of a DECIMAL expression a DECIMAL), dates
+// the result's date type (DATE in a DATETIME result at midnight, TIMESTAMP
+// in the session time zone), and in a string result numbers and dates
+// become their text as MySQL prints it: integers, DECIMAL with its scale,
+// DATE, DATETIME / TIMESTAMP without fractional seconds. Refused where the
+// text would differ (DOUBLE, fractional seconds) or the type is special
+// (TIME, YEAR, BIT, ENUM / SET mixed with another type, JSON).
+bool Generator::window_value(Item_sum *s, Item *arg, std::string *out) {
+  Item *a = arg->real_item();
+  if (special_column(a) == SpecialColumn::OPAQUE)
+    return refuse("json_or_geometry_in_window");
+  if (is_constant(a) && a->is_null()) {
+    *out = "NULL";
+    return false;
+  }
+  const enum_field_types r = s->data_type();
+  const enum_field_types t = a->data_type();
+  std::string e;
+  if (t == r) {
+    // Same type: the value as it is (a DECIMAL of another scale is cast
+    // below, as numbers of different types).
+    if (r != MYSQL_TYPE_NEWDECIMAL) return expr(a, out);
+  }
+  // An ENUM / SET column in an ENUM / SET or string result: its text (the
+  // copy stores the text; MySQL sends it).
+  if (special_column(a) == SpecialColumn::OTHER &&
+      a->type() == Item::FIELD_ITEM &&
+      (down_cast<Item_field *>(a)->field->real_type() == MYSQL_TYPE_ENUM ||
+       down_cast<Item_field *>(a)->field->real_type() == MYSQL_TYPE_SET) &&
+      (r == MYSQL_TYPE_ENUM || r == MYSQL_TYPE_SET ||
+       s->result_type() == STRING_RESULT))
+    return expr(a, out);
+  if (special_column(a) != SpecialColumn::NONE ||
+      r == MYSQL_TYPE_TIME || r == MYSQL_TYPE_YEAR || r == MYSQL_TYPE_BIT ||
+      r == MYSQL_TYPE_ENUM || r == MYSQL_TYPE_SET || r == MYSQL_TYPE_JSON)
+    return refuse("window_default_type");
+  // The DuckDB type of the result (not output_kind(): that one also
+  // prepares the select list's read-back).
+  std::string cast;
+  if (r == MYSQL_TYPE_DATE || r == MYSQL_TYPE_NEWDATE || r == MYSQL_TYPE_DATETIME) {
+    if (!is_date_or_datetime(t) && t != MYSQL_TYPE_TIMESTAMP)
+      return refuse("window_default_type");
+    if (temporal_arg(a, &e)) return true;
+    *out = "CAST(" + e + (r == MYSQL_TYPE_DATETIME ? " AS TIMESTAMP)" : " AS DATE)");
+    return false;
+  }
+  switch (s->result_type()) {
+    case INT_RESULT:
+      cast = s->unsigned_flag ? "UBIGINT" : "BIGINT";
+      break;
+    case REAL_RESULT:
+      cast = "DOUBLE";
+      break;
+    case DECIMAL_RESULT: {
+      const unsigned scale = s->decimals;
+      unsigned precision = std::min(s->decimal_precision(), 38U);
+      if (scale > 37) return refuse("decimal_scale_above_37");
+      if (precision < scale) precision = scale;
+      if (precision == 0) precision = 1;
+      cast = "DECIMAL(" + std::to_string(precision) + "," +
+             std::to_string(scale) + ")";
+      break;
+    }
+    case STRING_RESULT:
+      if (is_string(a)) return expr(a, out);
+      if ((a->result_type() == INT_RESULT ||
+           a->result_type() == DECIMAL_RESULT) && !a->is_temporal()) {
+        if (expr(a, &e)) return true;
+        *out = "CAST(" + e + " AS VARCHAR)";
+        return false;
+      }
+      break;
+    default:
+      return refuse("window_default_type");
+  }
+  if (!cast.empty()) {
+    if (is_string(a) || a->is_temporal()) return refuse("window_default_type");
+    if (expr(a, &e)) return true;
+    *out = "CAST(" + e + " AS " + cast + ")";
+    return false;
+  }
+  // A date in a string result: its text, without fractional seconds.
+  if (!a->is_temporal() || a->decimals != 0 ||
+      (!is_date_or_datetime(t) && t != MYSQL_TYPE_TIMESTAMP))
+    return refuse("window_default_type");
+  if (temporal_arg(a, &e)) return true;
+  *out = (t == MYSQL_TYPE_DATE || t == MYSQL_TYPE_NEWDATE) ? "strftime(CAST(" + e + " AS DATE), '%Y-%m-%d')"
+                    : "strftime(CAST(" + e + " AS TIMESTAMP), '%Y-%m-%d %H:%M:%S')";
+  return false;
+}
+
+// A window function (DWL#9 item 1). Step 1a: the ranking functions, which
+// ignore the frame (in SQL, MySQL and DuckDB alike). Step 1b: the
+// aggregates over a window, translated as without one, each aggregate call
+// of the translation followed by the window with its frame.
+bool Generator::window_function(Item_sum *s, std::string *out) {
+  const Window *w = s->window();
+  if (w == nullptr) return refuse("window_without_window");
+  std::string over;
+  switch (s->sum_func()) {
+    case Item_sum::ROW_NUMBER_FUNC:
+    case Item_sum::RANK_FUNC:
+    case Item_sum::DENSE_RANK_FUNC:
+    case Item_sum::CUME_DIST_FUNC:
+    case Item_sum::PERCENT_RANK_FUNC: {
+      static const std::map<Item_sum::Sumfunctype, const char *> names = {
+          {Item_sum::ROW_NUMBER_FUNC, "row_number()"},
+          {Item_sum::RANK_FUNC, "rank()"},
+          {Item_sum::DENSE_RANK_FUNC, "dense_rank()"},
+          {Item_sum::CUME_DIST_FUNC, "cume_dist()"},
+          {Item_sum::PERCENT_RANK_FUNC, "percent_rank()"}};
+      if (window_over(w, false, &over)) return true;
+      *out = std::string(names.at(s->sum_func())) + " " + over;
+      return false;
+    }
+    case Item_sum::NTILE_FUNC: {
+      // NTILE(n): n a positive integer constant or parameter (MySQL checks
+      // it); its value at this execution.
+      Item *n = s->get_arg(0)->real_item();
+      if (!is_constant(n) || n->result_type() != INT_RESULT)
+        return refuse("ntile_argument");
+      const longlong v = n->val_int();
+      if (n->null_value || v <= 0) return refuse("ntile_argument");
+      if (window_over(w, false, &over)) return true;
+      *out = "ntile(" + std::to_string(v) + ") " + over;
+      return false;
+    }
+    case Item_sum::COUNT_FUNC:
+    case Item_sum::SUM_FUNC:
+    case Item_sum::AVG_FUNC:
+    case Item_sum::MIN_FUNC:
+    case Item_sum::MAX_FUNC:
+    case Item_sum::STD_FUNC:       // DWL#9 6a
+    case Item_sum::VARIANCE_FUNC:  // DWL#9 6a
+    case Item_sum::SUM_BIT_FUNC:   // DWL#9 6a
+      if (window_over(w, true, &over)) return true;
+      return aggregate_call(s, " " + over, out);
+    case Item_sum::LEAD_LAG_FUNC: {
+      // Step 1c. LEAD / LAG(expr [, offset [, default]]): the offset a
+      // non-negative integer constant or parameter (MySQL checks it); the
+      // default only for rows beyond the partition (a NULL value is kept),
+      // as DuckDB's lead / lag. The frame does not apply.
+      const bool lead = strcmp(s->func_name(), "lead") == 0;
+      longlong n = 1;
+      if (s->argument_count() >= 2) {
+        Item *o = s->get_arg(1)->real_item();
+        if (!is_constant(o) || o->result_type() != INT_RESULT)
+          return refuse("lead_lag_offset");
+        n = o->val_int();
+        if (o->null_value || n < 0) return refuse("lead_lag_offset");
+      }
+      std::string v, d;
+      if (window_value(s, s->get_arg(0), &v)) return true;
+      if (s->argument_count() == 3 && window_value(s, s->get_arg(2), &d))
+        return true;
+      if (window_over(w, false, &over)) return true;
+      *out = std::string(lead ? "lead(" : "lag(") + v + ", " +
+             std::to_string(n) + (d.empty() ? "" : ", " + d) + ") " + over;
+      return false;
+    }
+    case Item_sum::FIRST_LAST_VALUE_FUNC:
+    case Item_sum::NTH_VALUE_FUNC: {
+      // Step 1c. FIRST_VALUE / LAST_VALUE / NTH_VALUE(expr, n) over the
+      // frame (with ORDER BY and no frame written: up to the current row's
+      // last peer, in both). RESPECT NULLS and FROM FIRST only (MySQL
+      // refuses the others); n a positive integer constant or parameter.
+      std::string v;
+      if (window_value(s, s->get_arg(0), &v)) return true;
+      std::string fn;
+      if (s->sum_func() == Item_sum::NTH_VALUE_FUNC) {
+        Item *k = s->get_arg(1)->real_item();
+        if (!is_constant(k) || k->result_type() != INT_RESULT)
+          return refuse("nth_value_argument");
+        const longlong nth = k->val_int();
+        if (k->null_value || nth <= 0) return refuse("nth_value_argument");
+        fn = "nth_value(" + v + ", " + std::to_string(nth) + ")";
+      } else {
+        fn = std::string(s->func_name()) + "(" + v + ")";
+      }
+      if (window_over(w, true, &over)) return true;
+      *out = fn + " " + over;
+      return false;
+    }
+    default:
+      return refuse(std::string("window_function:") + s->func_name());
+  }
+}
+
 bool Generator::aggregate(Item_sum *s, std::string *out) {
-  if (s->m_is_window_function) return refuse("window_function");
+  // ROLLUP: MySQL's switcher of one aggregate per level; the aggregate
+  // itself (DuckDB computes every level).
+  if (s->sum_func() == Item_sum::ROLLUP_SUM_SWITCHER_FUNC)
+    s = s->unwrap_sum();
+  if (s->m_is_window_function) return window_function(s, out);
   if (m_block->agg_depth > 0) return refuse("nested_aggregate");
   if (s->aggr_query_block != nullptr && m_block->qb != nullptr &&
       s->aggr_query_block != m_block->qb)
     return refuse("aggregate_of_outer_query");
+  if (s->sum_func() == Item_sum::GROUP_CONCAT_FUNC) {
+    m_block->agg_depth++;
+    const bool failed = group_concat(s, out);
+    m_block->agg_depth--;
+    return failed;
+  }
+  return aggregate_call(s, "", out);
+}
+
+// GROUP_CONCAT([DISTINCT] fields [ORDER BY ...] [SEPARATOR s]) as MySQL
+// computes it (Item_func_group_concat, DWL#9 6b):
+// - a row with a NULL field is skipped; the fields as CONCAT's text;
+// - without DISTINCT: in the ORDER BY order, ties in MySQL's reading
+//   order (the primary key with one table); no ORDER BY: the primary key
+//   with one table, otherwise duckdb_grouped_spelling (ANY: DuckDB's order,
+//   STRICT: refused);
+// - DISTINCT: the fields compared by their collation keys, the result in
+//   the order of those keys (MySQL's unique tree), or of the same fields
+//   in one direction when ORDER BY names them; where equal keys have
+//   several spellings, one is shown (ANY; STRICT: refused); an ORDER BY on
+//   other expressions depends on the row MySQL meets first: refused;
+// - cut at group_concat_max_len bytes on a character boundary with warning
+//   1260 (mysql_group_concat_cut()), its row number the count of values in
+//   the group (MySQL counts in its own reading order).
+bool Generator::group_concat(Item_sum *s, std::string *out) {
+  auto *g = down_cast<Item_func_group_concat *>(s);
+  const CHARSET_INFO *rcs = g->collation.collation;
+  if (strcmp(rcs->csname, "utf8mb4") != 0 &&
+      strcmp(rcs->csname, "utf8mb3") != 0 && strcmp(rcs->csname, "ascii") != 0)
+    return refuse("group_concat_charset");
+  const Mem_root_array<ORDER> &order = g->get_order_array();
+  const unsigned n_order = static_cast<unsigned>(order.size());
+  const unsigned n_fields = g->argument_count() - n_order;
+  if (n_fields == 0) return refuse("group_concat_arguments");
+  // The row's text, and for DISTINCT each field's equality key.
+  std::string v, keys;
+  bool spellings = false;  // a field whose equal keys can differ in text
+  for (unsigned i = 0; i < n_fields; i++) {
+    Item *f = g->get_arg(i)->real_item();
+    if (special_column(f) == SpecialColumn::OPAQUE)
+      return refuse("json_or_geometry_in_group_concat");
+    std::string t, k;
+    if (concat_text(f, &t)) return true;
+    v += (v.empty() ? "" : " || ") + t;
+    if (g->has_distinct()) {
+      if (is_string(f) && str_mode(f) != StrMode::RAW) {
+        if (string_key(f, f->collation.collation, false, f->max_length, &k))
+          return true;
+        spellings = true;
+      } else if (special_column(f) == SpecialColumn::OTHER) {
+        return refuse("group_concat_distinct_argument");
+      } else if (expr(f, &k)) {
+        return true;
+      }
+      keys += ", k" + std::to_string(i) + " := " + k;
+    }
+  }
+  v = "(" + v + ")";
+  std::string sep;
+  {
+    const String *sp = g->get_separator_str();
+    std::string q = "'";
+    for (size_t i = 0; sp != nullptr && i < sp->length(); i++) {
+      if ((*sp)[i] == '\'') q += '\'';
+      q += (*sp)[i];
+    }
+    sep = q + "'";
+  }
+  const bool one_table = m_block->tables.size() == 1;
+  std::string pk;
+  if (one_table) {
+    const auto info = m_info.find(*m_block->tables.begin());
+    if (info != m_info.end()) pk = info->second.pk_parts;
+  }
+  std::string agg, count;
+  if (!g->has_distinct()) {
+    std::string by;
+    for (const ORDER &o : order) {
+      Item *item = (*o.item)->real_item();
+      if (special_column(item) == SpecialColumn::OPAQUE)
+        return refuse("json_or_geometry_in_group_concat");
+      const bool by_index =
+          special_column(item) == SpecialColumn::OTHER &&
+          down_cast<Item_field *>(item)->field->real_type() != MYSQL_TYPE_TIME2;
+      std::string k;
+      if (by_index ? enum_index(*o.item, &k) : order_key(*o.item, &k))
+        return true;
+      by += (by.empty() ? "" : ", ") + k +
+            (o.direction == ORDER_DESC ? " DESC NULLS LAST" : " ASC NULLS FIRST");
+    }
+    if (!pk.empty()) {
+      by += (by.empty() ? "" : ", ") + pk;  // MySQL's reading order on one table
+    } else if (by.empty() &&
+               grouped_spelling(m_thd) != GroupedSpelling::ANY) {
+      return refuse("group_concat_order");
+    }
+    agg = "string_agg(" + v + ", " + sep +
+          (by.empty() ? std::string() : " ORDER BY " + by) + ")";
+    count = "count(" + v + ")";
+  } else {
+    // ORDER BY absent, or the same fields in one direction.
+    bool desc = false;
+    if (n_order > 0) {
+      if (n_order != n_fields) return refuse("group_concat_distinct_order");
+      desc = order[0].direction == ORDER_DESC;
+      for (unsigned i = 0; i < n_order; i++) {
+        Item *oi = (*order[i].item)->real_item();
+        Item *fi = g->get_arg(i)->real_item();
+        if ((order[i].direction == ORDER_DESC) != desc ||
+            !(oi == fi || oi->eq(fi)))
+          return refuse("group_concat_distinct_order");
+      }
+    }
+    if (spellings && grouped_spelling(m_thd) != GroupedSpelling::ANY)
+      return refuse("grouped_string_value_in_join");
+    const std::string sorted =
+        "list_sort(list(DISTINCT struct_pack(" + keys.substr(2) + ", v := " +
+        v + ")) FILTER (WHERE " + v + " IS NOT NULL), '" +
+        (desc ? "DESC" : "ASC") + "')";
+    std::string kept = sorted;
+    if (spellings) {
+      // One element per key: the first of each run of equal keys.
+      std::string differs;
+      for (unsigned i = 0; i < n_fields; i++)
+        differs += " OR " + sorted + "[i - 1].k" + std::to_string(i) +
+                   " IS DISTINCT FROM x.k" + std::to_string(i);
+      kept = "list_filter(" + sorted + ", lambda x, i: i = 1" + differs + ")";
+    }
+    agg = "array_to_string(list_transform(" + kept + ", lambda x: x.v), " +
+          sep + ")";
+    count = "len(" + kept + ")";
+  }
+  char msg[MYSQL_ERRMSG_SIZE];
+  snprintf(msg, sizeof(msg), "%s",
+           ER_THD_NONCONST(m_thd, ER_CUT_VALUE_GROUP_CONCAT));
+  std::string quoted = "'";
+  for (const char *p = msg; *p != '\0'; p++) {
+    if (*p == '\'') quoted += '\'';
+    quoted += *p;
+  }
+  *out = "mysql_group_concat_cut(" + agg + ", " + count + ", " +
+         std::to_string(g->get_group_concat_max_len()) + ", " + quoted + "')";
+  return false;
+}
+
+// An aggregate; over: empty, or " OVER (...)" after each aggregate call
+// (a window aggregate, DWL#9 1b). A window aggregate may hold aggregates of
+// the GROUP BY (SUM(SUM(x)) OVER ...): those are translated without it.
+bool Generator::aggregate_call(Item_sum *s, const std::string &over,
+                               std::string *out) {
+  const bool window = !over.empty();
   const Item_sum::Sumfunctype f = s->sum_func();
   if (s->argument_count() != 1) return refuse("aggregate_arguments");
   Item *arg = s->get_arg(0)->real_item();
@@ -643,20 +1338,23 @@ bool Generator::aggregate(Item_sum *s, std::string *out) {
       f != Item_sum::COUNT_FUNC)
     return refuse(std::string("json_or_geometry_in_aggregate:") +
                   s->func_name());
-  m_block->agg_depth++;
+  // Not for a window aggregate: the aggregates inside it are allowed.
+  const int depth = window ? 0 : 1;
+  m_block->agg_depth += depth;
   struct Leave {
     int &d;
-    ~Leave() { d--; }
-  } leave{m_block->agg_depth};
+    int n;
+    ~Leave() { d -= n; }
+  } leave{m_block->agg_depth, depth};
   std::string a;
   switch (f) {
     case Item_sum::COUNT_FUNC:
       if (is_constant(arg) && !arg->is_null()) {
-        *out = "count(*)";
+        *out = "count(*)" + over;
         return false;
       }
       if (expr(arg, &a)) return true;
-      *out = "count(" + a + ")";
+      *out = "count(" + a + ")" + over;
       return false;
     case Item_sum::COUNT_DISTINCT_FUNC:
       if (is_string(arg)) {
@@ -666,7 +1364,7 @@ bool Generator::aggregate(Item_sum *s, std::string *out) {
       } else if (expr(arg, &a)) {
         return true;
       }
-      *out = "count(DISTINCT " + a + ")";
+      *out = "count(DISTINCT " + a + ")" + over;
       return false;
     case Item_sum::SUM_FUNC:
     case Item_sum::SUM_DISTINCT_FUNC:
@@ -689,13 +1387,13 @@ bool Generator::aggregate(Item_sum *s, std::string *out) {
                             f == Item_sum::AVG_DISTINCT_FUNC;
       const std::string d = distinct ? "DISTINCT " : "";
       if (f == Item_sum::SUM_FUNC || f == Item_sum::SUM_DISTINCT_FUNC) {
-        *out = "sum(" + d + a + ")";
+        *out = "sum(" + d + a + ")" + over;
         return false;
       }
       // MySQL's AVG of integers and decimals is an exact decimal; DuckDB's
       // AVG is DOUBLE: exact sum divided by the count.
       if (arg->result_type() == REAL_RESULT) {
-        *out = "avg(" + d + a + ")";
+        *out = "avg(" + d + a + ")" + over;
         return false;
       }
       // MySQL divides the exact sum by the count with its decimal division
@@ -703,9 +1401,9 @@ bool Generator::aggregate(Item_sum *s, std::string *out) {
       // AVG keeps the truncated digits (Item_sum_avg::val_decimal does not
       // round; the output does).
       // The sum has at most the argument's digits plus 19 (row count).
-      return exact_division("sum(" + d + a + ")",
+      return exact_division("sum(" + d + a + ")" + over,
                             static_cast<int>(arg->decimals),
-                            "count(" + d + a + ")", 0, -1,
+                            "count(" + d + a + ")" + over, 0, -1,
                             static_cast<int>(arg->decimal_precision()) + 19,
                             out);
     }
@@ -717,12 +1415,31 @@ bool Generator::aggregate(Item_sum *s, std::string *out) {
         // Values equal under PAD SPACE ('' and ' ') tie: MySQL keeps the
         // first one met, the smallest primary key in a scan. The tie is
         // broken on the primary key (negated for MAX).
-        // In a join the first row met depends on the join order: refused.
-        if (m_block->tables.size() > 1) return refuse("padded_min_max_in_join");
-        if (arg->type() != Item::FIELD_ITEM)
-          return refuse("padded_min_max_of_expression");
-        const auto info =
-            m_info.find(down_cast<Item_field *>(arg)->field->table);
+        // In a join the first row met depends on the join order, over a
+        // window on MySQL's frame processing: with duckdb_grouped_spelling
+        // = ANY (DWL#9) the smallest key wins and among equal keys any
+        // spelling; STRICT refuses.
+        if (m_block->tables.size() > 1 || window) {
+          if (grouped_spelling(m_thd) != GroupedSpelling::ANY)
+            return refuse(window ? "padded_min_max_in_window"
+                                 : "padded_min_max_in_join");
+          std::string key;
+          if (expr(arg, &a) || order_key(arg, &key)) return true;
+          const bool min = f == Item_sum::MIN_FUNC;
+          *out = std::string(min ? "arg_min(" : "arg_max(") + a + ", " + key +
+                 ") FILTER (WHERE " + a + " IS NOT NULL)" + over;
+          return false;
+        }
+        // An expression (DWL#9 2b): its key is computed in DuckDB
+        // (rtrim / mysql_weight()); on one table, so the tie is broken on
+        // that table's primary key as for a column.
+        const TABLE *table =
+            arg->type() == Item::FIELD_ITEM
+                ? down_cast<Item_field *>(arg)->field->table
+                : (m_block->tables.size() == 1 ? *m_block->tables.begin()
+                                               : nullptr);
+        if (table == nullptr) return refuse("padded_min_max_of_expression");
+        const auto info = m_info.find(table);
         if (info == m_info.end() || info->second.pk_negated.empty())
           return refuse("padded_min_max_key");
         std::string key;
@@ -737,7 +1454,72 @@ bool Generator::aggregate(Item_sum *s, std::string *out) {
       if (is_string(arg) && str_mode(arg) == StrMode::REFUSE)
         return refuse_collation(arg);
       if (expr(arg, &a)) return true;
-      *out = std::string(fn) + "(" + a + ")";
+      *out = std::string(fn) + "(" + a + ")" + over;
+      return false;
+    }
+    case Item_sum::STD_FUNC:
+    case Item_sum::VARIANCE_FUNC: {
+      // STD / STDDEV / STDDEV_POP / STDDEV_SAMP, VARIANCE / VAR_POP /
+      // VAR_SAMP (DWL#9 6a): DOUBLE in both engines, each with its own
+      // running algorithm, so the last digits can differ: the rule of SUM /
+      // AVG of FLOAT / DOUBLE (duckdb_offload_float_aggregates). NULL for no
+      // row, and for the sample forms for one row, in both.
+      if (is_string(arg) || arg->is_temporal() ||
+          special_column(arg) != SpecialColumn::NONE)
+        return refuse("std_or_variance_of_non_number");
+      if (float_aggregates(m_thd) == FloatAggregates::REFUSE)
+        return refuse(
+            "std_or_variance: computed in floating point, the last digits "
+            "can differ from InnoDB (duckdb_offload_float_aggregates=REFUSE)");
+      if (expr(arg, &a)) return true;
+      const std::string name = s->func_name();
+      const bool sample = name == "stddev_samp" || name == "var_samp";
+      const char *fn = f == Item_sum::STD_FUNC
+                           ? (sample ? "stddev_samp" : "stddev_pop")
+                           : (sample ? "var_samp" : "var_pop");
+      *out = std::string(fn) + "(CAST(" + a + " AS DOUBLE))" + over;
+      return false;
+    }
+    case Item_sum::SUM_BIT_FUNC: {
+      // BIT_AND / BIT_OR / BIT_XOR (DWL#9 6a): BIGINT UNSIGNED over the 64
+      // bits of each value (a negative integer as its two's complement, a
+      // DECIMAL rounded half away from zero first, as MySQL); NULLs
+      // skipped; no row: all bits for BIT_AND, 0 for BIT_OR / BIT_XOR
+      // (DuckDB: NULL). Refused: DOUBLE (MySQL's rounding of a DOUBLE to an
+      // integer to verify first), strings (binary strings are combined
+      // byte by byte in MySQL).
+      const std::string name = s->func_name();
+      const char *fn = name == "bit_and"  ? "bit_and"
+                       : name == "bit_or" ? "bit_or"
+                                          : "bit_xor";
+      const std::string empty =
+          name == "bit_and" ? "18446744073709551615" : "0";
+      if (is_string(arg) || arg->is_temporal() ||
+          arg->result_type() == REAL_RESULT ||
+          special_column(arg) == SpecialColumn::OPAQUE ||
+          special_column(arg) == SpecialColumn::OTHER)
+        return refuse(std::string("bit_aggregate_argument:") + name);
+      if (expr(arg, &a)) return true;
+      if (arg->result_type() == DECIMAL_RESULT) {
+        // Rounded to an integer; one that does not fit 64 bits: MySQL
+        // clips it with a warning.
+        if (static_cast<int>(arg->decimal_precision()) -
+                static_cast<int>(arg->decimals) > 18)
+          return refuse("bit_aggregate_decimal_range");
+        a = "CAST(round(" + a + ") AS BIGINT)";
+      }
+      if (arg->unsigned_flag && arg->result_type() == INT_RESULT) {
+        *out = "coalesce(" + std::string(fn) + "(CAST(" + a +
+               " AS UBIGINT))" + over + ", CAST(" + empty + " AS UBIGINT))";
+        return false;
+      }
+      // Signed values: the bits combined as BIGINT, the result read as
+      // unsigned (two's complement).
+      const std::string r =
+          std::string(fn) + "(CAST(" + a + " AS BIGINT))" + over;
+      *out = "coalesce(CAST(CASE WHEN " + r + " < 0 THEN CAST(" + r +
+             " AS HUGEINT) + 18446744073709551616 ELSE CAST(" + r +
+             " AS HUGEINT) END AS UBIGINT), CAST(" + empty + " AS UBIGINT))";
       return false;
     }
     default:
@@ -782,11 +1564,25 @@ bool Generator::special_args(Item_func *fn) {
       break;
   }
   Item **args = fn->arguments();
+  // Simple CASE on an ENUM / SET column (DWL#9 7b): the operand compares
+  // with each WHEN value (the CASE_FUNC branch of function()); its THEN /
+  // ELSE values still follow the rule below.
+  int case_operand = -1;
+  if (fn->functype() == Item_func::CASE_FUNC)
+    case_operand = down_cast<Item_func_case *>(fn)->get_first_expr_num();
   for (unsigned i = 0; i < fn->argument_count(); i++) {
+    if (static_cast<int>(i) == case_operand) continue;
     const SpecialColumn k = special_column(args[i]->real_item());
     // LIKE on ENUM / SET matches the string value, as stored.
     if (k == SpecialColumn::OTHER && fn->functype() == Item_func::LIKE_FUNC &&
         !args[i]->real_item()->is_temporal())
+      continue;
+    // A YEAR column in CAST and CONCAT: its year number / zero-filled text
+    // (cast(), DWL#9 7a).
+    if (k == SpecialColumn::NUMBER &&
+        args[i]->real_item()->data_type() == MYSQL_TYPE_YEAR &&
+        (fn->functype() == Item_func::TYPECAST_FUNC ||
+         strcmp(fn->func_name(), "concat") == 0))
       continue;
     if (k == SpecialColumn::OTHER ||
         (k == SpecialColumn::NUMBER && fn->result_type() != INT_RESULT))
@@ -822,7 +1618,11 @@ bool Generator::function(Item_func *fn, std::string *out) {
       return typed_literal(fn, m_temporal, out);
     return value_literal(fn, out);
   }
-  if (special_args(fn)) return true;
+  // rollup_group_item and grouping() (DWL#9 item 5) only pass a column
+  // through or name it: any column type.
+  const bool rollup_item = strcmp(fn->func_name(), "rollup_group_item") == 0 ||
+                           strcmp(fn->func_name(), "grouping") == 0;
+  if (!rollup_item && special_args(fn)) return true;
   auto compare = [&](const char *op) {
     std::vector<std::string> ops;
     const bool ordering = op[0] == '<' || op[0] == '>';
@@ -838,6 +1638,8 @@ bool Generator::function(Item_func *fn, std::string *out) {
     if (fn->result_type() == INT_RESULT && fn->unsigned_flag &&
         (op[0] == '+' || op[0] == '*'))
       return unsigned_arith(args[0], args[1], op[0], out);
+    if (fn->result_type() == INT_RESULT && fn->unsigned_flag && op[0] == '-')
+      return unsigned_minus(fn, out);
     std::string l, r;
     // In DECIMAL arithmetic an integer operand stays as it is (DuckDB
     // turns it into DECIMAL(w, 0) exactly); CAST(.. AS BIGINT) would make
@@ -921,44 +1723,91 @@ bool Generator::function(Item_func *fn, std::string *out) {
       *out = all.empty() ? "TRUE" : "(" + all + ")";
       return false;
     }
+    case Item_func::COLLATE_FUNC:
+      // x COLLATE c: the same text (MySQL requires c to belong to x's
+      // character set); the collation is the item's, which every
+      // collation-dependent operation reads (comparisons key it with
+      // mysql_weight(), LIKE / LOCATE pass it to MySQL's code) (DWL#9).
+      return expr(args[0], out);
     case Item_func::LIKE_FUNC: {
       Item *a = args[0]->real_item();
       if (!is_string(a) || is_constant(a)) return refuse("like_argument");
       if (a->collation.collation == &my_charset_bin)
         return refuse("like_on_binary_string");
-      // LIKE compares characters, not weights, and never pads ('a ' LIKE
-      // 'a' is false also under PAD SPACE). Under a binary collation of any
-      // character set (latin1_bin, utf8mb4_bin, gbk_bin ...) a character
-      // matches only itself, and the copy holds each value converted to
-      // UTF-8 character by character: DuckDB's LIKE on it is MySQL's. The
-      // collation is the LIKE's own (a COLLATE clause can change it).
-      const CHARSET_INFO *like_cs = fn->compare_collation();
-      if (like_cs == nullptr) like_cs = a->collation.collation;
-      const bool binary_like = (like_cs->state & MY_CS_BINSORT) != 0;
-      if (!binary_like && str_mode(a) != StrMode::RAW &&
-          str_mode(a) != StrMode::PAD)
-        return refuse_collation(a);
       if (!is_constant(args[1]) || !is_string(args[1]->real_item()))
         return refuse("like_pattern_not_constant");
-      // Trailing spaces are significant in LIKE, PAD SPACE or not.
-      std::string s, p;
-      if (expr(a, &s) || literal(args[1]->real_item(), &p)) return true;
       // The escape character MySQL uses: the ESCAPE clause, else '\\'
       // (none under NO_BACKSLASH_ESCAPES), Item_func_like::eval_escape_clause.
-      // DuckDB's LIKE has no default escape: we always name it.
       auto *like = down_cast<Item_func_like *>(fn);
       if (n > 2 && !is_constant(args[2]))
         return refuse("like_escape_not_constant");
       if (!like->escape_is_evaluated()) return refuse("like_escape");
       const int esc = like->escape();
-      std::string escape;
-      if (esc != 0) {
-        if (esc < 0 || esc > 127) return refuse("like_escape");
-        const char c = static_cast<char>(esc);
-        escape = c == '\'' ? " ESCAPE ''''" : std::string(" ESCAPE '") + c +
-                                                  "'";
+      // The LIKE's own collation (a COLLATE clause on either side can set
+      // it), not the column's.
+      const CHARSET_INFO *like_cs = fn->compare_collation();
+      if (like_cs == nullptr) like_cs = a->collation.collation;
+      std::string s;
+      // `col COLLATE x LIKE ...`: the text is the column's (COLLATE needs the
+      // same character set), and like_cs already is x.
+      Item *text = a;
+      while (text->type() == Item::FUNC_ITEM &&
+             down_cast<Item_func *>(text)->functype() ==
+                 Item_func::COLLATE_FUNC)
+        text = down_cast<Item_func *>(text)->arguments()[0]->real_item();
+      if ((like_cs->state & MY_CS_BINSORT) != 0) {
+        // LIKE compares characters, not weights, and never pads ('a ' LIKE
+        // 'a' is false also under PAD SPACE). Under a binary collation of
+        // any character set (latin1_bin, utf8mb4_bin, gbk_bin ...) a
+        // character matches only itself, and the copy holds each value
+        // converted to UTF-8 character by character: DuckDB's LIKE on it is
+        // MySQL's. DuckDB's LIKE has no default escape: we always name it.
+        std::string p;
+        if (expr(text, &s) || literal(args[1]->real_item(), &p)) return true;
+        std::string escape;
+        if (esc != 0) {
+          if (esc < 0 || esc > 127) return refuse("like_escape");
+          const char c = static_cast<char>(esc);
+          escape = c == '\'' ? " ESCAPE ''''"
+                             : std::string(" ESCAPE '") + c + "'";
+        }
+        *out = "(" + s + " LIKE " + p + escape + ")";
+        return false;
       }
-      *out = "(" + s + " LIKE " + p + escape + ")";
+      // Any other collation: MySQL compares character by character with the
+      // collation's rules (wildcmp: 'a' LIKE 'á' under _ai_, but 'ß' LIKE
+      // 'ss' false although 'ß' = 'ss'), which no DuckDB LIKE reproduces.
+      // mysql_like() runs MySQL's own wildcmp in DuckDB (DWL#9 item 2), on
+      // the pattern converted to the collation's character set as MySQL
+      // does (Item_func_like::val_int(), eval_string_arg()).
+      if ((m_thd->variables.sql_mode & MODE_PAD_CHAR_TO_FULL_LENGTH) != 0 &&
+          is_char_column(a))
+        return refuse("like_padded_char");
+      Item *pi = args[1]->real_item();
+      String buf;
+      const String *pv = pi->val_str(&buf);
+      if (pv == nullptr || pi->null_value) {
+        *out = "NULL";
+        return false;
+      }
+      String conv;
+      uint errors = 0;
+      if (conv.copy(pv->ptr(), pv->length(), pv->charset(), like_cs,
+                    &errors) ||
+          errors != 0)
+        return refuse("like_pattern_charset");
+      // wildcmp recurses once per '%': we bound the depth, as no stack check
+      // runs outside MySQL's threads (kMaxLikeWildcards).
+      size_t wildcards = 0;
+      for (size_t i = 0; i < conv.length(); i++)
+        if (conv.ptr()[i] == '%') wildcards++;
+      if (wildcards > kMaxLikeWildcards)
+        return refuse("like_pattern_wildcards");
+      if (expr(text, &s)) return true;
+      *out = "mysql_like(" + s + ", " +
+             blob_literal(std::string(conv.ptr(), conv.length())) + ", " +
+             std::to_string(esc) + ", " + std::to_string(like_cs->number) +
+             ")";
       return false;
     }
     case Item_func::PLUS_FUNC: return arith("+");
@@ -1013,8 +1862,57 @@ bool Generator::function(Item_func *fn, std::string *out) {
       // MySQL rounds half to even. TRUNCATE is not translated.
       if (name != "round") return refuse("truncate");
       if (fn->result_type() == REAL_RESULT ||
-          args[0]->result_type() == REAL_RESULT)
-        return refuse("round_of_double");
+          args[0]->result_type() == REAL_RESULT) {
+        // ROUND of a DOUBLE (DWL#9, 2026-12-11): MySQL's my_double_round(),
+        // rint(v * 10^d) / 10^d, rint rounding half to even. rint is
+        // written with exact operations (x - trunc(x), x / 2, 2 * y are
+        // exact on doubles), not with DuckDB's own rounding functions:
+        // a .5 fraction goes to the even neighbour, 2 * round(x / 2),
+        // any other to the nearest, round(x). 10^d is the double literal
+        // 1e<d>, as MySQL's table of powers.
+        longlong dec = 0;
+        bool dec_unsigned = false;
+        if (n > 1) {
+          if (is_constant(args[1]) && args[1]->is_null()) {
+            *out = "CAST(NULL AS DOUBLE)";
+            return false;
+          }
+          if (!is_constant(args[1]) || args[1]->result_type() != INT_RESULT)
+            return refuse("round_digits_not_constant");
+          dec = args[1]->val_int();
+          dec_unsigned = args[1]->unsigned_flag;
+        }
+        std::string a;
+        if (numeric(args[0], &a)) return true;
+        const std::string v = "CAST(" + a + " AS DOUBLE)";
+        auto rint = [](const std::string &x) {
+          return "(CASE WHEN abs(" + x + " - trunc(" + x +
+                 ")) = 0.5 THEN 2 * round(" + x + " / 2) ELSE round(" + x +
+                 ") END)";
+        };
+        const bool negative = dec < 0 && !dec_unsigned;
+        if (negative && dec <= -309) {
+          *out = "(CASE WHEN " + v + " IS NULL THEN NULL ELSE 0.0::DOUBLE END)";
+          return false;
+        }
+        const unsigned long long abs_dec =
+            negative ? static_cast<unsigned long long>(-dec)
+                     : static_cast<unsigned long long>(dec);
+        if (!negative && abs_dec >= 309) {
+          // 10^d is infinite: MySQL returns the value as it is.
+          *out = v;
+          return false;
+        }
+        const std::string p = "1e" + std::to_string(abs_dec);
+        if (negative) {
+          *out = "(" + rint("(" + v + " / " + p + ")") + " * " + p + ")";
+        } else {
+          const std::string m = "(" + v + " * " + p + ")";
+          *out = "(CASE WHEN isfinite(" + m + ") THEN " + rint(m) + " / " + p +
+                 " ELSE " + v + " END)";
+        }
+        return false;
+      }
       std::string a;
       if (numeric(args[0], &a)) return true;
       if (n == 1) {
@@ -1032,23 +1930,76 @@ bool Generator::function(Item_func *fn, std::string *out) {
       const int els = c->get_else_expr_num();
       const unsigned pairs = (n - (first >= 0) - (els >= 0)) / 2;
       std::string text = "(CASE";
+      // A string operand under a non-binary or PAD SPACE collation: MySQL
+      // compares it with each WHEN value under the CASE's collation; the
+      // searched form compares the same keys as = does (weights,
+      // mysql_weight() for expressions, PAD SPACE keys) (DWL#9 2b).
+      std::string keyed_op;
+      const CHARSET_INFO *case_cs = nullptr;
       if (first >= 0) {
-        // Simple CASE compares the operand with each WHEN value: only
-        // numbers and RAW strings (no conversion rules to reproduce).
+        // Simple CASE compares the operand with each WHEN value: numbers and
+        // strings (no conversion rules to reproduce).
         Item *op = args[first]->real_item();
+        const SpecialColumn k = special_column(op);
+        if (k != SpecialColumn::NONE) {
+          // An ENUM / SET column (DWL#9 7b): with string WHEN values MySQL
+          // compares its text under the CASE's collation (the string path
+          // below); with integer constants its index / bitmask. Mixed WHEN
+          // values (MySQL compares each by its own type) are refused, as
+          // are other special columns (TIME, YEAR, BIT).
+          if (k != SpecialColumn::OTHER || op->is_temporal())
+            return refuse("simple_case_on_special_column");
+          bool strings = true, ints = true;
+          for (unsigned i = 0; i < pairs; i++) {
+            Item *w = args[2 * i]->real_item();
+            strings = strings && is_string(w);
+            ints = ints && w->type() == Item::INT_ITEM;
+          }
+          if (ints && !strings) {
+            std::string idx;
+            if (enum_index(op, &idx)) return true;
+            text += " " + idx;
+            for (unsigned i = 0; i < pairs; i++) {
+              std::string w, t;
+              if (expr(args[2 * i], &w) || expr(args[2 * i + 1], &t))
+                return true;
+              text += " WHEN " + w + " THEN " + t;
+            }
+            if (els >= 0) {
+              std::string e;
+              if (expr(args[els], &e)) return true;
+              text += " ELSE " + e;
+            }
+            *out = text + " END)";
+            return false;
+          }
+          if (!strings) return refuse("simple_case_types");
+        }
         if (op->is_temporal()) return refuse("simple_case_on_temporal");
-        if (is_string(op) && str_mode(op) != StrMode::RAW)
-          return refuse_collation(op);
         for (unsigned i = 0; i < pairs; i++)
           if (is_string(op) != is_string(args[2 * i]->real_item()))
             return refuse("simple_case_types");
-        std::string o;
-        if (expr(op, &o)) return true;
-        text += " " + o;
+        if (is_string(op) && str_mode(op) != StrMode::RAW) {
+          case_cs = c->compare_collation();
+          if (case_cs == nullptr) return refuse_collation(op);
+          if (string_key(op, case_cs, false, op->max_length, &keyed_op))
+            return true;
+        } else {
+          std::string o;
+          if (expr(op, &o)) return true;
+          text += " " + o;
+        }
       }
       for (unsigned i = 0; i < pairs; i++) {
         std::string w, t;
-        if (expr(args[2 * i], &w) || expr(args[2 * i + 1], &t)) return true;
+        if (case_cs != nullptr) {
+          Item *wi = args[2 * i]->real_item();
+          if (string_key(wi, case_cs, false, wi->max_length, &w)) return true;
+          w = keyed_op + " = " + w;
+        } else if (expr(args[2 * i], &w)) {
+          return true;
+        }
+        if (expr(args[2 * i + 1], &t)) return true;
         text += " WHEN " + w + " THEN " + t;
       }
       if (els >= 0) {
@@ -1233,36 +2184,222 @@ bool Generator::function(Item_func *fn, std::string *out) {
     }
   }
   if (fn->functype() == Item_func::DATEADD_FUNC) {
-    // DATE_ADD / DATE_SUB / ADDDATE / SUBDATE of a DATE or DATETIME with an
-    // integer count of one unit. Months clamp to the month's end in both;
-    // a result outside 1000-01-01 .. 9999-12-31 is NULL in MySQL.
+    // DATE_ADD / DATE_SUB / ADDDATE / SUBDATE / TIMESTAMPADD and `d +/-
+    // INTERVAL` of a DATE or DATETIME: a constant interval of any unit as
+    // MySQL reads it (interval_sql(), DWL#9 3b), or an integer column of one
+    // unit. Months clamp to the month's end in both; a result outside year
+    // 0 .. 9999 is NULL in MySQL, with warning 1441.
     auto *ai = down_cast<Item_func_add_interval *>(fn);
     static const char *units[] = {"YEAR",   "QUARTER", "MONTH",  "WEEK",
                                   "DAY",    "HOUR",    "MINUTE", "SECOND",
                                   "MICROSECOND"};
     const interval_type unit = ai->get_interval_type();
-    if (unit > INTERVAL_MICROSECOND) return refuse("date_add_unit");
     if (fn->data_type() != MYSQL_TYPE_DATE &&
         fn->data_type() != MYSQL_TYPE_DATETIME)
       return refuse("date_add_result_type");
-    std::string a, n;
-    if (temporal_arg(args[0], &a) || int_arg(1, &n)) return true;
+    std::string a, iv;
+    if (temporal_arg(args[0], &a)) return true;
+    if (is_constant(args[1]->real_item())) {
+      // Any unit, as MySQL reads the value (DWL#9 step 3b).
+      bool null_interval = false;
+      if (interval_sql(args[1], unit, &iv, &null_interval)) return true;
+      if (null_interval) {
+        *out = std::string("CAST(NULL AS ") +
+               (fn->data_type() == MYSQL_TYPE_DATE ? "DATE" : "TIMESTAMP") +
+               ")";
+        return false;
+      }
+    } else {
+      // A column or expression: an integer count of one unit.
+      if (unit > INTERVAL_MICROSECOND) return refuse("date_add_unit");
+      std::string n;
+      if (int_arg(1, &n)) return true;
+      iv = std::string("to_") +
+           [&] {
+             std::string u = units[unit];
+             for (char &c : u) c = static_cast<char>(tolower(c));
+             if (u == "quarter") return std::string("months");
+             return u + "s";
+           }() +
+           "(" + (unit == INTERVAL_QUARTER ? "3 * " : "") + "CAST(" + n +
+           " AS INTEGER))";
+    }
     const std::string v = "(CAST(" + a + " AS TIMESTAMP) " +
-                          (ai->is_subtract() ? "-" : "+") + " to_" +
-                          [&] {
-                            std::string u = units[unit];
-                            for (char &c : u) c = static_cast<char>(tolower(c));
-                            if (u == "quarter") return std::string("months");
-                            return u + "s";
-                          }() +
-                          "(" + (unit == INTERVAL_QUARTER ? "3 * " : "") +
-                          "CAST(" + n + " AS INTEGER)))";
+                          (ai->is_subtract() ? "-" : "+") + " " + iv + ")";
     const std::string typed =
         fn->data_type() == MYSQL_TYPE_DATE ? "CAST(" + v + " AS DATE)" : v;
     // MySQL computes down to year 0 (0000-01-01) and gives NULL before it
-    // or from year 10000 (DuckDB's year 0 is 1 BC).
+    // or from year 10000 (DuckDB's year 0 is 1 BC), with its warning 1441
+    // for each such row (DWL#9 item 3: raised through mysql_warning()).
     *out = "(CASE WHEN date_part('year', " + v + ") < 0 OR date_part('year', " +
-           v + ") > 9999 THEN NULL ELSE " + typed + " END)";
+           v + ") > 9999 THEN CAST(" +
+           warning_sql(m_thd, ER_DATETIME_FUNCTION_OVERFLOW, "datetime") +
+           " AS " + (fn->data_type() == MYSQL_TYPE_DATE ? "DATE" : "TIMESTAMP") +
+           ") ELSE " + typed + " END)";
+    return false;
+  }
+  if (name == "rollup_group_item") {
+    // A grouped column in the select list, HAVING or ORDER BY of a ROLLUP
+    // (DWL#9 item 5): NULL in the rows where it is rolled up, its value
+    // otherwise.
+    Item *inner = down_cast<Item_rollup_group_item *>(fn)->inner_item();
+    std::string key, value;
+    if (rollup_key(inner, &key)) return true;
+    m_rollup_value = true;
+    const bool failed = expr(inner, &value);
+    m_rollup_value = false;
+    if (failed) return true;
+    *out = "(CASE WHEN grouping(" + key + ") = 1 THEN NULL ELSE " + value +
+           " END)";
+    return false;
+  }
+  if (name == "grouping") {
+    // GROUPING(col, ...): DuckDB's grouping() of the same grouping keys (a
+    // bitmask, the first argument the high bit, as MySQL).
+    std::string keys;
+    for (unsigned i = 0; i < n; i++) {
+      std::string k;
+      if (rollup_key(args[i], &k)) return true;
+      keys += (keys.empty() ? "" : ", ") + k;
+    }
+    *out = "grouping(" + keys + ")";
+    return false;
+  }
+  if (name == "str_to_date") {
+    // STR_TO_DATE(str, format) through MySQL's own parser run in DuckDB
+    // (mysql_str_to_date(), a port of extract_date_time(); DWL#9 step 3c):
+    // any format, constant or a column; the result type MySQL chose from a
+    // constant format (DATE, TIME, DATETIME; DATETIME(6) otherwise); NULL
+    // with MySQL's warnings (1411 a value that does not parse, 1292
+    // trailing text) under the session's sql_mode flags (eval_flags()).
+    const enum_field_types r = fn->data_type();
+    if (r != MYSQL_TYPE_DATE && r != MYSQL_TYPE_DATETIME &&
+        r != MYSQL_TYPE_TIME)
+      return refuse("str_to_date_type");
+    const sql_mode_t mode = m_thd->variables.sql_mode;
+    my_time_flags_t flags = 0;
+    if (mode & MODE_NO_ZERO_IN_DATE) flags |= TIME_NO_ZERO_IN_DATE;
+    if (mode & MODE_NO_ZERO_DATE) flags |= TIME_NO_ZERO_DATE;
+    if ((mode & MODE_INVALID_DATES) == 0) flags |= TIME_NO_INVALID_DATES;
+    // Zero dates ('0000-00-00', month or day 0) cannot exist in DuckDB:
+    // offloaded only when the session makes them NULL (the default mode).
+    if (r != MYSQL_TYPE_TIME &&
+        ((flags & TIME_NO_ZERO_DATE) == 0 || (flags & TIME_NO_ZERO_IN_DATE) == 0))
+      return refuse("str_to_date_zero_dates");
+    std::string a[2];
+    for (int i = 0; i < 2; i++) {
+      Item *x = args[i]->real_item();
+      if (is_string(x)) {
+        // The parser reads bytes: the copy's UTF-8 is the column's own
+        // bytes only for these character sets.
+        const char *cs = x->collation.collation->csname;
+        if (strcmp(cs, "utf8mb4") != 0 && strcmp(cs, "utf8mb3") != 0 &&
+            strcmp(cs, "ascii") != 0 && strcmp(cs, "binary") != 0)
+          return refuse("str_to_date_charset");
+        if (expr(x, &a[i])) return true;
+      } else if (i == 0 && x->result_type() == INT_RESULT &&
+                 special_column(x) == SpecialColumn::NONE) {
+        if (expr(x, &a[i])) return true;  // an integer: its digits
+        a[i] = "CAST(" + a[i] + " AS VARCHAR)";
+      } else {
+        return refuse("str_to_date_argument");
+      }
+    }
+    const auto quoted = [](const char *m) {
+      std::string q = "'";
+      for (const char *p = m; *p != '\0'; p++) {
+        if (*p == '\'') q += '\'';
+        q += *p;
+      }
+      return q + "'";
+    };
+    const std::string call =
+        std::string(r == MYSQL_TYPE_TIME ? "mysql_str_to_time("
+                                         : "mysql_str_to_date(") +
+        a[0] + ", " + a[1] + ", " + std::to_string(static_cast<int>(r)) +
+        ", " + std::to_string(static_cast<int>(flags)) + ", " +
+        quoted(ER_THD_NONCONST(m_thd, ER_WRONG_VALUE_FOR_TYPE)) + ", " +
+        quoted(ER_THD_NONCONST(m_thd, ER_TRUNCATED_WRONG_VALUE)) + ")";
+    *out = r == MYSQL_TYPE_DATE ? "CAST(" + call + " AS DATE)" : call;
+    return false;
+  }
+  if (name == "timestampdiff") {
+    // TIMESTAMPDIFF(unit, a, b) as MySQL computes it
+    // (Item_func_timestamp_diff::val_int; DWL#9 item 3): both values as
+    // DATETIME (a TIMESTAMP in the session time zone, a constant as MySQL
+    // reads it). Up to WEEK: the microsecond difference, truncated toward
+    // zero. MONTH, QUARTER, YEAR: complete calendar months from the earlier
+    // to the later value (minus one when the later day of month is
+    // smaller, or the same day at an earlier time), with the sign at the
+    // end. Not DuckDB's date_diff (boundaries) or date_sub (its own month
+    // end rule): 2024-01-31 to 2024-02-29 is 0 months in MySQL, 1 there.
+    const interval_type unit =
+        down_cast<Item_func_timestamp_diff *>(fn)->intervaltype();
+    std::string a, b;
+    for (int i = 0; i < 2; i++) {
+      Item *x = args[i]->real_item();
+      std::string &e = i == 0 ? a : b;
+      // DATE, DATETIME, TIMESTAMP; another constant (a string) as MySQL
+      // reads it. TIME (MySQL puts it on the current date) and strings
+      // that are not constants: refused.
+      const enum_field_types t = x->data_type();
+      const bool temporal =
+          is_date_or_datetime(t) || t == MYSQL_TYPE_TIMESTAMP;
+      if (t == MYSQL_TYPE_TIME || (!temporal && !is_constant(x)))
+        return refuse("timestampdiff_argument");
+      if (!temporal) {
+        // A string or number constant: MySQL's own reading of it.
+        if (x->is_null()) {
+          *out = "CAST(NULL AS BIGINT)";
+          return false;
+        }
+        if (typed_literal(x, MYSQL_TYPE_DATETIME, &e)) return true;
+      } else if (temporal_arg(x, &e)) {
+        return true;
+      }
+      e = "CAST(" + e + " AS TIMESTAMP)";
+    }
+    static const long long per_unit[] = {
+        0, 0, 0, 604800000000LL, 86400000000LL, 3600000000LL, 60000000LL,
+        1000000LL, 1LL};  // WEEK .. MICROSECOND
+    if (unit >= INTERVAL_WEEK && unit <= INTERVAL_MICROSECOND) {
+      const std::string us = "(epoch_us(" + b + ") - epoch_us(" + a + "))";
+      *out = "(sign(" + us + ") * (abs(" + us + ") // " +
+             std::to_string(per_unit[unit]) + "))";
+      return false;
+    }
+    if (unit != INTERVAL_YEAR && unit != INTERVAL_QUARTER &&
+        unit != INTERVAL_MONTH)
+      return refuse("timestampdiff_unit");
+    const std::string beg = "least(" + a + ", " + b + ")";
+    const std::string end = "greatest(" + a + ", " + b + ")";
+    const auto part = [](const char *f, const std::string &x) {
+      return std::string(f) + "(" + x + ")";
+    };
+    const auto secs = [&](const std::string &x) {
+      return "(hour(" + x + ") * 3600 + minute(" + x + ") * 60 + second(" + x +
+             "))";
+    };
+    const auto frac = [&](const std::string &x) {
+      return "(microsecond(" + x + ") % 1000000)";
+    };
+    const std::string yb = part("year", beg), ye = part("year", end);
+    const std::string mb = part("month", beg), me = part("month", end);
+    const std::string db = part("day", beg), de = part("day", end);
+    const std::string before =  // the later month / day comes earlier in the year
+        "(" + me + " < " + mb + " OR (" + me + " = " + mb + " AND " + de +
+        " < " + db + "))";
+    const std::string months =
+        "(12 * (" + ye + " - " + yb + " - CASE WHEN " + before +
+        " THEN 1 ELSE 0 END) + CASE WHEN " + before + " THEN 12 - (" + mb +
+        " - " + me + ") ELSE " + me + " - " + mb + " END - CASE WHEN " + de +
+        " < " + db + " THEN 1 WHEN " + de + " = " + db + " AND (" + secs(end) +
+        " < " + secs(beg) + " OR (" + secs(end) + " = " + secs(beg) + " AND " +
+        frac(end) + " < " + frac(beg) + ")) THEN 1 ELSE 0 END)";
+    const std::string per =
+        unit == INTERVAL_YEAR ? "12" : unit == INTERVAL_QUARTER ? "3" : "1";
+    *out = "(CASE WHEN " + b + " < " + a + " THEN -1 ELSE 1 END * (" + months +
+           " // " + per + "))";
     return false;
   }
   if (name == "to_days") {
@@ -1458,29 +2595,9 @@ bool Generator::function(Item_func *fn, std::string *out) {
     // NULL values (DuckDB's concat_ws too).
     std::vector<std::string> parts;
     for (unsigned i = 0; i < n; i++) {
-      Item *a = args[i]->real_item();
       std::string e;
       OwnArgs own(m_temporal);
-      if (a->type() == Item::NULL_ITEM) {
-        e = "NULL";
-      } else if (is_string(a)) {
-        if (a->collation.collation == &my_charset_bin)
-          return refuse("concat_of_binary");
-        if (expr(a, &e)) return true;
-      } else if (a->result_type() == INT_RESULT ||
-                 a->result_type() == DECIMAL_RESULT) {
-        if (a->data_type() == MYSQL_TYPE_YEAR || a->data_type() == MYSQL_TYPE_BIT)
-          return refuse("concat_argument");
-        if (expr(a, &e)) return true;
-        e = "CAST(" + e + " AS VARCHAR)";
-      } else if (a->data_type() == MYSQL_TYPE_DATE ||
-                 (a->data_type() == MYSQL_TYPE_DATETIME && a->decimals == 0)) {
-        if (is_constant(a)) return refuse("concat_argument");
-        if (expr(a, &e)) return true;
-        e = "CAST(" + e + " AS VARCHAR)";
-      } else {
-        return refuse("concat_argument");
-      }
+      if (concat_text(args[i], &e)) return true;
       parts.push_back(e);
     }
     if (name == "concat") {
@@ -1539,18 +2656,48 @@ bool Generator::function(Item_func *fn, std::string *out) {
            name + "(" + a + ", CAST(" + l + " AS INTEGER), " + pad + ") END)";
     return false;
   }
-  if (name == "instr" || (name == "locate" && n == 2)) {
-    // A search under the arguments' collation: every non-constant string
-    // argument binary (a constant takes the column's collation).
-    for (unsigned i = 0; i < 2; i++) {
-      Item *a = args[i]->real_item();
-      if (!is_constant(a) && (a->collation.collation->state & MY_CS_BINSORT) == 0)
-        return refuse_collation(a);
-    }
-    // The parser builds LOCATE(substr, str) with str first, as INSTR.
+  if (name == "instr" || name == "locate") {
+    // INSTR, LOCATE, POSITION: a search under the function's collation, both
+    // arguments converted to it (Item_func_locate::val_int()). The parser
+    // builds LOCATE(substr, str) with str first, as INSTR.
+    const CHARSET_INFO *cs = fn->collation.collation;
+    // A NULL haystack or needle: NULL.
+    for (unsigned i = 0; i < 2; i++)
+      if (args[i]->real_item()->type() == Item::NULL_ITEM) {
+        *out = "CAST(NULL AS BIGINT)";
+        return false;
+      }
     std::string hay, needle;
     if (text_arg(0, &hay) || text_arg(1, &needle)) return true;
-    *out = "CAST(instr(" + hay + ", " + needle + ") AS BIGINT)";
+    if (n == 2 && (cs->state & MY_CS_BINSORT) != 0) {
+      // A binary collation of any character set: a character matches only
+      // itself, and DuckDB's instr counts the characters of the UTF-8 text.
+      *out = "CAST(instr(" + hay + ", " + needle + ") AS BIGINT)";
+      return false;
+    }
+    // Any other collation, and the start position (DWL#9 2d): MySQL's own
+    // strstr in DuckDB (mysql_locate()). A column or expression must
+    // convert to the collation's character set without loss (else the
+    // query would stop with an error); MySQL checked the constants.
+    for (unsigned i = 0; i < 2; i++) {
+      Item *a = args[i]->real_item();
+      const CHARSET_INFO *from = a->collation.collation;
+      if (!is_constant(a) && strcmp(from->csname, cs->csname) != 0 &&
+          strcmp(cs->csname, "utf8mb4") != 0)
+        return refuse(std::string("locate_charset (") + from->csname +
+                      " as " + cs->m_coll_name + ")");
+    }
+    // The start position: an integer (MySQL's val_int() would round any
+    // other number), or NULL (the result is NULL).
+    std::string start = "1";
+    if (n == 3) {
+      if (args[2]->real_item()->type() == Item::NULL_ITEM)
+        start = "NULL";
+      else if (int_arg(2, &start))
+        return true;
+    }
+    *out = "mysql_locate(" + hay + ", " + needle + ", CAST(" + start +
+           " AS BIGINT), " + std::to_string(cs->number) + ")";
     return false;
   }
   if (name == "cast_as_signed" || name == "cast_as_unsigned" ||
@@ -1607,14 +2754,18 @@ bool Generator::function(Item_func *fn, std::string *out) {
 bool Generator::cast(Item_func *fn, std::string *out) {
   const std::string name = fn->func_name();
   Item *a = fn->arguments()[0]->real_item();
-  if (special_column(a) != SpecialColumn::NONE || is_string(a) ||
+  // YEAR (a column, YEAR(); DWL#9 7a): its year number, an integer; as
+  // text a column is zero-filled ("0000"), an expression is not.
+  const bool year = a->data_type() == MYSQL_TYPE_YEAR;
+  if ((special_column(a) != SpecialColumn::NONE && !year) || is_string(a) ||
       (a->data_type() == MYSQL_TYPE_TIMESTAMP && is_constant(a)) ||
       a->data_type() == MYSQL_TYPE_TIME || a->data_type() == MYSQL_TYPE_JSON)
     return refuse("cast_source:" + name);
   // A TIMESTAMP column casts as its value in the session time zone
   // (temporal_arg(), as a DATETIME of the same precision).
   const bool ts = a->data_type() == MYSQL_TYPE_TIMESTAMP;
-  const bool integer = a->result_type() == INT_RESULT && !a->is_temporal();
+  const bool integer =
+      a->result_type() == INT_RESULT && (!a->is_temporal() || year);
   const bool decimal = a->result_type() == DECIMAL_RESULT && !a->is_temporal();
   const enum_field_types t = a->data_type();
   std::string e;
@@ -1684,7 +2835,10 @@ bool Generator::cast(Item_func *fn, std::string *out) {
   // cast_as_char
   if (fn->collation.collation == &my_charset_bin)
     return refuse("cast_as_binary");
-  if (integer || decimal) {
+  if (year && a->type() == Item::FIELD_ITEM) {
+    if (source(&e)) return true;
+    e = "lpad(CAST(" + e + " AS VARCHAR), 4, '0')";
+  } else if (integer || decimal) {
     if (source(&e)) return true;
   } else if (t == MYSQL_TYPE_DATE ||
              ((t == MYSQL_TYPE_DATETIME || ts) && a->decimals == 0)) {
@@ -1692,7 +2846,8 @@ bool Generator::cast(Item_func *fn, std::string *out) {
   } else {
     return refuse("cast_source:" + name);
   }
-  e = "CAST(" + e + " AS VARCHAR)";
+  if (!(year && a->type() == Item::FIELD_ITEM))
+    e = "CAST(" + e + " AS VARCHAR)";
   if (a->max_char_length() > fn->max_char_length())
     e = "left(" + e + ", " + std::to_string(fn->max_char_length()) + ")";
   *out = e;

@@ -342,16 +342,17 @@ The notes give the DuckDB SQL the plugin generated and DuckDB's own plan.
 
 ```sql
 SET SESSION use_secondary_engine = FORCED;
-SELECT region, GROUP_CONCAT(id) FROM orders WHERE id < 10 GROUP BY region;
+SELECT UPPER(region), COUNT(*) FROM orders WHERE id < 10 GROUP BY UPPER(region);
 ```
 
-With FORCED the error says why (here `unsupported_aggregate`). With ON the
-same query runs on InnoDB, and the reason is kept:
+With FORCED the error says why (here `unsupported_function:upper`: DuckDB
+maps case differently, `upper('ß')` is `ẞ` there). With ON the same query
+runs on InnoDB, and the reason is kept:
 
 ```sql
 SET SESSION use_secondary_engine = ON;
 SET SESSION secondary_engine_cost_threshold = 0;
-SELECT region, GROUP_CONCAT(id) FROM orders WHERE id < 10 GROUP BY region;
+SELECT UPPER(region) AS r, COUNT(*) FROM orders WHERE id < 10 GROUP BY UPPER(region) ORDER BY r;
 SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal';
 SHOW GLOBAL STATUS LIKE 'duckdb_offload_refused';
 SET SESSION secondary_engine_cost_threshold = DEFAULT;
@@ -427,6 +428,561 @@ Guidelines: 0 sends every query the plugin can translate to DuckDB (each
 pays about a millisecond to start in DuckDB); primary key lookups and short
 index ranges are fast on InnoDB and stay there with the defaults;
 `duckdb_offload_min_rows = 0` turns its rule off.
+
+### 4.6 Text search with LIKE
+
+LIKE runs in DuckDB under every collation, with MySQL's own rules: the
+plugin runs MySQL's LIKE code inside DuckDB (since DWL-09 step 2a). A
+small table of names shows what those rules are:
+
+```sql
+CREATE TABLE customers (id INT PRIMARY KEY, name VARCHAR(40) NOT NULL, city VARCHAR(40) NOT NULL)
+  SECONDARY_ENGINE = duckdb;
+INSERT INTO customers VALUES
+  (1, 'José García', 'Málaga'), (2, 'jose garcia', 'Malaga'), (3, 'JOSE GARCÍA', 'MÁLAGA'),
+  (4, 'Jürgen Groß', 'Straße 5, Köln'), (5, 'Jurgen Gross', 'Strasse 5, Koln'),
+  (6, 'Ayşe Yıldız', 'İstanbul'), (7, 'Ayse Yildiz', 'Istanbul'),
+  (8, 'Zoë 100% Smith', 'Zürich'), (9, 'Zoe_Smith', 'Zurich');
+ALTER TABLE customers SECONDARY_LOAD;
+SET SESSION use_secondary_engine = FORCED;   -- DuckDB, or an error
+```
+
+The columns have the default collation, `utf8mb4_0900_ai_ci`: accents and
+case do not count.
+
+```sql
+SELECT id, name FROM customers WHERE name LIKE 'jose%' ORDER BY id;
+-- 1 José García, 2 jose garcia, 3 JOSE GARCÍA
+
+SELECT id, city FROM customers WHERE city LIKE 'istanbul' ORDER BY id;
+-- 6 İstanbul, 7 Istanbul
+```
+
+LIKE compares **character by character**, which is not always what `=`
+does. Under this collation `'ß' = 'ss'`, but for LIKE `ß` is one
+character and `ss` two:
+
+```sql
+SELECT id, city FROM customers WHERE city = 'strasse 5, koln' ORDER BY id;
+-- 4 Straße 5, Köln, 5 Strasse 5, Koln          (= : ß equals ss)
+
+SELECT id, city FROM customers WHERE city LIKE 'strasse%' ORDER BY id;
+-- 5 Strasse 5, Koln                           (LIKE: ß is not ss)
+
+SELECT id, city FROM customers WHERE city LIKE 'stra_e%' ORDER BY id;
+-- 4 Straße 5, Köln                            (_ matches the one character ß)
+
+SELECT id, name FROM customers WHERE name LIKE '%gross' ORDER BY id;
+-- 5 Jurgen Gross
+```
+
+That is MySQL's behaviour, and InnoDB gives the same rows: compare with
+`SET SESSION use_secondary_engine = OFF` and the same queries.
+
+A COLLATE clause changes the rules for one condition, here accents and
+case count:
+
+```sql
+SELECT id, name FROM customers WHERE name LIKE 'José%' COLLATE utf8mb4_0900_as_cs ORDER BY id;
+-- 1 José García
+```
+
+`%` and `_` in the data need an escape: `\` by default, or any character
+with ESCAPE:
+
+```sql
+SELECT id, name FROM customers WHERE name LIKE '%100\%%' ORDER BY id;          -- 8 Zoë 100% Smith
+SELECT id, name FROM customers WHERE name LIKE 'Zoe!_%' ESCAPE '!' ORDER BY id; -- 9 Zoe_Smith
+```
+
+See what DuckDB runs:
+
+```sql
+EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM customers WHERE name LIKE 'jose%';
+SHOW WARNINGS;
+```
+
+The note `DuckDB SQL` shows the condition as `mysql_like(t0."name",
+'\x6A\x6F\x73\x65\x25'::BLOB, 92, 255)`: the pattern (`jose%`, in the
+collation's character set), the escape character (92 is `\`) and the
+collation (255 is `utf8mb4_0900_ai_ci`). On binary collations
+(`utf8mb4_bin`, `latin1_bin` ...) the plugin uses DuckDB's own LIKE,
+which is the same there.
+
+What stays on InnoDB (with FORCED, an error with the reason): a pattern
+that is not a constant (`name LIKE city`), a pattern with more than 256
+`%` (`like_pattern_wildcards`), LIKE on binary strings (`VARBINARY`,
+`BLOB`):
+
+```sql
+SELECT COUNT(*) FROM customers WHERE name LIKE REPEAT('%', 300);
+-- ERROR 3877: ... cannot run this query: like_pattern_wildcards
+```
+
+INSTR, LOCATE and POSITION search with the same rules (since DWL-09
+step 2d); positions count characters:
+
+```sql
+SELECT id, name, LOCATE('garcia', name) AS pos FROM customers WHERE id <= 3 ORDER BY id;
+-- 6 for José García, jose garcia and JOSE GARCÍA
+SELECT id, city, INSTR(city, 'koln') AS pos FROM customers WHERE id IN (4, 5) ORDER BY id;
+-- 11 for Straße 5, Köln (ß is one character), 12 for Strasse 5, Koln
+SELECT id, LOCATE('a', name, 5) AS from_5 FROM customers WHERE id <= 3 ORDER BY id;
+-- 7: the first a (or á) from the fifth character
+SELECT id, name FROM customers WHERE LOCATE('smith', name) > 0 ORDER BY id;
+-- 8 Zoë 100% Smith, 9 Zoe_Smith
+```
+
+The next section uses the same table.
+
+### 4.7 Text expressions: compare, group and sort by MySQL's rules
+
+Comparing, grouping or sorting a **column** follows its collation in
+DuckDB through the column's hidden weight (section 3.3). A text
+**expression** (`LEFT(name, 4)`, `SUBSTRING(city, 2)`, `CONCAT(...)`) has
+no stored weight: the plugin computes MySQL's weight in DuckDB, with
+MySQL's own code (since DWL-09 step 2b). With the table of 4.6:
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+SELECT id, name FROM customers WHERE LEFT(name, 4) = 'JOSE' ORDER BY id;
+-- 1 José García, 2 jose garcia, 3 JOSE GARCÍA
+
+SELECT id, city FROM customers ORDER BY SUBSTRING(city, 2), id;
+-- 1 Málaga, 2 Malaga, 3 MÁLAGA, 6 İstanbul, 7 Istanbul, 4 Straße 5, Köln, ...
+
+SELECT id, CASE city WHEN 'malaga' THEN 'Spain' WHEN 'istanbul' THEN 'Türkiye'
+                     ELSE 'other' END AS country
+  FROM customers ORDER BY id;
+-- 1-3 Spain, 6-7 Türkiye, the others: other
+```
+
+`IN (SELECT ...)` too, when both sides have the same collation:
+
+```sql
+CREATE TABLE vip (name VARCHAR(40) PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+INSERT INTO vip VALUES ('JOSE GARCIA'), ('zoe_smith');
+ALTER TABLE vip SECONDARY_LOAD;
+SELECT id, name FROM customers WHERE name IN (SELECT name FROM vip) ORDER BY id;
+-- 1 José García, 2 jose garcia, 3 JOSE GARCÍA, 9 Zoe_Smith
+```
+
+The DuckDB SQL shows the weight being computed:
+
+```sql
+EXPLAIN FORMAT=TREE SELECT id FROM customers WHERE LEFT(name, 4) = 'JOSE';
+SHOW WARNINGS;
+-- ... WHERE (mysql_weight(left(t0."name", 4), 255) = '\x1D\x4C\x1D\xDD\x1E\x71\x1C\xAA'::BLOB)
+```
+
+The constant's weight is computed once by MySQL when the query is
+planned; the expression's weight row by row in DuckDB, and they are
+compared as bytes.
+
+**Grouping shows one spelling per group.** `GROUP BY LEFT(city, 3)` puts
+`Mál`, `Mal` and `MÁL` in one group (equal under the collation). Counting
+runs in DuckDB:
+
+```sql
+SELECT COUNT(*) AS n, MIN(id) FROM customers GROUP BY LEFT(city, 3) ORDER BY MIN(id);
+-- 3 1, 2 4, 2 6, 2 8
+```
+
+Showing the grouped value is a choice: MySQL shows the spelling of the
+first row it meets, which depends on its plan, so `Mál`, `Mal` and `MÁL`
+are all correct answers for that group. `duckdb_grouped_spelling` decides
+(since 2026-12-02):
+
+```sql
+-- ANY (default): DuckDB shows one of the group's spellings
+SELECT LEFT(city, 3) AS c, COUNT(*) FROM customers GROUP BY LEFT(city, 3) ORDER BY MIN(id);
+-- e.g. Mál 3, Str 2, İst 2, Zür 2  (or Mal 3, ...: the same value for the collation)
+
+-- STRICT: InnoDB's spelling or InnoDB; with FORCED an error
+SET SESSION duckdb_grouped_spelling = STRICT;
+SELECT LEFT(city, 3) AS c, COUNT(*) FROM customers GROUP BY LEFT(city, 3) ORDER BY MIN(id);
+-- FORCED: ERROR 3877: ... grouped_string_value_in_join: a group holds values
+--         that are equal under the collation but stored differently ...
+SET SESSION use_secondary_engine = ON;
+SELECT LEFT(city, 3) AS c, COUNT(*) FROM customers GROUP BY LEFT(city, 3) ORDER BY MIN(id);
+-- InnoDB answers: Mál 3, Str 2, İst 2, Zür 2
+SET SESSION duckdb_grouped_spelling = DEFAULT, use_secondary_engine = FORCED;
+```
+
+Use `STRICT` when results must match InnoDB byte for byte (comparisons,
+tests); `ANY` serves more queries from DuckDB and changes no meaning.
+With `STRICT`, groups with a single spelling are still shown from
+DuckDB.
+
+Not yet in DuckDB (they run on InnoDB): UPPER / LOWER, and `IN (SELECT
+...)` mixing two collations. The next section uses the same tables.
+
+### 4.8 DISTINCT, UNION, INTERSECT and EXCEPT on text
+
+`SELECT DISTINCT` and the set operations compare rows, and text compares
+by the collation: `Málaga`, `Malaga` and `MÁLAGA` are one value. They run
+in DuckDB on the collation keys (since DWL-09 step 2c), with the tables of
+4.6 and 4.7:
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+SELECT DISTINCT city FROM customers ORDER BY city;
+-- İstanbul, Málaga, Straße 5, Köln, Zürich: 4 values (Istanbul and İstanbul,
+-- Strasse and Straße are equal under utf8mb4_0900_ai_ci)
+
+SELECT DISTINCT LEFT(city, 3) AS c, COUNT(*) AS n FROM customers GROUP BY city ORDER BY c;
+-- İst 2, Mál 3, Str 2, Zür 2     (DISTINCT after GROUP BY and COUNT)
+
+SELECT name FROM customers INTERSECT SELECT name FROM vip ORDER BY 1;
+-- José García, Zoe_Smith          (the values come from the left query)
+
+SELECT name FROM customers EXCEPT SELECT name FROM vip ORDER BY 1;
+-- Ayse Yildiz, Ayşe Yıldız, Jürgen Groß, Zoë 100% Smith
+```
+
+Groß and Gross are one value (`ß` equals `ss` for `=`), shown once; Ayşe
+Yıldız and Ayse Yildiz are two: the dotless `ı` is another letter than
+`i` under this collation. InnoDB gives the same rows (`SET SESSION
+use_secondary_engine = OFF`).
+
+UNION, INTERSECT ALL and EXCEPT ALL too, also chained and mixed with
+UNION ALL; NULLs match each other, as in every set operation:
+
+```sql
+SELECT COUNT(*) FROM (SELECT name FROM customers UNION SELECT name FROM vip) u;   -- 6
+SELECT name FROM customers INTERSECT ALL SELECT name FROM vip ORDER BY 1;          -- José García, Zoe_Smith
+```
+
+Which spelling a group shows follows `duckdb_grouped_spelling` (4.7):
+with `ANY` one of them, with `STRICT` a group of several spellings sends
+the query to InnoDB:
+
+```sql
+SET SESSION duckdb_grouped_spelling = STRICT;
+SELECT DISTINCT city FROM customers ORDER BY city;
+-- FORCED: ERROR 3877: ... grouped_string_value_in_join ...
+SET SESSION duckdb_grouped_spelling = DEFAULT, use_secondary_engine = ON;
+DROP TABLE customers, vip;
+```
+
+### 4.9 Window functions
+
+ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST and NTILE run in
+DuckDB (since DWL-09 step 1a), with PARTITION BY and ORDER BY following
+MySQL's rules: text partitions and peers by the collation (`'north'` and
+`'NORTH'` are one partition under `_ci`), NULLs first in ascending order
+and last in descending, ENUM by its index; named windows (`WINDOW w AS
+(...)`), windows over a GROUP BY result, and in ORDER BY. With the
+`orders` table of section 3:
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+-- The two best totals per region, ties included
+SELECT region, customer, total, r, dr, rn FROM (
+  SELECT region, customer, SUM(amount) AS total,
+         RANK()       OVER (PARTITION BY region ORDER BY SUM(amount) DESC) AS r,
+         DENSE_RANK() OVER (PARTITION BY region ORDER BY SUM(amount) DESC) AS dr,
+         ROW_NUMBER() OVER (PARTITION BY region ORDER BY SUM(amount) DESC, customer) AS rn
+  FROM orders GROUP BY region, customer) t
+WHERE dr <= 2 ORDER BY region, rn;
+-- east  998   5988.00  1  1  1
+-- east  1998  5988.00  1  1  2      (five customers tie: RANK 1, DENSE_RANK 1)
+-- ...
+-- east  994   5964.00  6  2  6      (RANK jumps to 6, DENSE_RANK goes to 2)
+
+-- Quartiles of the amounts per region
+SELECT region, quartile, COUNT(*) AS n, MIN(amount) AS lo, MAX(amount) AS hi FROM (
+  SELECT region, amount, NTILE(4) OVER (PARTITION BY region ORDER BY amount, id) AS quartile
+  FROM orders) t
+GROUP BY region, quartile ORDER BY region, quartile;
+-- east 1 18750 0.20 25.00, east 2 18750 25.00 49.80, ...
+
+-- Relative position; 'NORTH' finds 'north' (utf8mb4_0900_ai_ci)
+SELECT customer, total, PERCENT_RANK() OVER w AS pr, CUME_DIST() OVER w AS cd
+FROM (SELECT customer, SUM(amount) AS total FROM orders
+      WHERE region = 'NORTH' GROUP BY customer) t
+WINDOW w AS (ORDER BY total) ORDER BY total, customer LIMIT 7;
+-- 0     0.00   0                     0.004
+-- ...
+-- 4     24.00  0.0040032025620496394 0.008
+```
+
+InnoDB gives the same rows. On a release build the first query takes
+0.03 s in DuckDB against 0.62 s on InnoDB, the second 0.22 s against
+3.46 s (300,000 rows, 2026-12-04).
+
+ROW_NUMBER and NTILE number the rows that tie in the window's ORDER BY in
+an order SQL leaves open: MySQL and DuckDB may number them differently.
+End the window's ORDER BY with a unique column (`customer`, `id` above)
+when the numbers must be repeatable.
+
+COUNT, SUM, AVG, MIN and MAX run over a window too (since DWL-09 step
+1b), with the frames MySQL accepts (ROWS, RANGE with a number, UNBOUNDED,
+CURRENT ROW) and the standard's default frame when none is written (with
+ORDER BY: from the start of the partition to the current row and its
+peers). Over a GROUP BY result, an aggregate of the groups goes inside:
+
+```sql
+-- Daily totals, running total, average of the last 7 days
+SELECT DATE(placed_at) AS day, SUM(amount) AS total,
+       SUM(SUM(amount)) OVER (ORDER BY DATE(placed_at)) AS running,
+       AVG(SUM(amount)) OVER (ORDER BY DATE(placed_at)
+                              ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS avg_7d
+FROM orders GROUP BY DATE(placed_at) ORDER BY day LIMIT 3;
+-- 2024-01-01  59608.00   59608.00  59608.000000
+-- 2024-01-02  78968.00  138576.00  69288.000000
+-- 2024-01-03  66328.00  204904.00  68301.333333
+
+-- Share of each customer in the total of the region
+SELECT region, customer, total,
+       ROUND(100 * total / SUM(total) OVER (PARTITION BY region), 3) AS pct
+FROM (SELECT region, customer, SUM(amount) AS total
+      FROM orders GROUP BY region, customer) t
+ORDER BY total DESC, customer LIMIT 3;
+-- west  999   5994.00  0.160
+-- west  1999  5994.00  0.160
+-- west  2999  5994.00  0.160
+```
+
+AVG of a DECIMAL keeps MySQL's exact digits, as without a window. The
+first query takes 0.04 s in DuckDB against 0.44 s on InnoDB, the second
+0.09 s against 0.65 s (release build, 2026-12-04).
+
+MIN / MAX of a `_ci` text over a window: equal values spelled differently
+(`'Paris'`, `'paris'`) tie, and which one is shown follows
+`duckdb_grouped_spelling` (4.7): `ANY` one of them, `STRICT` InnoDB.
+
+LEAD / LAG, FIRST_VALUE, LAST_VALUE and NTH_VALUE run in DuckDB too
+(since DWL-09 step 1c), and RANGE frames with an INTERVAL on a date:
+
+```sql
+-- Day over day: the previous day's total and the change
+SELECT day, total, LAG(total) OVER (ORDER BY day) AS prev,
+       total - LAG(total, 1, 0) OVER (ORDER BY day) AS change_
+FROM (SELECT DATE(placed_at) AS day, SUM(amount) AS total
+      FROM orders GROUP BY DATE(placed_at)) t
+ORDER BY day LIMIT 3;
+-- 2024-01-01  59608.00  NULL       59608.00
+-- 2024-01-02  78968.00  59608.00   19360.00
+-- 2024-01-03  66328.00  78968.00  -12640.00
+
+-- The best and the second customer of each region
+SELECT region, customer, total,
+       FIRST_VALUE(customer) OVER w AS best, NTH_VALUE(customer, 2) OVER w AS second_
+FROM (SELECT region, customer, SUM(amount) AS total
+      FROM orders GROUP BY region, customer) t
+WINDOW w AS (PARTITION BY region ORDER BY total DESC, customer
+             ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+ORDER BY region, total DESC, customer LIMIT 3;
+-- east  998   5988.00  998  1998
+-- east  1998  5988.00  998  1998
+-- east  2998  5988.00  998  1998
+
+-- A rolling week by date, not by rows: days without orders do not count
+SELECT day, total,
+       SUM(total) OVER (ORDER BY day RANGE BETWEEN INTERVAL 6 DAY PRECEDING
+                                           AND CURRENT ROW) AS week_total
+FROM (SELECT DATE(placed_at) AS day, SUM(amount) AS total
+      FROM orders GROUP BY DATE(placed_at)) t
+ORDER BY day LIMIT 8;
+-- ... 2024-01-07  79768.00  499816.00
+--     2024-01-08  63128.00  503336.00     (2024-01-01 has left the week)
+```
+
+The three take 0.02-0.04 s in DuckDB against 0.35-0.66 s on InnoDB
+(release build, 2026-12-05). LEAD / LAG give their default only beyond
+the partition (a NULL value stays NULL); a default of another type is
+converted as MySQL converts it (`LAG(d, 1, 'none')` on a DATE gives text).
+Months in an INTERVAL clamp to the month's end, as in MySQL.
+
+Not yet in DuckDB (they run on InnoDB): a LEAD / LAG default
+that MySQL would print as the text of a DOUBLE or of fractional seconds;
+JSON_ARRAYAGG / JSON_OBJECTAGG over a window (with the JSON functions).
+
+### 4.10 Date differences, and MySQL's warnings
+
+TIMESTAMPDIFF runs in DuckDB with MySQL's own rules (since DWL-09 step
+3a). Up to WEEK it counts elapsed time; MONTH, QUARTER and YEAR count
+complete calendar months, MySQL's way: a month is complete only when the
+later day of month is not smaller (Jan 31 to Feb 29 is 0 months, although
+DATE_ADD of one month to Jan 31 gives Feb 29):
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+SELECT TIMESTAMPDIFF(MONTH, '2024-01-31', '2024-02-29') AS jan31_feb29,
+       TIMESTAMPDIFF(MONTH, '2024-01-31', '2024-03-01') AS jan31_mar1,
+       TIMESTAMPDIFF(DAY,   '2024-01-31', '2024-03-01') AS days
+FROM orders WHERE id = 1;
+-- 0  1  30
+
+-- Orders by age, in 30-day buckets
+SELECT TIMESTAMPDIFF(DAY, placed_at, '2024-07-01') DIV 30 AS age_bucket,
+       COUNT(*) AS n, SUM(amount) AS total
+FROM orders GROUP BY age_bucket ORDER BY age_bucket LIMIT 4;
+-- 0 81120 4057136.00, 1 43200 2163460.00, ...
+```
+
+The second query takes 0.02 s in DuckDB against 0.39 s on InnoDB
+(release build, 2026-12-05).
+
+Where MySQL gives NULL with a warning, a query run in DuckDB raises the
+same warning (since step 3a): `SHOW WARNINGS` shows MySQL's code and
+text, and the error log gets one Note line per such statement
+(`log_error_verbosity = 3`):
+
+```sql
+SELECT id, DATE_ADD(placed_at, INTERVAL 7976 YEAR) AS far
+FROM orders WHERE id IN (1, 300000) ORDER BY id;
+-- 1  NULL
+-- 300000  NULL
+SHOW WARNINGS;
+-- Warning 1441 Datetime function: datetime field overflow   (twice)
+SET SESSION use_secondary_engine = ON;
+```
+
+With several warnings their order can differ from InnoDB's (DuckDB reads
+rows in parallel). DuckDB raises each warning once per row; MySQL raises
+it each time its plan evaluates the expression, which can be twice for an
+expression in GROUP BY: DuckDB's count is then half of InnoDB's.
+
+STR_TO_DATE runs in DuckDB too (since DWL-09 step 3c), through MySQL's own
+parser: lenient as MySQL (`'5/1/2024'` matches `%d/%m/%Y`), English names,
+week and day-of-year codes, and the same warnings. With imported dates
+written as text:
+
+```sql
+CREATE TABLE imports (id BIGINT PRIMARY KEY, raw_date VARCHAR(30) NOT NULL,
+                      amount DECIMAL(10,2) NOT NULL) SECONDARY_ENGINE = duckdb;
+INSERT INTO imports
+SELECT id, CASE WHEN id % 1000 = 0
+                THEN CONCAT(DATE_FORMAT(placed_at, '%d/%m/%Y'), ' x')
+                ELSE DATE_FORMAT(placed_at, '%e/%c/%Y') END, amount
+FROM orders;
+ALTER TABLE imports SECONDARY_LOAD;
+
+SET SESSION use_secondary_engine = FORCED;
+SELECT DATE_FORMAT(STR_TO_DATE(raw_date, '%d/%m/%Y'), '%Y-%m') AS month,
+       COUNT(*) AS n, SUM(amount) AS total
+FROM imports GROUP BY month ORDER BY month LIMIT 3;
+-- 2024-01 44639 2218248.00, 2024-02 41760 2085432.00, 2024-03 44640 2239848.00
+
+SELECT COUNT(*) AS n, COUNT(STR_TO_DATE(raw_date, '%d/%m/%Y')) AS parsed FROM imports;
+-- 300000 300000, 300 warnings 1292 "Truncated incorrect datetime value"
+--   (the ' x' after the date is ignored, as MySQL does)
+SET SESSION use_secondary_engine = ON;
+DROP TABLE imports;
+```
+
+`'1/1/2024'` matches `%d/%m/%Y` (one digit is enough, as in MySQL). The
+grouped query takes 0.15 s in DuckDB against 0.46 s on InnoDB (release
+build, 2026-12-07); on InnoDB it raises 600 warnings, as MySQL evaluates
+the grouped expression twice per row, from DuckDB 300.
+
+### 4.11 GROUP_CONCAT, BIT and statistical aggregates
+
+GROUP_CONCAT runs in DuckDB with MySQL's rules (since DWL-09 step 6b):
+values as MySQL prints them, ORDER BY and DISTINCT by the collation, the
+separator, and the cut at `group_concat_max_len` (1024 bytes by default)
+with warning 1260:
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+-- The orders of each customer, newest first
+SELECT customer, GROUP_CONCAT(id ORDER BY placed_at DESC SEPARATOR ' ') AS last_orders
+FROM orders WHERE customer < 3 GROUP BY customer ORDER BY customer;
+-- 0  300000 295000 290000 ...   (60 ids, about 420 bytes: under the cut)
+
+-- Statuses per region, BIT_OR of the customers, spread of the amounts
+SELECT region, GROUP_CONCAT(DISTINCT status ORDER BY status) AS statuses,
+       BIT_OR(customer) AS any_bits, STDDEV_POP(amount) AS sd
+FROM orders GROUP BY region ORDER BY region;
+-- east   shipped   8190  28.867282518449798
+-- north  new       8188  28.867282518449795   (InnoDB: 28.86728251845002)
+-- ...
+SET SESSION use_secondary_engine = ON;
+```
+
+The first query takes 0.02 s in DuckDB against 0.17 s on InnoDB, the
+second 0.05 s against 0.68 s (release build, 2026-12-07).
+
+STDDEV / VARIANCE are floating point in both engines, each with its own
+running algorithm: the last digits differ (from the 14th significant
+digit here; InnoDB's four regions, the same data, differ among themselves
+there too). `duckdb_offload_float_aggregates = REFUSE` keeps them on
+InnoDB. BIT_AND of no row is all ones (18446744073709551615) and BIT_OR /
+BIT_XOR 0, as MySQL.
+
+Without ORDER BY, GROUP_CONCAT follows the primary key on one table
+(InnoDB's order in a plain scan); with several tables its order is
+DuckDB's under `duckdb_grouped_spelling = ANY`, refused under STRICT. The
+"Row N" of warning 1260 counts the values of the cut group, where MySQL
+counts the rows of the whole statement in its own reading order.
+
+### 4.12 Subtotals: WITH ROLLUP and GROUPING()
+
+`WITH ROLLUP` (or `ROLLUP(...)`) adds a subtotal row for each level and a
+grand total; `GROUPING(col)` is 1 in the rows where `col` is rolled up.
+They run in DuckDB (since DWL-09 item 5), in MySQL's order when the query
+has no ORDER BY (keys sorted, a subtotal after its group, the grand total
+last):
+
+```sql
+SET SESSION use_secondary_engine = FORCED;
+
+SELECT region, status, COUNT(*) AS n, SUM(amount) AS total,
+       GROUPING(region, status) AS g
+FROM orders GROUP BY region, status WITH ROLLUP;
+-- east   shipped   75000   3750000.00  0
+-- east   NULL      75000   3750000.00  1    (subtotal of east)
+-- ...
+-- west   NULL      75000   3757500.00  1
+-- NULL   NULL     300000  14985000.00  3    (grand total)
+
+SELECT IF(GROUPING(region) = 1, 'all regions', region) AS region,
+       SUM(amount) AS total
+FROM orders GROUP BY region WITH ROLLUP;
+-- east 3750000.00, north 3735000.00, south 3742500.00, west 3757500.00,
+-- all regions 14985000.00
+SET SESSION use_secondary_engine = ON;
+```
+
+The first query takes 0.03 s in DuckDB against 0.57 s on InnoDB (release
+build, 2026-12-08). Text keys roll up by the collation (`'b'` and `'B'`
+are one group under `_ci`, one spelling shown, as for GROUP BY).
+
+Over a join, an ENUM key of a ROLLUP needs an ORDER BY that names it:
+MySQL's own order of such rows depends on its plan (HOWTO, "WITH ROLLUP
+and GROUPING()").
+
+`CUBE(...)` and `GROUPING SETS (...)`: MySQL 9.7 runs them only in a
+secondary engine (error 6033 "not supported" on InnoDB); they run in
+DuckDB (since DWL-09 step 5b):
+
+```sql
+SET SESSION use_secondary_engine = ON;
+
+SELECT region, status, COUNT(*) AS n, GROUPING(region, status) AS g
+FROM orders GROUP BY CUBE(region, status);
+-- east   shipped   75000  0
+-- east   NULL      75000  1    (subtotal of east)
+-- ...
+-- NULL   new       75000  2    (subtotal of new, all regions)
+-- ...
+-- NULL   NULL     300000  3    (grand total)
+
+SELECT region, status, COUNT(*) AS n
+FROM orders GROUP BY GROUPING SETS ((region), (status), ());
+-- east NULL 75000 ... west NULL 75000, NULL new 75000 ... NULL returned
+-- 75000, NULL NULL 300000
+```
+
+Without ORDER BY the rows come in the same order as ROLLUP's, extended to
+every key (MySQL defines none: InnoDB cannot run these statements).
 
 ---
 
@@ -986,6 +1542,19 @@ limit). The longest wait, in seconds. A timeout or `KILL QUERY` stops only
 the wait: the DDL is committed and the copy is still reloaded; meanwhile
 queries on the table run on InnoDB.
 
+**`duckdb_grouped_spelling`** (session, global or `SET_VAR` hint, default
+ANY, since 2026-12-02). A grouped `_ci` or PAD SPACE string whose group
+holds values equal under the collation but spelled differently
+(`'Paris'`, `'paris'`): MySQL shows the first one it meets, which depends
+on its plan. ANY: DuckDB shows one of them (the same value for the
+collation). STRICT: such queries run on InnoDB, so results match
+InnoDB's bytes (section 4.7).
+
+```sql
+SELECT /*+ SET_VAR(duckdb_grouped_spelling = STRICT) */ city, COUNT(*)
+  FROM customers c JOIN vip v ON v.name = c.name GROUP BY city;
+```
+
 **`duckdb_offload_float_aggregates`** (session, global or `SET_VAR` hint,
 default APPROXIMATE). SUM and AVG of FLOAT and DOUBLE values: DuckDB adds
 them in parallel in no fixed order, so the last digits can differ from
@@ -1173,12 +1742,13 @@ Common reasons:
 |---|---|
 | `unsupported_function:<name>`, `unsupported_aggregate:<name>` | Not translated yet: InnoDB answers. |
 | `collation:<column> (...)` | An operation on a string whose collation DuckDB cannot reproduce exactly (e.g. LIKE on `_ci`). |
-| `grouped_string_value_in_join` | A grouped `_ci` or PAD SPACE string shown in a join, where a group of the result holds values equal under the collation but stored differently (`'a'` and `'a '`, `'A'` and `'a'`): InnoDB's value depends on its join order. Groups with one stored value are offloaded (checked in the query, 2026-11-22). |
+| `grouped_string_value_in_join` | With `duckdb_grouped_spelling = STRICT`: a grouped `_ci` or PAD SPACE string shown in a join, or a grouped string expression (`GROUP BY CONCAT(name, '')`, also on one table), where a group of the result holds values equal under the collation but stored differently (`'a'` and `'a '`, `'A'` and `'a'`, `'Köln'` and `'Koln'`): InnoDB shows the first one it meets, which depends on its plan. Groups with one stored value are offloaded (checked in the query, 2026-11-22; expressions under `_ci` since DWL-09 2b). The name is kept for compatibility. |
 | `arithmetic_on_unsigned` | Unsigned arithmetic that could leave 0..2^64-1 (MySQL error 1690). |
+| `ungrouped_column:<name>` | A column neither grouped nor aggregated in a grouped query while `sql_mode` lacks `ONLY_FULL_GROUP_BY`: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. |
 | `column_type_in_function:<name>` | A TIME, ENUM, SET, YEAR or BIT column inside a function the plugin does not translate for that type. |
 | `applier_behind` | The copy is not yet current for this connection's last commit (5 s wait expired). |
 | `not_loaded:<table>` | That table has no copy. |
-| `window`, `unsupported_item:...` | Window functions and other constructs not translated. |
+| `window_function:<name>`, `interval_value_with_warning`, `window_default_type`, `unsupported_item:...` | A window function not translated yet (JSON_ARRAYAGG / JSON_OBJECTAGG), an INTERVAL value MySQL reads with a warning (`'x1' DAY`), a LEAD / LAG default MySQL would print as the text of a DOUBLE or of fractional seconds, and other constructs. |
 
 ### 12.4 The applier is behind or stopped
 
@@ -1319,11 +1889,17 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
 - Run analytic SELECTs in DuckDB with exactly InnoDB's results: filters,
   joins (inner, LEFT, RIGHT, semi and anti joins), subqueries (IN, EXISTS,
   scalar, correlated), derived tables, views, CTEs, UNION / INTERSECT /
-  EXCEPT, GROUP BY, HAVING, ORDER BY, LIMIT, COUNT / SUM / AVG / MIN / MAX
-  (also DISTINCT), arithmetic and exact decimal division, CASE / IF /
-  IFNULL / COALESCE / NULLIF, LIKE (binary collations), EXTRACT and date
+  EXCEPT, GROUP BY, HAVING, ORDER BY, LIMIT, window functions
+  (ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE, COUNT /
+  SUM / AVG / MIN / MAX over a window, LEAD / LAG, FIRST / LAST / NTH_VALUE,
+  ROWS and RANGE frames, also with an INTERVAL: 4.9), COUNT / SUM / AVG / MIN / MAX
+  (also DISTINCT), BIT_AND / BIT_OR / BIT_XOR, STD / VARIANCE (POP and SAMP),
+  GROUP_CONCAT (4.11), WITH ROLLUP and GROUPING() (4.12), arithmetic and
+  exact decimal division, CASE / IF /
+  IFNULL / COALESCE / NULLIF, LIKE (every collation, MySQL's rules: 4.6), EXTRACT and date
   parts, DATE_ADD / DATE_SUB / INTERVAL arithmetic, DATEDIFF, TO_DAYS,
-  LAST_DAY, FLOOR / CEILING / SIGN / TRUNCATE / SQRT / LN / LOG,
+  TIMESTAMPDIFF (4.10), LAST_DAY, FLOOR / CEILING / SIGN / TRUNCATE / SQRT
+  / LN / LOG,
   GREATEST / LEAST, CONCAT / CONCAT_WS, SUBSTRING / LEFT / RIGHT, TRIM,
   REPLACE, REVERSE, LPAD / RPAD, INSTR / LOCATE, CHAR_LENGTH / LENGTH,
   CAST / CONVERT of numbers and dates, DATE_FORMAT with a constant format,
@@ -1346,11 +1922,10 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
 ### Cannot (in this version)
 
 - Write to DuckDB directly: all writes go to InnoDB.
-- Offload everything: window functions, UPPER / LOWER, CAST of strings,
+- Offload everything: UPPER / LOWER, CAST of strings,
   DATE_FORMAT week codes (%U %u %V %v %X %x), SYSDATE(),
-  LIKE and string functions on non-binary collations, functions on
-  TIMESTAMP columns under a time zone with daylight saving, a grouped string in a join whose groups mix 'a' and
-  'a ' (or 'A' and 'a'), GROUP_CONCAT, JSON
+  UPPER / LOWER, a grouped string in a join whose groups mix 'a' and
+  'a ' (or 'A' and 'a'), JSON
   functions, recursive CTEs, LATERAL. They run on InnoDB.
 - Column type VECTOR, DECIMAL above 38 digits: the table cannot be loaded.
   JSON and spatial columns load (2026-11-23), but only selecting them,

@@ -363,6 +363,7 @@ bool BinlogReader::start(size_t stack_size, std::string *err) {
   m_stack_size = stack_size;
   m_committed = BinlogPos();
   m_position = BinlogPos();
+  m_read_at = BinlogPos();
   m_stop = false;
   m_state = "waiting for the binary log";
   const std::string expiry = expiry_warning();
@@ -469,7 +470,9 @@ BinlogReader::Status BinlogReader::status() {
   std::lock_guard<std::mutex> lk(m_mutex);
   Status s;
   s.state = m_state;
-  s.position = m_position;
+  // The reading position: inside a pass, where reading has got to (the
+  // pass start m_position stays behind it until the pass ends).
+  s.position = m_position < m_read_at ? m_read_at : m_position;
   s.transactions = m_transactions;
   s.row_events = m_row_events;
   s.rows_decoded = m_rows_decoded;
@@ -597,6 +600,7 @@ void BinlogReader::loop() {
     return;
   }
   m_position = start;
+  m_read_at = BinlogPos();
   m_applied = applied;
   m_applied_gtid = applied_gtid;
   m_batch = Batch();
@@ -1397,6 +1401,7 @@ bool BinlogReader::commit_large(const BinlogPos &at, std::string *err) {
     m_rows_written += written;
     m_archived_rows += stats.archived_rows;
     if (m_trx.purge) m_purge_transactions++;
+    m_read_at = at;
     m_applied = at;
     m_applied_gtid = gtid;
     m_applied_time = m_trx.local_time;
@@ -1510,6 +1515,7 @@ bool BinlogReader::apply_requests(const BinlogPos &at, std::string *err) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_transactions++;
     m_last_gtid = m_trx.gtid;
+    m_read_at = at;
     m_applied = at;
     if (!m_trx.gtid.empty()) m_applied_gtid = m_trx.gtid;
     m_applied_time =
@@ -1555,9 +1561,18 @@ bool BinlogReader::end_transaction(bool commit, const BinlogPos &at,
         m_trx.local_time != 0 ? m_trx.local_time : now_micros();
     if (m_pending_since == 0) m_pending_since = t;
     m_batch_last_time = t;
+    m_read_at = at;
   }
   m_trx = Trx();
-  return maybe_commit(false, err);
+  const bool failed = maybe_commit(false, err);
+  // Tests: hold the reader inside its pass, after this transaction (and its
+  // batch, when it was committed).
+  DBUG_EXECUTE_IF("duckdb_hold_reader_after_trx", {
+    while (!m_stop && DBUG_EVALUATE_IF("duckdb_hold_reader_after_trx", true,
+                                       false))
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  });
+  return failed;
 }
 
 std::chrono::steady_clock::time_point BinlogReader::batch_deadline() const {

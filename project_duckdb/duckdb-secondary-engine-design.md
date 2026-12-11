@@ -408,6 +408,7 @@ All variables are plugin variables of the `duckdb` plugin, so the server adds th
 | `duckdb_offload_min_rows` | int | 1000000 | global, session, SET_VAR hint | yes | Also offload when the plan scans a loaded table of at least this many rows |
 | `duckdb_offload_wait_applied` | BOOL | ON | session, SET_VAR hint | yes | Read your own writes: wait until the session's last commit is applied |
 | `duckdb_offload_wait_timeout_ms` | int | 5000 | global, session, SET_VAR hint | yes | Longest read-your-own-writes wait; then the query runs on InnoDB (FULL scope queries wait without this limit) |
+| `duckdb_grouped_spelling` | enum STRICT, ANY | ANY | global, session, SET_VAR hint | yes | A grouped `_ci` / PAD SPACE string whose group holds equal values spelled differently: any spelling (ANY), or InnoDB's spelling or InnoDB (STRICT) (DWL#9, 2026-12-02) |
 | `duckdb_offload_float_aggregates` | enum REFUSE, APPROXIMATE | APPROXIMATE | global, session, SET_VAR hint | yes | SUM / AVG of FLOAT and DOUBLE: allowed (the last digits can differ from InnoDB) or sent to InnoDB |
 | `duckdb_decimal_overflow` | enum FALLBACK, ROUND, ERROR | FALLBACK | global, session, SET_VAR hint | yes | DECIMAL results MySQL declares above 38 digits, when a value does not fit DuckDB's DECIMAL(38, s) |
 | `duckdb_ddl_wait_refresh` | BOOL | ON | global, session, SET_VAR hint | yes | After a DDL on a table with a copy, the session's next statement waits for the copy refresh (T0) |
@@ -595,7 +596,7 @@ The same query must return the same result on both engines. Areas to cover:
 
 - Type mapping: DECIMAL precision and scale, unsigned integers, DATETIME and TIMESTAMP with time zones, BIT, ENUM, SET, JSON.
 - Collations. GROUP BY, DISTINCT, ORDER BY and comparisons on strings must follow the column collation. Under utf8mb4_0900_ai_ci, "José" and "jose" are equal; under the DuckDB default comparison they are not. This is the largest source of silent wrong results. Implemented (DWL#6 step A, 2026-11-14): for each string column whose collation DuckDB cannot compare, a hidden weight column computed with the server's own `strnxfrm` at load and apply time; comparisons, joins, GROUP BY, ORDER BY, MIN/MAX and COUNT(DISTINCT) use it, which gives exactly MySQL's semantics; PAD SPACE binary collations use rtrim keys (CHAR columns of base tables their own value, 2026-11-26: CHAR is stored without trailing spaces). Still refused under non-binary collations: LIKE, SELECT DISTINCT, IN subqueries, DISTINCT set operations. A grouped string value shown in a join: exact with the table's primary key in GROUP BY; otherwise each result group is checked in the query to hold one stored value (2026-11-22), and an ambiguous group sends the query to InnoDB (whose value depends on its join order).
-- Numbers: exact DECIMAL division and AVG as MySQL computes them (9-digit words, truncation, `div_precision_increment`); unsigned arithmetic only when it cannot leave 0..2^64-1 (MySQL raises error 1690). Columns with a special lake value (TIME, ENUM, SET, YEAR, BIT) are translated only by the functions that know them.
+- Numbers: exact DECIMAL division and AVG as MySQL computes them (9-digit words, truncation, `div_precision_increment`); unsigned `+` / `*` only when they cannot leave 0..2^64-1 (MySQL raises error 1690); unsigned subtraction checked in DuckDB, a row out of range sends the statement to InnoDB (FULL: error 1690; DWL#9 7a, 2026-12-09). Columns with a special lake value (TIME, ENUM, SET, YEAR, BIT) are translated only by the functions that know them.
 - NULL handling and MySQL implicit type conversions.
 - Function mapping, one function at a time, with an allow list. Anything not on the list causes rejection.
 
@@ -681,7 +682,7 @@ clustered delete). Phase 4 done 2026-11-29: the replicated mode.
 - Resource limits: `duckdb_memory_limit` and `duckdb_threads` are mandatory and dynamic.
 - DDL on a base table without history invalidates the secondary copy and requires a reload; with history, see Durability of the history.
 - Observability (implemented): 51 status variables (2026-11-29; applier state and position, applied position and GTID, batches, changes, pieces, purges and archived rows, DDL refreshes / renames / failures, offloaded and refused queries with the last reason, guard counters, executor pool) and `INFORMATION_SCHEMA.DUCKDB_TABLES`; the optimizer trace and EXPLAIN notes for offload. Since 2026-11-20 also the apply lag in seconds and in bytes across files, a numeric applier state, DuckDB memory and spill, the total offloaded query time, and a PMM / Grafana dashboard with custom queries (`monitoring/`). Still to do: time split between decode and commit, lake size on disk (Phased plan, phase 3).
-- Testing (implemented): MTR suite `duckdb` (51 tests on 2026-11-29, one with a source and a replica: plugin, applier, history, guard, super_read_only, foreign keys, transactions, DECIMAL overflow, LIKE, grouped CHAR, functions, INFORMATION_SCHEMA, cached tables, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (43); manual tests for restarts, replicas, semi-sync, relocation and performance (`manual-test-plan.md`).
+- Testing (implemented): MTR suite `duckdb` (62 tests on 2026-12-08, one with a source and a replica: plugin, applier, history, guard, super_read_only, foreign keys, transactions, DECIMAL overflow, LIKE, grouped CHAR, functions, INFORMATION_SCHEMA, cached tables, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (43); manual tests for restarts, replicas, semi-sync, relocation and performance (`manual-test-plan.md`).
 
 ## Build and source integration
 
@@ -804,12 +805,15 @@ How string comparisons follow the MySQL collation in DuckDB:
 | binary strings (`BINARY`, `VARBINARY`, `BLOB`), NO PAD binary (`utf8mb4_0900_bin`) | the bytes | Exact. |
 | PAD SPACE binary (`utf8mb4_bin`, `utf8mb3_bin`) | CHAR columns: the value itself (stored without trailing spaces, 2026-11-26); VARCHAR and expressions: the value without trailing spaces (`rtrim`); a padded key to sort | `'a' = 'a '` as MySQL. |
 | `latin1_bin`, `ascii_bin` | the hidden weight column; for expressions (no weight column) the value, as the bytes and their order match | Exact. |
-| every other collation: `_ci`, `_ai_ci`, `_as_cs`, `utf8mb4_general_ci`, `utf8mb4_unicode_ci`, `latin1_swedish_ci` and other non-UTF-8 ones | the hidden weight column `__w_<col>`: MySQL's own sort weight of each value, computed at load and by the applier | Comparisons, GROUP BY, ORDER BY, joins and DISTINCT counts exactly as InnoDB, including accents and non-ASCII text. Not supported on such columns: LIKE and most string functions (refused); an expression has no weight column, so comparing or grouping it is refused. |
+| every other collation: `_ci`, `_ai_ci`, `_as_cs`, `utf8mb4_general_ci`, `utf8mb4_unicode_ci`, `latin1_swedish_ci` and other non-UTF-8 ones | the hidden weight column `__w_<col>`: MySQL's own sort weight of each value, computed at load and by the applier | Comparisons, GROUP BY, ORDER BY, joins and DISTINCT counts exactly as InnoDB, including accents and non-ASCII text. An expression has no weight column: `mysql_weight()` computes MySQL's weight in DuckDB (DWL#9 2b); LIKE through `mysql_like()` (2a); SELECT DISTINCT and UNION / INTERSECT / EXCEPT on the collation keys (2c). Not supported yet: UPPER / LOWER (not translated). |
 
 A value shown from a group (`GROUP BY name` under `_ci`) can be any of the
 values the collation calls equal (`'José'`, `'jose'`): MySQL shows the
-first row's. DuckDB checks each group of the result and the query is
-refused when a group holds more than one stored spelling (HOWTO section 6).
+first row it meets, which depends on its plan. `duckdb_grouped_spelling`
+(2026-12-02): ANY (default) shows one of the spellings, the same value
+for the collation; STRICT checks each group of the result and the query
+runs on InnoDB when a group holds more than one stored spelling (HOWTO
+section 6).
 
 Compared with MariaDB's DuckDB storage engine (reviewed 2026-11-23,
 mariadb.com/docs/server/server-usage/storage-engines/duckdb-storage-engine):
@@ -852,7 +856,7 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | Feature | Status | Notes / tests |
 |---|---|---|
 | SELECT, FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT / OFFSET | done | 6a, 6b |
-| DISTINCT, COUNT(DISTINCT) | partial | not SELECT DISTINCT on non-binary or PAD binary strings (DATE_FORMAT results allowed, 2026-11-24) |
+| DISTINCT, COUNT(DISTINCT) | done | SELECT DISTINCT on non-binary and PAD binary strings: `DISTINCT ON` the collation keys, also after GROUP BY and aggregates (DWL#9 2c, 2026-12-04, MTR `offload_distinct_ci`); DATE_FORMAT results as they are (2026-11-24) |
 | Inner, CROSS, LEFT, RIGHT joins | done | 6c-1 |
 | FULL OUTER JOIN | n/a | not in MySQL |
 | NATURAL / USING joins | done | resolved by MySQL into equalities |
@@ -860,16 +864,17 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | Derived tables, views, non-recursive CTEs | done | 6c-1 |
 | Recursive CTEs | missing | |
 | EXISTS / IN / NOT EXISTS inside OR | done | 2026-11-26: printed in place as [NOT] EXISTS when each outer row matches at most one row of MySQL's DISTINCT derived table (`offload_char_or`) |
-| UNION / INTERSECT / EXCEPT, DISTINCT and ALL, nested | partial | DISTINCT forms need binary or `_0900_bin` strings; a YEAR column refused |
+| UNION / INTERSECT / EXCEPT, DISTINCT and ALL, nested | done | on `_ci` / PAD SPACE strings the rows compare on the collation keys, the operands combined left to right (UNION ALL + DISTINCT ON; EXISTS / NOT EXISTS with IS NOT DISTINCT FROM; row_number against the right count for the ALL forms) (DWL#9 2c, 2026-12-04); a YEAR result column zero-filled as MySQL (DWL#9 7a, 2026-12-09) |
 | Subqueries: scalar, IN, NOT IN, EXISTS, NOT EXISTS, ANY / ALL, correlated | partial | 6c-3; IN on `_bin` / `_ci` strings; a correlated scalar subquery without aggregate; equalities propagated between EXISTS and NOT EXISTS nests (TPC-H Q21): done 2026-11-23; NOT EXISTS / NOT IN sent as NOT EXISTS (DuckDB anti join) instead of MySQL's DISTINCT derived table, and the join key MySQL anchors on an EXISTS table kept outside it (2026-11-24, Q21 at SF100, MTR `offload_exists_pair` checks the plan); correlated scalar, ALL and ANY subqueries (planned by MySQL as grouped derived tables) printed as LATERAL with the correlation (2026-11-25, Q17 / Q2 / Q20, MTR `offload_lateral`) |
 | Row value constructors `(a, b) IN (...)`, `(a, b) = (...)` | missing | |
 | Prepared statement parameters (`?`), stored program variables and parameters, user variables (`@x`) | done | their value as a constant at every execution (2026-11-23, T1, MTR `offload_params`); `@x := ...` in the statement refused |
-| GROUP BY ROLLUP, CUBE, GROUPING SETS, GROUPING() | missing | refused `rollup` |
-| Window functions (ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames) | missing | refused `window` |
+| GROUP BY ROLLUP, CUBE, GROUPING SETS, GROUPING() | done | WITH ROLLUP / ROLLUP() and GROUPING() done, MySQL's order reproduced (DWL#9 item 5, 2026-12-08; an ENUM key over a join whose rows MySQL copies refused unless ORDER BY names it: its order depends on the plan); CUBE and GROUPING SETS (MySQL 9.7 runs them only in a secondary engine) since 5b (2026-12-11), compared with their UNION ALL definition on InnoDB |
+| Window functions (ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames) | done (DWL#9 item 1, 2026-12-05) | ranking functions done (ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE; PARTITION BY / ORDER BY on the collation keys, MySQL's NULL placement, ENUM by index, named windows, after GROUP BY, in ORDER BY) (DWL#9 1a, 2026-12-04); COUNT / SUM / AVG (exact) / MIN / MAX over a window with ROWS / RANGE frames, also over a GROUP BY result (`SUM(SUM(x)) OVER`) (1b, 2026-12-04); LEAD / LAG with MySQL's typing of the default, FIRST / LAST / NTH_VALUE, RANGE with an INTERVAL of one unit, windows over derived tables' columns (1c, 2026-12-05). INTERVAL of two units since 3b (2026-12-06). Window arguments that are expressions over a join, and a window function used twice in one expression (columns of MySQL's temporary tables traced to their expressions) since 7c (2026-12-10). Refused: a default printed as the text of a DOUBLE or fractional seconds, JSON_ARRAYAGG / JSON_OBJECTAGG over a window (item 11) |
 | TABLESAMPLE | missing | |
 | VALUES / TABLE statements, JSON_TABLE | missing | |
-| A grouped string shown in a join | done | the table's primary key in GROUP BY, CHAR under a binary collation (2026-11-17); otherwise each result group is checked in the query to hold one stored value, the statement runs first and an ambiguous group is a refusal (2026-11-22, MTR `offload_join_distinct`) |
-| GROUP BY a string expression | partial | under PAD SPACE (binary or `utf8mb4_bin`, latin1 / ascii binary): grouped on rtrim(), shown value checked per group (2026-11-22, TPC-H Q22, MTR `offload_group_expr`); under `_ci` / weight collations refused (no weight column for an expression) |
+| A column dependent on the GROUP BY columns, without aggregate (`GROUP BY w_id` showing `w_ytd`) | done | `any_value()` under `ONLY_FULL_GROUP_BY` (MySQL proved one value per group); `_ci` / PAD SPACE strings by the grouped string rule; without the mode refused `ungrouped_column` (DWL#9 item 13, 2026-12-02, MTR `offload_group_dependent`) |
+| A grouped string shown in a join | done | `duckdb_grouped_spelling = ANY` (default since 2026-12-02): any spelling of the group (`any_value`), MIN / MAX in a join likewise (MTR `offload_grouped_spelling`); exact in both modes: the table's primary key in GROUP BY, CHAR under a binary collation (2026-11-17); STRICT: each result group is checked in the query to hold one stored value, the statement runs first and an ambiguous group is a refusal (2026-11-22, MTR `offload_join_distinct`) |
+| GROUP BY a string expression | done | under PAD SPACE (binary or `utf8mb4_bin`, latin1 / ascii binary): grouped on rtrim(), shown value checked per group (2026-11-22, TPC-H Q22, MTR `offload_group_expr`); under `_ci` / weight collations grouped on `mysql_weight()`, MySQL's weight computed in DuckDB (DWL#9 2b, 2026-12-01, MTR `offload_string_expr_ci`); the value shown: any spelling of the group (`duckdb_grouped_spelling = ANY`, default) or checked per group (STRICT) |
 
 ### Predicates
 
@@ -878,7 +883,7 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | =, <>, <, <=, >, >= ; BETWEEN ; IN (list) ; IS [NOT] NULL ; AND, OR, NOT | done | every collation through weight columns (step A) |
 | IS [NOT] TRUE / FALSE / UNKNOWN | done | |
 | NULL-safe equality `<=>` (IS NOT DISTINCT FROM) | missing | |
-| LIKE, ESCAPE | partial | every binary collation, PAD or not (2026-11-17), MySQL's default escape `\`; `_ci` and other non-binary missing |
+| LIKE, ESCAPE | yes | every binary collation, PAD or not (2026-11-17), MySQL's default escape `\`; every other collation through `mysql_like()`, MySQL's wildcmp run in DuckDB (DWL#9 2a, 2026-12-01); more than 256 `%` refused |
 | REGEXP / RLIKE (SIMILAR TO is not in MySQL) | missing | |
 | String compared with a number | missing | MySQL converts to DOUBLE |
 
@@ -889,17 +894,17 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | + - * on signed numbers, exact DECIMAL division, DIV, MOD, unary minus | done | 6b, B (exact division) |
 | Unsigned arithmetic | partial | + and * that cannot overflow; subtraction refused (MySQL error 1690) |
 | DECIMAL results declared above 38 digits | done | 2026-11-17: computed as DECIMAL(38, scale), run first; `duckdb_decimal_overflow` FALLBACK / ROUND / ERROR (TPC-H Q11) |
-| CASE, IF, IFNULL, COALESCE, NULLIF | done | |
-| CAST / CONVERT | partial | 2026-11-24 (T3): from integers, DECIMAL, DATE, DATETIME to SIGNED, UNSIGNED, DECIMAL(M,D), DOUBLE / FLOAT, CHAR[(N)], DATETIME(n), DATE; rounding half away from zero as MySQL. Refused: string, DOUBLE, TIMESTAMP, TIME sources; casts MySQL clips with a warning (integer part that may not fit); BIGINT UNSIGNED to SIGNED; fewer fractional digits; DATETIME(n>0) to CHAR; BINARY, TIME, YEAR, JSON targets; CONVERT ... USING. MTR `offload_cast` |
-| Numeric functions | partial | ABS, ROUND (not of DOUBLE), FLOOR, CEIL, SIGN, TRUNCATE (exact), SQRT, LN, LOG, LOG2, LOG10, GREATEST / LEAST of numbers (2026-11-17 review, DWL-06); refused: EXP, POW (overflow errors), RAND |
-| String functions | partial | CHAR_LENGTH, LENGTH (UTF-8 charsets), SUBSTRING, LEFT, RIGHT, CONCAT, CONCAT_WS, TRIM (spaces / one character), REPLACE, REVERSE, LPAD, RPAD, INSTR, LOCATE (binary collations) (2026-11-17); refused: UPPER, LOWER (case mapping differs), ASCII; not reviewed: REGEXP, SOUNDEX, FORMAT, ... |
+| CASE, IF, IFNULL, COALESCE, NULLIF | done | simple CASE on an ENUM / SET column (text under the collation, or the index with integer WHEN values) since DWL#9 7b (2026-12-09); mixed WHEN types and an ENUM / SET result refused |
+| CAST / CONVERT | partial | 2026-11-24 (T3): from integers, DECIMAL, DATE, DATETIME to SIGNED, UNSIGNED, DECIMAL(M,D), DOUBLE / FLOAT, CHAR[(N)], DATETIME(n), DATE; rounding half away from zero as MySQL. Refused: string, DOUBLE, TIMESTAMP, TIME sources; casts MySQL clips with a warning (integer part that may not fit); BIGINT UNSIGNED to SIGNED; fewer fractional digits; DATETIME(n>0) to CHAR; BINARY, TIME, YEAR, JSON targets; CONVERT ... USING. YEAR sources (a column, YEAR()) since DWL#9 7a (2026-12-09): a number, as text a column zero-filled. MTR `offload_cast`, `offload_year` |
+| Numeric functions | partial | ABS, ROUND (of DOUBLE since 2026-12-11, MySQL's my_double_round()), FLOOR, CEIL, SIGN, TRUNCATE (exact), SQRT, LN, LOG, LOG2, LOG10, GREATEST / LEAST of numbers (2026-11-17 review, DWL-06); refused: EXP, POW (overflow errors), RAND |
+| String functions | partial | CHAR_LENGTH, LENGTH (UTF-8 charsets), SUBSTRING, LEFT, RIGHT, CONCAT, CONCAT_WS, TRIM (spaces / one character), REPLACE, REVERSE, LPAD, RPAD, INSTR, LOCATE, POSITION (binary collations 2026-11-17; every collation and LOCATE's start position through `mysql_locate()`, MySQL's strstr in DuckDB, DWL#9 2d, 2026-12-04); `x COLLATE c` (the text of x, the collation c for what compares it, DWL#9 2026-12-04); refused: UPPER, LOWER (case mapping differs), ASCII; not reviewed: REGEXP, SOUNDEX, FORMAT, ... |
 | Date parts: YEAR, MONTH, DAYOFMONTH, DAYOFYEAR, QUARTER, DAYOFWEEK, WEEKDAY, HOUR, MINUTE, SECOND, DATE of DATE / DATETIME | done | 6b |
 | EXTRACT(unit FROM ...) | done | 2026-11-17, every unit but WEEK (default_week_format) |
-| Date arithmetic on columns | partial | `d +/- INTERVAL n unit`, DATE_ADD / SUB, ADDDATE / SUBDATE, DATEDIFF, TO_DAYS, LAST_DAY, DAYNAME / MONTHNAME (en_US) (2026-11-17); missing: TIMESTAMPDIFF, multi-part units |
+| Date arithmetic on columns | partial | `d +/- INTERVAL n unit`, DATE_ADD / SUB, ADDDATE / SUBDATE, DATEDIFF, TO_DAYS, LAST_DAY, DAYNAME / MONTHNAME (en_US) (2026-11-17); TIMESTAMPDIFF with MySQL's calendar rule, and MySQL's warnings raised from DuckDB (DATE_ADD overflow 1441) (DWL#9 3a, 2026-12-05); constant intervals of any unit (two-unit, non-integer) through MySQL's get_interval_value(), also in window frames (3b, 2026-12-06); STR_TO_DATE (3c, 2026-12-07) |
 | NOW() / CURRENT_TIMESTAMP, CURDATE() / CURRENT_DATE, CURTIME(), UTC_TIMESTAMP / UTC_DATE / UTC_TIME, UNIX_TIMESTAMP() | done | 2026-11-24 (T3): the value MySQL fixed at the start of the statement, sent as a typed literal (so `SET TIMESTAMP` and the session time zone apply); a DATE column compared with NOW() compares as DATETIME as in MySQL; SYSDATE() refused (it changes during the statement); MTR `offload_now` |
 | DATE_FORMAT | partial | 2026-11-24 (T3): built code by code from DuckDB date parts (English names, `lc_time_names = en_US`); week codes `%U %u %V %v %X %x` refused; DATE / DATETIME arguments (TIMESTAMP: step 4). GROUP BY and DISTINCT on any translated format, ORDER BY on fixed-width numeric formats (`%Y-%m-%d`), on the text directly: one format gives one spelling of each value, so the collation compares them as their bytes. Comparisons with constants still refused (collation). MTR `offload_date_format` |
-| STR_TO_DATE | missing | |
-| Functions on TIMESTAMP columns (session time zone) | partial | 2026-11-26: date functions, DATE_FORMAT, date arithmetic and CAST on a TIMESTAMP column, in the session time zone when it is UTC, a fixed offset (`'+05:30'`) or SYSTEM with a UTC system zone; zones with daylight saving refused (`timestamp_function_time_zone`). MTR `offload_timestamp_fn` |
+| STR_TO_DATE | done | MySQL's parser run in DuckDB (port of extract_date_time()), every format code, MySQL's warnings; zero dates (sql_mode without NO_ZERO_DATE / NO_ZERO_IN_DATE) refused (DWL#9 3c, 2026-12-07) |
+| Functions on TIMESTAMP columns (session time zone) | done | 2026-11-26: date functions, DATE_FORMAT, date arithmetic and CAST on a TIMESTAMP column, in the session time zone when it is UTC, a fixed offset (`'+05:30'`) or SYSTEM with a UTC system zone; zones with daylight saving since DWL#9 item 4 (2026-12-10) through MySQL's own conversion run in DuckDB (`mysql_local_time()`). MTR `offload_timestamp_fn`, `offload_time_zone` |
 | Bit operators (& | ^ ~ << >>) | missing | |
 | JSON functions | missing | |
 
@@ -908,9 +913,9 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | Feature | Status | Notes / tests |
 |---|---|---|
 | COUNT, SUM, AVG, MIN, MAX, with DISTINCT | done | exact SUM and AVG (6a, B); SUM / AVG of FLOAT and DOUBLE: the last digits can differ (DuckDB's parallel order); allowed by default, `duckdb_offload_float_aggregates = REFUSE` sends them to InnoDB (2026-11-18) |
-| STDDEV, VARIANCE (POP / SAMP) | missing | |
-| BIT_AND, BIT_OR, BIT_XOR | missing | |
-| GROUP_CONCAT (LISTAGG), JSON_ARRAYAGG / JSON_OBJECTAGG | missing | |
+| STDDEV, VARIANCE (POP / SAMP) | done | DOUBLE in both engines, under `duckdb_offload_float_aggregates` like SUM / AVG of DOUBLE; grouped and over a window (DWL#9 6a, 2026-12-07) |
+| BIT_AND, BIT_OR, BIT_XOR | done | 64 bits as MySQL (two's complement, DECIMAL rounded, empty group all bits / 0), grouped and over a window; DOUBLE and string arguments refused (DWL#9 6a, 2026-12-07) |
+| GROUP_CONCAT (LISTAGG), JSON_ARRAYAGG / JSON_OBJECTAGG | partial | GROUP_CONCAT done (DISTINCT and ORDER BY by collation, separator, cut at group_concat_max_len with warning 1260; DISTINCT with ORDER BY on other expressions refused) (DWL#9 6b, 2026-12-07); self-joins reading both copies since 7c (2026-12-10); JSON_ARRAYAGG / JSON_OBJECTAGG with item 11 |
 | FILTER (WHERE ...) on aggregates, ordered-set aggregates | n/a | not in MySQL |
 
 ### Data types
@@ -960,7 +965,9 @@ reference instance; the SQL coverage tracker is updated).
    function review: DWL-06 "Function review against DuckDB"). TPC-H 19 of
    22.
 2. **Grouped string values in joins, exact by a data check**: done
-   2026-11-22, as a check inside the query instead of the table check
+   2026-11-22 (since 2026-12-02 only with `duckdb_grouped_spelling =
+   STRICT`; the default ANY shows any spelling of the group, decided by
+   Marco: equal meaning, more queries served), as a check inside the query instead of the table check
    below: each group is verified to hold one stored value
    (`CASE WHEN count(DISTINCT col) > 1 THEN error(marker) ELSE
    any_value(col) END`), the statement runs first during optimization (as
@@ -1089,7 +1096,8 @@ archived rows)
       (2026-11-24, MTR `offload_date_format`); functions on TIMESTAMP
       columns (2026-11-26, MTR `offload_timestamp_fn`): the column shifted
       to the session time zone when it is UTC, a fixed offset, or SYSTEM
-      with a UTC system zone; zones with daylight saving run on InnoDB.
+      with a UTC system zone; zones with daylight saving since DWL#9 item
+      4 (2026-12-10, `mysql_local_time()`).
 - [ ] Applier: XA transactions on loaded tables, `binlog_encryption=ON`.
 
 **T4. Loadability** (a table that cannot be loaded has no offload and no
@@ -1238,7 +1246,7 @@ Needed for general availability:
 | Packaging | One tarball; plugin size (about 1.5 GB with debug info, stripped release); ICU symbol clash between the server (ICU 77) and DuckDB's icu extension (hidden visibility, to test) | missing (DWL#21) |
 | Security and compliance | Encryption (designed, keyring component), erasure requests against history copies (a purge keeps the personal data), privileges reviewed | designed (DWL#19, DWL#17) |
 | Upgrade policy | DuckDB version upgrades and the storage format of the lake file (the one-time DuckLake migration exists since 2026-11-25) | missing (DWL#22) |
-| CI | MTR suite in CI, Clang build, ASAN / UBSAN runs of the applier and the offload | missing (MTR suite exists, 51 tests; 43 unit tests) (DWL#15) |
+| CI | MTR suite in CI, Clang build, ASAN / UBSAN runs of the applier and the offload | missing (MTR suite exists, 62 tests; 43 unit tests) (DWL#15) |
 | Documentation | Operations guide (sizing, monitoring, failure scenarios), beyond HOWTO and TUTORIAL | partial (DWL#23) |
 
 ### SQL gaps by priority
@@ -1250,14 +1258,14 @@ The work on them is DWL#9, SQL coverage extension (2026-11-28).
 | Priority | Gap | Why | Effort |
 |---|---|---|---|
 | Done | Grouped strings in joins, VARCHAR and non-binary collations | 2026-11-22: checked per group in the query | done |
-| High | Window functions | In most modern analytic queries | large (ordering and peers must follow MySQL collations) |
+| Done | Window functions | In most modern analytic queries | done 2026-12-04 / 05 (DWL#9 1a to 1c): ranking, aggregates over a window, LEAD / LAG, FIRST / LAST / NTH_VALUE, ROWS / RANGE frames with INTERVAL |
 | Done / partial | CAST / CONVERT | 2026-11-24: numbers and dates; string, DOUBLE and TIMESTAMP sources still refused | medium (MySQL conversion rules, truncation) |
 | Done / partial | DATE_FORMAT, NOW() / CURRENT_DATE in expressions | 2026-11-24: done (week codes, TIMESTAMP arguments refused) | medium |
-| High | TIMESTAMPDIFF, STR_TO_DATE | Reports compute intervals and parse dates | medium |
-| Done / partial | Functions on TIMESTAMP columns | 2026-11-26: UTC and fixed-offset session zones; named zones still refused | medium (session time zone, as for constants) |
-| Medium | LIKE and string functions on `_ci` / non-binary collations | Most schemas use `utf8mb4_0900_ai_ci` | large, may stay partial |
-| Medium | ROLLUP / GROUPING SETS / GROUPING() | Report subtotals | medium |
-| Medium | STDDEV / VARIANCE, BIT_AND / OR / XOR, GROUP_CONCAT | Statistics; GROUP_CONCAT is very common in MySQL | small; medium for GROUP_CONCAT (separator, ORDER BY, `group_concat_max_len`) |
+| High / partial | TIMESTAMPDIFF, STR_TO_DATE | Reports compute intervals and parse dates | done: TIMESTAMPDIFF 2026-12-05 (DWL#9 3a), intervals of any unit 2026-12-06 (3b), STR_TO_DATE 2026-12-07 (3c) |
+| Done | Functions on TIMESTAMP columns | 2026-11-26: UTC and fixed-offset session zones; named zones and DST since 2026-12-10 (DWL#9 item 4) | medium (session time zone, as for constants) |
+| Medium | LIKE and string functions on `_ci` / non-binary collations | Most schemas use `utf8mb4_0900_ai_ci` | in progress (DWL#9 item 2): LIKE and string expressions (comparisons, IN, GROUP BY, ORDER BY, MIN / MAX, simple CASE, IN subqueries) done 2026-12-01, DISTINCT and set operations, INSTR / LOCATE / POSITION done 2026-12-04: item 2 complete; UPPER / LOWER are item 10 |
+| Done | ROLLUP / GROUPING SETS / GROUPING() | Report subtotals | ROLLUP and GROUPING() done 2026-12-08 (DWL#9 item 5); CUBE / GROUPING SETS 2026-12-11 (5b) |
+| Done | STDDEV / VARIANCE, BIT_AND / OR / XOR, GROUP_CONCAT | Statistics; GROUP_CONCAT is very common in MySQL | done 2026-12-07 (DWL#9 6a, 6b) | small; medium for GROUP_CONCAT (separator, ORDER BY, `group_concat_max_len`) |
 | Medium | `<=>`, row constructors, string compared with a number | Generated SQL | small to medium |
 | Done | TPC-H Q21 (equalities between EXISTS and NOT EXISTS) | 2026-11-23; at SF100 2026-11-24 | done |
 | Low | UPPER / LOWER, REGEXP, WEEK, recursive CTEs, LATERAL, JSON_TABLE, JSON functions | Rarer in analytics or semantics hard to match | medium to large each |
