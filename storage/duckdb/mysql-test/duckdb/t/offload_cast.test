@@ -58,8 +58,10 @@ ALTER TABLE tc SECONDARY_LOAD;
 --source ../include/duckdb_refused.inc
 --let $query= SELECT id, CAST(dbl AS CHAR) FROM tc ORDER BY id
 --source ../include/duckdb_refused.inc
+--echo # A TIMESTAMP under the SYSTEM zone (TZ=GMT-3 in MTR): MySQL's own
+--echo # conversion in DuckDB since DWL#9 item 4
 --let $query= SELECT id, CAST(ts AS DATETIME) FROM tc ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT id, CAST(dl AS SIGNED) FROM tc ORDER BY id
 --source ../include/duckdb_refused.inc
 --let $query= SELECT id, CAST(dc AS DECIMAL(3,2)) FROM tc ORDER BY id

@@ -647,14 +647,21 @@ bool session_fixed_offset(THD *thd, long *seconds) {
 
 // A TIMESTAMP column or expression (stored in UTC in DuckDB) as the value
 // in the session time zone, which MySQL's date functions use: the UTC
-// value plus the zone's fixed offset (T3 step 4, 2026-11-26). Zones with
-// daylight saving are refused (the offset changes with the date; MySQL's
-// zone tables and DuckDB's ICU data could also differ).
+// value plus the zone's fixed offset (T3 step 4, 2026-11-26). A zone with
+// daylight saving (a named zone, a SYSTEM zone with DST) goes through
+// MySQL's own conversion run in DuckDB, mysql_local_time() (DWL#9 item 4,
+// 2026-12-10): its zone tables, not DuckDB's ICU data, which could differ.
 bool Generator::local_timestamp(Item *a, std::string *out) {
   long offset = 0;
-  if (!session_fixed_offset(m_thd, &offset))
-    return refuse("timestamp_function_time_zone");
   std::string e;
+  if (!session_fixed_offset(m_thd, &offset)) {
+    const Time_zone *tz = m_thd->time_zone();
+    if (tz == nullptr) return refuse("timestamp_function_time_zone");
+    if (expr(a, &e)) return true;
+    *out = "mysql_local_time(" + e + ", " +
+           std::to_string(time_zone_id(tz)) + ")";
+    return false;
+  }
   if (expr(a, &e)) return true;
   *out = offset == 0 ? e
                      : "(" + e + " + INTERVAL (" + std::to_string(offset) +

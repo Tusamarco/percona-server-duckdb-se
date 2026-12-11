@@ -1295,9 +1295,12 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
   // ROLLUP (DWL#9 item 5). CUBE and GROUPING SETS: MySQL 9.7 runs them
   // only in a secondary engine (error 6033 in the primary); not translated
   // yet (step 5b).
-  if (qb->olap != UNSPECIFIED_OLAP_TYPE && qb->olap != ROLLUP_TYPE)
-    return refuse("cube_or_grouping_sets");
-  const bool rollup = qb->olap == ROLLUP_TYPE;
+  if (qb->olap != UNSPECIFIED_OLAP_TYPE && qb->olap != ROLLUP_TYPE &&
+      qb->olap != CUBE_TYPE && qb->olap != GROUPING_SETS_TYPE)
+    return refuse("unknown_olap_type");
+  // ROLLUP, CUBE and GROUPING SETS (DWL#9 item 5, 5b): grouping sets of
+  // the GROUP BY keys, handled alike ("rollup" below means any of them).
+  const bool rollup = qb->olap != UNSPECIFIED_OLAP_TYPE;
   // Window functions: printed with their OVER clause (DWL#9 item 1).
   m_block->qb = qb;
   m_block->rollup = rollup;
@@ -1476,7 +1479,7 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
                     WalkAccessPathPolicy::ENTIRE_QUERY_BLOCK,
                     [&](const AccessPath *p, const JOIN *) {
                       if (p->type != AccessPath::AGGREGATE ||
-                          p->aggregate().olap != ROLLUP_TYPE)
+                          p->aggregate().olap == UNSPECIFIED_OLAP_TYPE)
                         return false;
                       const AccessPath *c = p->aggregate().child;
                       if (c->type == AccessPath::SORT) c = c->sort().child;
@@ -1508,13 +1511,17 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
       const bool enum_key =
           special_column(g) == SpecialColumn::OTHER &&
           down_cast<Item_field *>(g)->field->real_type() != MYSQL_TYPE_TIME2;
-      if (enum_key && rollup_copied) {
+      // CUBE / GROUPING SETS (5b) have no MySQL order to match (InnoDB
+      // cannot run them): our documented order, an ENUM / SET by its index
+      // whatever the plan.
+      const bool mysql_order = qb->olap == ROLLUP_TYPE;
+      if (enum_key && rollup_copied && mysql_order) {
         bool ordered = false;
         for (ORDER *u = qb->order_list.first; u != nullptr; u = u->next)
           ordered = ordered || (*u->item)->real_item()->eq(g);
         if (!ordered) return refuse("enum_key_in_rollup_over_join");
       }
-      const bool by_index = enum_key && !rollup_copied;
+      const bool by_index = enum_key && (!rollup_copied || !mysql_order);
       sort_key.clear();
       if (by_index) {
         std::string idx;
@@ -1557,7 +1564,35 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
     }
     add_group_key(g, e);
   }
-  if (rollup && !group.empty()) group = "ROLLUP(" + group + ")";
+  if (rollup && !group.empty()) {
+    if (qb->olap == ROLLUP_TYPE) {
+      group = "ROLLUP(" + group + ")";
+    } else if (qb->olap == CUBE_TYPE) {
+      group = "CUBE(" + group + ")";
+    } else {
+      // GROUPING SETS (5b): set i holds the GROUP BY elements whose bit i
+      // is set (ORDER::grouping_set_info, MySQL's own representation).
+      const int sets = qb->get_number_of_grouping_sets();
+      if (sets <= 0) return refuse("grouping_sets_count");
+      std::vector<ORDER *> elems;
+      for (ORDER *o = qb->group_list.first; o != nullptr; o = o->next)
+        elems.push_back(o);
+      if (elems.size() != m_block->group_keys.size())
+        return refuse("grouping_sets_keys");
+      std::string all;
+      for (int s = 0; s < sets; s++) {
+        std::string one;
+        for (size_t i = 0; i < elems.size(); i++) {
+          if (elems[i]->grouping_set_info == nullptr)
+            return refuse("grouping_sets_info");
+          if (bitmap_is_set(elems[i]->grouping_set_info, s))
+            one += (one.empty() ? "" : ", ") + m_block->group_keys[i].second;
+        }
+        all += (all.empty() ? "" : ", ") + std::string("(") + one + ")";
+      }
+      group = "GROUPING SETS (" + all + ")";
+    }
+  }
   m_block->post_group = !group.empty();
 
   // Select list: the top block casts each value to the type we read back; a

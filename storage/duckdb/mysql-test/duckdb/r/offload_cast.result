@@ -33,10 +33,9 @@ Got one of the listed errors
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, CAST(dbl AS CHAR) FROM tc ORDER BY id;
 Got one of the listed errors
+# A TIMESTAMP under the SYSTEM zone (TZ=GMT-3 in MTR): MySQL's own
+# conversion in DuckDB since DWL#9 item 4
 # SELECT id, CAST(ts AS DATETIME) FROM tc ORDER BY id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id, CAST(ts AS DATETIME) FROM tc ORDER BY id;
-Got one of the listed errors
 # SELECT id, CAST(dl AS SIGNED) FROM tc ORDER BY id
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, CAST(dl AS SIGNED) FROM tc ORDER BY id;

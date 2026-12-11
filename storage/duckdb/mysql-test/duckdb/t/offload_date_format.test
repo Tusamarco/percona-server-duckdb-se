@@ -60,8 +60,10 @@ ALTER TABLE tf SECONDARY_LOAD;
 --echo # comparisons with constants (collation rules), lc_time_names.
 --let $query= SELECT id, DATE_FORMAT(d, '%U %u %V %v %X %x') FROM tf ORDER BY id
 --source ../include/duckdb_refused.inc
+--echo # A TIMESTAMP under the SYSTEM zone (TZ=GMT-3 in MTR): MySQL's own
+--echo # conversion in DuckDB since DWL#9 item 4
 --let $query= SELECT id, DATE_FORMAT(ts, '%Y') FROM tf ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT id, DATE_FORMAT('2024-01-01', '%Y') FROM tf ORDER BY id
 --source ../include/duckdb_refused.inc
 --let $query= SELECT id, DATE_FORMAT(d, IF(id > 2, '%Y', '%m')) FROM tf ORDER BY id

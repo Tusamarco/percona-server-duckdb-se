@@ -1,0 +1,64 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#9 step 5b (2026-12-10): CUBE and GROUPING SETS. MySQL 9.7 runs them
+# only in a secondary engine (error 6033 on InnoDB): each is compared with
+# its definition, a UNION ALL of plain GROUP BYs run on InnoDB (rows
+# compared sorted), and its rows are recorded in DuckDB's order, the
+# documented one (as ROLLUP: per key grouping() then the key, ENUM by
+# index, NULLs first).
+--source ../include/have_duckdb.inc
+CREATE TABLE cb (id INT PRIMARY KEY, loc INT, kind ENUM('residential', 'business', 'industry', 'public'),
+  city VARCHAR(10) COLLATE utf8mb4_0900_ai_ci, amount DECIMAL(8,2)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE cl (id INT PRIMARY KEY, region INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO cl VALUES (1, 1), (2, 1), (3, 2), (4, 2);
+INSERT INTO cb VALUES
+  (1, 1, 'residential', 'Paris', 10.00), (2, 1, 'business', 'Paris', 20.50), (3, 1, 'public', 'Köln', 5.25),
+  (4, 1, 'residential', 'Köln', 1.00), (5, 2, 'industry', 'Paris', 100.00), (6, 2, 'business', NULL, 7.75),
+  (7, 2, 'residential', 'Köln', 3.00), (8, 3, 'public', 'Málaga', 8.00), (9, 3, NULL, 'Málaga', 2.50),
+  (10, 3, 'industry', 'Paris', 50.00), (11, 4, 'business', 'Köln', 9.00), (12, 4, 'residential', NULL, NULL);
+ALTER TABLE cb SECONDARY_LOAD;
+ALTER TABLE cl SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # InnoDB cannot run them
+SET SESSION use_secondary_engine = OFF;
+--error ER_CANNOT_EXECUTE_IN_PRIMARY
+SELECT loc, COUNT(*) FROM cb GROUP BY CUBE(loc);
+SET SESSION use_secondary_engine = ON;
+
+--echo # CUBE
+--let $query= SELECT loc, kind, COUNT(*) AS n, SUM(amount) AS s, GROUPING(loc, kind) AS g FROM cb GROUP BY CUBE(loc, kind)
+--let $reference= SELECT loc, kind, COUNT(*), SUM(amount), 0 FROM cb GROUP BY loc, kind UNION ALL SELECT loc, NULL, COUNT(*), SUM(amount), 1 FROM cb GROUP BY loc UNION ALL SELECT NULL, kind, COUNT(*), SUM(amount), 2 FROM cb GROUP BY kind UNION ALL SELECT NULL, NULL, COUNT(*), SUM(amount), 3 FROM cb
+--source ../include/duckdb_compare_sets.inc
+--let $query= SELECT cl.region, cb.loc, COUNT(DISTINCT cb.kind) AS k, MAX(cb.amount) AS m FROM cb JOIN cl ON cl.id = cb.loc GROUP BY CUBE(cl.region, cb.loc) HAVING GROUPING(cl.region) = 1 OR COUNT(*) > 2
+--let $reference= SELECT cl.region, cb.loc, COUNT(DISTINCT cb.kind), MAX(cb.amount) FROM cb JOIN cl ON cl.id = cb.loc GROUP BY cl.region, cb.loc HAVING COUNT(*) > 2 UNION ALL SELECT cl.region, NULL, COUNT(DISTINCT cb.kind), MAX(cb.amount) FROM cb JOIN cl ON cl.id = cb.loc GROUP BY cl.region HAVING COUNT(*) > 2 UNION ALL SELECT NULL, cb.loc, COUNT(DISTINCT cb.kind), MAX(cb.amount) FROM cb JOIN cl ON cl.id = cb.loc GROUP BY cb.loc UNION ALL SELECT NULL, NULL, COUNT(DISTINCT cb.kind), MAX(cb.amount) FROM cb JOIN cl ON cl.id = cb.loc
+--source ../include/duckdb_compare_sets.inc
+
+--echo # GROUPING SETS, the empty set included
+--let $query= SELECT loc, kind, COUNT(*) AS n, GROUPING(loc) AS gl, GROUPING(kind) AS gk FROM cb GROUP BY GROUPING SETS ((loc), (kind), ())
+--let $reference= SELECT loc, NULL, COUNT(*), 0, 1 FROM cb GROUP BY loc UNION ALL SELECT NULL, kind, COUNT(*), 1, 0 FROM cb GROUP BY kind UNION ALL SELECT NULL, NULL, COUNT(*), 1, 1 FROM cb
+--source ../include/duckdb_compare_sets.inc
+--let $query= SELECT loc, kind, SUM(amount) AS s FROM cb GROUP BY GROUPING SETS ((loc, kind), (loc))
+--let $reference= SELECT loc, kind, SUM(amount) FROM cb GROUP BY loc, kind UNION ALL SELECT loc, NULL, SUM(amount) FROM cb GROUP BY loc
+--source ../include/duckdb_compare_sets.inc
+
+--echo # A _ci key and a real NULL key
+--let $query= SELECT city, COUNT(*) AS n, GROUPING(city) AS g FROM cb GROUP BY CUBE(city)
+--let $reference= SELECT city, COUNT(*), 0 FROM cb GROUP BY city UNION ALL SELECT NULL, COUNT(*), 1 FROM cb
+--source ../include/duckdb_compare_sets.inc
+
+DROP TABLE cb, cl;
+--source ../include/cleanup.inc

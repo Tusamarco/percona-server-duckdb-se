@@ -374,7 +374,7 @@ with the reason).
 | `FLOAT`, `DOUBLE` | `FLOAT`, `DOUBLE` | FLOAT values are sent as FLOAT (MySQL's shortest digits). SUM / AVG: last digits can differ (`duckdb_offload_float_aggregates`). |
 | `DATE` | `DATE` | Zero dates (`0000-00-00`, month or day 0) cannot be loaded. |
 | `DATETIME(n)` | `TIMESTAMP` (microseconds) | Zero dates cannot be loaded. |
-| `TIMESTAMP(n)` | `TIMESTAMP`, in UTC | MySQL stores UTC too; constants are converted in the session time zone as MySQL does. Functions on TIMESTAMP columns are refused (session time zone). Zero timestamps cannot be loaded. |
+| `TIMESTAMP(n)` | `TIMESTAMP`, in UTC | MySQL stores UTC too; constants are converted in the session time zone as MySQL does. Functions on TIMESTAMP columns run in the session time zone (fixed offsets since 2026-11-26, zones with daylight saving through MySQL's own zone tables since DWL-09 item 4, 2026-12-10). Zero timestamps cannot be loaded. |
 | `TIME(n)` | `BIGINT`, signed microseconds | Keeps MySQL's full range, -838:59:59 to 838:59:59 (DuckDB's TIME covers only one day). Compared, grouped and ordered as MySQL; most functions refused (section 6). |
 | `YEAR` | `USMALLINT` (the year number) | A YEAR column is shown `0000` as MySQL does. |
 | `BIT(n)` | `UBIGINT` (the value) | Sent to the client as bytes, as MySQL. |
@@ -727,8 +727,6 @@ otherwise it runs on InnoDB:
   BIT, TIME, ENUM and SET in queries"), functions outside
   the reviewed list above (UPPER / LOWER, CAST of a string
   ...),
-  date functions on TIMESTAMP columns when the session time zone has
-  daylight saving (UTC and fixed offsets are translated, 2026-11-26),
   comparing a string column with a
   number;
 - it is not inside a multi-statement transaction (`autocommit = 0`, or
@@ -1008,8 +1006,8 @@ under `duckdb_offload_float_aggregates` as for GROUP BY.
   HOUR, MINUTE, SECOND, MICROSECOND with an integer count; months clamp to
   the month's end, as MySQL's date arithmetic; a DATE key is compared as a
   timestamp (an INTERVAL of hours on a DATE works as in MySQL); a
-  TIMESTAMP in the session time zone (a fixed offset; a zone with daylight
-  saving waits for DWL-09 item 4). Two-unit intervals (`'1:30'
+  TIMESTAMP in the session time zone (any zone, see "TIMESTAMP columns
+  and time zones"). Two-unit intervals (`'1:30'
   HOUR_MINUTE`) and non-integer values (`1.5 DAY`) too, since DWL-09 step
   3b (section "Intervals" below).
 - Window functions over a derived table's or CTE's columns, computed ones
@@ -1118,10 +1116,9 @@ computes it:
 
 Refused: result character sets other than utf8mb4 / utf8mb3 / ascii
 (MySQL cuts in bytes of that character set), values printed as a DOUBLE
-or fractional seconds (as CONCAT), and a self-join where the aggregate
-reads a column of both copies of the table (the server's temporary column
-does not say which copy). GROUP_CONCAT is not a window function in
-MySQL.
+or fractional seconds (as CONCAT). A self-join where the aggregate reads
+a column of both copies of the table runs since DWL-09 7c (2026-12-10).
+GROUP_CONCAT is not a window function in MySQL.
 
 ### Intervals of any unit (since DWL-09 step 3b, 2026-12-06)
 
@@ -1297,6 +1294,26 @@ MySQL never reaches that row); with FORCED it is a refusal
 scope on a history table) fails with error 1690 and MySQL's text of the
 expression. The checked statement runs to the end before its first row is
 sent, as for the grouped spelling check.
+
+### TIMESTAMP columns and time zones (since DWL-09 item 4, 2026-12-10)
+
+A TIMESTAMP is stored in UTC, in InnoDB and in the copy. Date functions
+(`DATE(ts)`, `HOUR(ts)`, `DATE_FORMAT(ts, ...)`, `TIMESTAMPDIFF`,
+`DATE_ADD`, `CAST(ts AS DATE)`, `GROUP BY DATE(ts)`) read it in the
+session time zone, as MySQL does:
+
+- UTC and fixed offsets (`'+05:30'`, SYSTEM on a UTC system zone): the
+  offset added in DuckDB;
+- named zones and a SYSTEM zone with daylight saving (`'Europe/Rome'`,
+  `CET`): MySQL's own conversion run in DuckDB (`mysql_local_time()`,
+  the zone's `gmt_sec_to_TIME()`), so the result follows the zone tables
+  loaded into MySQL (`mysql_tzinfo_to_sql`), transitions and leap seconds
+  included, not DuckDB's own time zone data. About 10 to 15% slower than
+  a fixed offset (1.4 M rows, `GROUP BY DATE(ts), HOUR(ts)`: 0.09 s
+  against 0.08 s; InnoDB 1.37 s, release build).
+
+`TIMESTAMPDIFF` across a change of the clocks counts wall-clock time, as
+MySQL does (`mysql-quirks.md`).
 
 ### Live data or full history (`duckdb_history_scope`)
 
@@ -1964,8 +1981,7 @@ such a CHAR value then misses them).
 - Offload covers the queries and constructs in section 6 (DWL#6 steps 6a
   to 6d, T1 to T3 step 3, weight strings, the types of section 6, the
   reviewed date, number and string functions); everything else runs on
-  InnoDB: CUBE / GROUPING SETS, UPPER / LOWER, functions on
-  TIMESTAMP columns under a time zone with daylight saving, CAST of
+  InnoDB: CUBE / GROUPING SETS, UPPER / LOWER, CAST of
   strings, LIKE and string functions
   on non-binary collations, a grouped string in a join whose groups mix
   values equal under the collation ('a' / 'a ' / 'A').

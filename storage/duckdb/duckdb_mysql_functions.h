@@ -27,6 +27,10 @@
     mysql_locate(haystack VARCHAR, needle VARCHAR, start BIGINT,
       collation INTEGER) -> BIGINT: MySQL's LOCATE / INSTR / POSITION under
       the collation (its strstr), from the start position.
+    mysql_local_time(ts TIMESTAMP, zone UBIGINT) -> TIMESTAMP: the UTC
+      value ts in a MySQL time zone, as a local DATETIME, through the
+      zone's own Time_zone::gmt_sec_to_TIME() (MySQL's zone tables, its
+      transitions and leap seconds). zone is an id from time_zone_id().
     mysql_warning(code INTEGER, message VARCHAR) -> BOOLEAN: NULL; records
       the warning MySQL would raise for this row under the DuckDB
       connection running the statement (warnings_take() hands them to the
@@ -48,7 +52,15 @@
 
 #include "duckdb.h"
 
+class Time_zone;
+
 namespace duckdb_se {
+
+/** The id mysql_local_time() takes for a MySQL time zone (DWL#9 item 4).
+    MySQL keeps its time zone objects until shutdown (the named zones
+    loaded once, SYSTEM, UTC and offsets), so the id stays valid; the same
+    zone always gets the same id. */
+uint64_t time_zone_id(const Time_zone *tz);
 
 /** A LIKE pattern with more '%' is refused: each '%' is one recursion
     level of wildcmp (about 128 bytes of stack), with no stack check

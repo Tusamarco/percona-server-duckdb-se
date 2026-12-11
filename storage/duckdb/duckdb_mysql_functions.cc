@@ -27,6 +27,7 @@
 #include "mysql/strings/my_strtoll10.h"
 #include "sql/sql_locale.h"  // my_locale_en_US
 #include "sql/strfunc.h"     // check_word
+#include "sql/tztime.h"      // Time_zone
 #include "storage/duckdb/duckdb_collation.h"  // collation_weight_utf8
 
 namespace duckdb_se {
@@ -240,7 +241,73 @@ void weight_rows(duckdb_function_info info, duckdb_data_chunk input,
   }
 }
 
+// The zones handed to mysql_local_time(), by id (time_zone_id()).
+std::mutex g_zones_mutex;
+std::vector<const Time_zone *> g_zones;
+
+const Time_zone *zone_by_id(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_zones_mutex);
+  return id < g_zones.size() ? g_zones[id] : nullptr;
+}
+
+// mysql_local_time(ts, zone): MySQL's conversion of a UTC TIMESTAMP to the
+// zone's local time (Time_zone::gmt_sec_to_TIME(), as Field_timestamp does
+// for the session), microseconds kept (DWL#9 item 4).
+void local_time_rows(duckdb_function_info info, duckdb_data_chunk input,
+                     duckdb_vector output) {
+  const idx_t rows = duckdb_data_chunk_get_size(input);
+  duckdb_vector vt = duckdb_data_chunk_get_vector(input, 0);
+  duckdb_vector vz = duckdb_data_chunk_get_vector(input, 1);
+  auto *t = static_cast<int64_t *>(duckdb_vector_get_data(vt));
+  auto *z = static_cast<uint64_t *>(duckdb_vector_get_data(vz));
+  uint64_t *t_ok = duckdb_vector_get_validity(vt);
+  uint64_t *z_ok = duckdb_vector_get_validity(vz);
+  duckdb_vector_ensure_validity_writable(output);
+  uint64_t *out_ok = duckdb_vector_get_validity(output);
+  auto *out = static_cast<int64_t *>(duckdb_vector_get_data(output));
+  static const long epoch_day = calc_daynr(1970, 1, 1);
+  uint64_t zone_id = ~0ULL;
+  const Time_zone *tz = nullptr;
+  for (idx_t i = 0; i < rows; i++) {
+    if (!valid(t_ok, i) || !valid(z_ok, i)) {
+      duckdb_validity_set_row_invalid(out_ok, i);
+      continue;
+    }
+    if (z[i] != zone_id) {
+      zone_id = z[i];
+      tz = zone_by_id(zone_id);
+      if (tz == nullptr) {
+        duckdb_scalar_function_set_error(info,
+                                         "mysql_local_time: unknown zone");
+        return;
+      }
+    }
+    // Seconds rounded down, so a value before 1970 keeps a positive
+    // fraction.
+    int64_t secs = t[i] / 1000000;
+    int64_t frac = t[i] % 1000000;
+    if (frac < 0) {
+      secs -= 1;
+      frac += 1000000;
+    }
+    MYSQL_TIME lt;
+    tz->gmt_sec_to_TIME(&lt, static_cast<my_time_t>(secs));
+    const int64_t day = calc_daynr(lt.year, lt.month, lt.day) - epoch_day;
+    out[i] = ((day * 24 + lt.hour) * 60 + lt.minute) * 60 * 1000000LL +
+             static_cast<int64_t>(lt.second) * 1000000LL + frac;
+  }
+}
+
 // No exception may leave a DuckDB C function.
+void mysql_local_time(duckdb_function_info info, duckdb_data_chunk input,
+                      duckdb_vector output) {
+  try {
+    local_time_rows(info, input, output);
+  } catch (...) {
+    duckdb_scalar_function_set_error(info, "mysql_local_time: out of memory");
+  }
+}
+
 void mysql_like(duckdb_function_info info, duckdb_data_chunk input,
                 duckdb_vector output) {
   try {
@@ -861,6 +928,14 @@ idx_t connection_id(duckdb_connection con) {
   return id;
 }
 
+uint64_t time_zone_id(const Time_zone *tz) {
+  std::lock_guard<std::mutex> lock(g_zones_mutex);
+  for (size_t i = 0; i < g_zones.size(); i++)
+    if (g_zones[i] == tz) return i;
+  g_zones.push_back(tz);
+  return g_zones.size() - 1;
+}
+
 bool register_mysql_functions(duckdb_connection con, std::string *err) {
   duckdb_logical_type varchar = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
   duckdb_logical_type blob = duckdb_create_logical_type(DUCKDB_TYPE_BLOB);
@@ -921,6 +996,20 @@ bool register_mysql_functions(duckdb_connection con, std::string *err) {
         f, t == 0 ? str_to_date_rows<false> : str_to_date_rows<true>);
     failed = failed || duckdb_register_scalar_function(con, f) == DuckDBError;
     duckdb_destroy_scalar_function(&f);
+  }
+  {
+    // mysql_local_time(ts TIMESTAMP, zone UBIGINT) -> TIMESTAMP (item 4).
+    duckdb_logical_type ubigint =
+        duckdb_create_logical_type(DUCKDB_TYPE_UBIGINT);
+    duckdb_scalar_function f = duckdb_create_scalar_function();
+    duckdb_scalar_function_set_name(f, "mysql_local_time");
+    duckdb_scalar_function_add_parameter(f, timestamp);
+    duckdb_scalar_function_add_parameter(f, ubigint);
+    duckdb_scalar_function_set_return_type(f, timestamp);
+    duckdb_scalar_function_set_function(f, mysql_local_time);
+    failed = failed || duckdb_register_scalar_function(con, f) == DuckDBError;
+    duckdb_destroy_scalar_function(&f);
+    duckdb_destroy_logical_type(&ubigint);
   }
   duckdb_destroy_logical_type(&timestamp);
 

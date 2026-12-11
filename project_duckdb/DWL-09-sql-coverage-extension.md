@@ -28,7 +28,7 @@ InnoDB today.
 | 1 | Window functions: ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames | high | Beta | ordering and peers under MySQL collations (weight columns), NULL ordering, frame semantics; **done: 1a, 1b 2026-12-04, 1c 2026-12-05** (JSON_ARRAYAGG / JSON_OBJECTAGG over a window with item 11, two-unit intervals with item 3) |
 | 2 | LIKE and string functions on `_ci` and other non-binary collations; GROUP BY a string expression, IN, DISTINCT / UNION DISTINCT on such strings | high | Beta | most schemas use `utf8mb4_0900_ai_ci`; may stay partial |
 | 3 | TIMESTAMPDIFF, STR_TO_DATE, multi-part interval units | high | Beta | MySQL rounding and invalid-date rules; **done: 3a (TIMESTAMPDIFF, warnings) 2026-12-05, 3b (intervals) 2026-12-06, 3c (STR_TO_DATE) 2026-12-07** |
-| 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | today UTC and fixed offsets only |
+| 4 | Functions on TIMESTAMP columns under named time zones with daylight saving | high | Beta | **done 2026-12-10**: MySQL's own conversion (`mysql_local_time()`) |
 | 5 | ROLLUP / CUBE / GROUPING SETS / GROUPING() | medium | Beta | subtotal rows, NULL markers, ordering; **ROLLUP and GROUPING() done 2026-12-08**; CUBE / GROUPING SETS proposed (5b) |
 | 6 | GROUP_CONCAT, STDDEV / VARIANCE, BIT_AND / OR / XOR | medium | Beta | GROUP_CONCAT: separator, ORDER BY, `group_concat_max_len` truncation and its warning; **done: 6a (BIT_*, STD / VARIANCE), 6b (GROUP_CONCAT) 2026-12-07** |
 | 7 | CAST / CONVERT from strings, DOUBLE, TIMESTAMP, TIME; casts MySQL clips with a warning; `CONVERT ... USING` | medium | GA | MySQL conversion and truncation rules |
@@ -728,7 +728,9 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   server materializes the join for GROUP BY, and its temporary column
   carries the table name, not the alias, and no link to the original
   column (checked: no result field recorded). A join of two different
-  tables works.
+  tables works. **Closed by 7c (2026-12-10)**: the column is now traced
+  through the temporary table's copy list (`temp_table_source()`);
+  `offload_aggregates` compares it with InnoDB.
 - Test `offload_aggregates`: 10 more queries against InnoDB (numbers,
   `_bin` text, DECIMAL, dates, separators, ORDER BY with ENUM, several
   fields, DISTINCT on numbers / `_bin` / several fields, DISTINCT on `_ci`
@@ -856,6 +858,29 @@ Proposal: (b), with (a)'s rule where (b) cannot apply.
   SET in ORDER BY is refused (`enum_order_in_rollup`). Seven more
   queries in `offload_rollup` (joins, ENUM ORDER BY, the refused shape
   compared with InnoDB).
+
+### Item 4 (named time zones) as implemented (2026-12-10)
+
+- `mysql_local_time(ts TIMESTAMP, zone UBIGINT) -> TIMESTAMP` (new, in
+  `duckdb_mysql_functions`): the zone's own `Time_zone::gmt_sec_to_TIME()`,
+  as MySQL converts a TIMESTAMP for the session; microseconds kept.
+  `time_zone_id()` hands DuckDB an id for the session's zone object
+  (MySQL keeps its zone objects until shutdown; a registry under a mutex,
+  the same zone always the same id). The call only reads the zone, as
+  MySQL's sessions do concurrently.
+- `local_timestamp()`: UTC and fixed offsets keep the added offset; any
+  other zone (named, SYSTEM with daylight saving) uses
+  `mysql_local_time()` instead of the refusal
+  `timestamp_function_time_zone`.
+- Compared with InnoDB on the release build: Europe/Rome,
+  America/New_York, SYSTEM (CET), Australia/Lord_Howe (half-hour DST),
+  right/Europe/Paris (leap seconds), fixed offsets; values on both sides of
+  the transitions; DATE, HOUR, MINUTE, DATE_FORMAT with microseconds,
+  DAYOFWEEK, GROUP BY DATE / HOUR, TIMESTAMPDIFF, DATE_ADD, CAST AS DATE.
+  Cost: 1.4 M rows, `GROUP BY DATE(ts), HOUR(ts)`: 0.08 to 0.10 s against
+  0.07 to 0.09 s with a fixed offset (InnoDB 1.37 s).
+- Test `offload_time_zone` (new): the zones MTR loads (MET,
+  Europe/Moscow, leap/Europe/Moscow, Japan) and a fixed offset.
 
 ### Step 7c (expressions in MySQL's temporary tables) as implemented (2026-12-10)
 

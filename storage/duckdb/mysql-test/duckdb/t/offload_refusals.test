@@ -41,8 +41,10 @@ SET SESSION duckdb_grouped_spelling = STRICT;
 --source ../include/duckdb_compare.inc
 --let $query= SELECT DISTINCT b4 FROM p6 ORDER BY b4
 --source ../include/duckdb_refused.inc
+--echo # A TIMESTAMP under the SYSTEM zone (TZ=GMT-3 in MTR): MySQL's own
+--echo # conversion in DuckDB since DWL#9 item 4
 --let $query= SELECT id, HOUR(ts) FROM p6 WHERE id <= 5 ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 --let $query= SELECT COUNT(*) FROM p6 WHERE b4 = 1
 --source ../include/duckdb_refused.inc
 --let $query= SELECT a.b4, COUNT(*) FROM p6 a JOIN dim d ON a.grp = d.grp GROUP BY a.b4 ORDER BY a.b4

@@ -70,6 +70,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_functions` | functions reviewed against DuckDB: date, number and string functions with edge values; the refused ones (42) |
 | `offload_case_enum` | DWL-09 7b: simple CASE on ENUM / SET against InnoDB (string WHEN values under the collation, integer ones on the index / bitmask), dependent `_ci` columns after GROUP BY; mixed WHEN types and an ENUM result refused (2026-12-09) |
 | `offload_temp_expr` | DWL-09 7c: expressions MySQL computes into its temporary tables (aggregates of cross-table expressions in a ROLLUP over a join, a window's expression argument over a join, a window function twice in one expression) against InnoDB (2026-12-10) |
+| `offload_time_zone` | DWL-09 item 4: date functions on TIMESTAMP columns under zones with daylight saving (MET, Europe/Moscow, leap/Europe/Moscow), Japan and a fixed offset, against InnoDB, values around the transitions (2026-12-10) |
 | `offload_year` | DWL-09 7a: YEAR columns and YEAR() as numbers against InnoDB (arithmetic, CAST, CONCAT, set operations zero-filled), unsigned subtraction below 0: InnoDB's error 1690 under ON, refusal under FORCED, error 1690 under FULL (2026-12-09) |
 | `offload_yb` | YEAR and BIT: load, applier, results (YEAR columns zero-filled, BIT as bytes), unsigned arithmetic, refusals (36) |
 | `offload_refusals` | the refusal lists `project_duckdb/offload_queries/duckdb_offload_*_refusals.sql` |

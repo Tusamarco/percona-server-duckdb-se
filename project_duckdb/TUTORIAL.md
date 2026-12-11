@@ -1903,8 +1903,7 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
 - Write to DuckDB directly: all writes go to InnoDB.
 - Offload everything: UPPER / LOWER, CAST of strings,
   DATE_FORMAT week codes (%U %u %V %v %X %x), SYSDATE(),
-  UPPER / LOWER, functions on
-  TIMESTAMP columns under a time zone with daylight saving, a grouped string in a join whose groups mix 'a' and
+  UPPER / LOWER, a grouped string in a join whose groups mix 'a' and
   'a ' (or 'A' and 'a'), JSON
   functions, recursive CTEs, LATERAL. They run on InnoDB.
 - Column type VECTOR, DECIMAL above 38 digits: the table cannot be loaded.

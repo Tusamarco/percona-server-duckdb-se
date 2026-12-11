@@ -904,7 +904,7 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | NOW() / CURRENT_TIMESTAMP, CURDATE() / CURRENT_DATE, CURTIME(), UTC_TIMESTAMP / UTC_DATE / UTC_TIME, UNIX_TIMESTAMP() | done | 2026-11-24 (T3): the value MySQL fixed at the start of the statement, sent as a typed literal (so `SET TIMESTAMP` and the session time zone apply); a DATE column compared with NOW() compares as DATETIME as in MySQL; SYSDATE() refused (it changes during the statement); MTR `offload_now` |
 | DATE_FORMAT | partial | 2026-11-24 (T3): built code by code from DuckDB date parts (English names, `lc_time_names = en_US`); week codes `%U %u %V %v %X %x` refused; DATE / DATETIME arguments (TIMESTAMP: step 4). GROUP BY and DISTINCT on any translated format, ORDER BY on fixed-width numeric formats (`%Y-%m-%d`), on the text directly: one format gives one spelling of each value, so the collation compares them as their bytes. Comparisons with constants still refused (collation). MTR `offload_date_format` |
 | STR_TO_DATE | done | MySQL's parser run in DuckDB (port of extract_date_time()), every format code, MySQL's warnings; zero dates (sql_mode without NO_ZERO_DATE / NO_ZERO_IN_DATE) refused (DWL#9 3c, 2026-12-07) |
-| Functions on TIMESTAMP columns (session time zone) | partial | 2026-11-26: date functions, DATE_FORMAT, date arithmetic and CAST on a TIMESTAMP column, in the session time zone when it is UTC, a fixed offset (`'+05:30'`) or SYSTEM with a UTC system zone; zones with daylight saving refused (`timestamp_function_time_zone`). MTR `offload_timestamp_fn` |
+| Functions on TIMESTAMP columns (session time zone) | done | 2026-11-26: date functions, DATE_FORMAT, date arithmetic and CAST on a TIMESTAMP column, in the session time zone when it is UTC, a fixed offset (`'+05:30'`) or SYSTEM with a UTC system zone; zones with daylight saving since DWL#9 item 4 (2026-12-10) through MySQL's own conversion run in DuckDB (`mysql_local_time()`). MTR `offload_timestamp_fn`, `offload_time_zone` |
 | Bit operators (& | ^ ~ << >>) | missing | |
 | JSON functions | missing | |
 
@@ -915,7 +915,7 @@ DATE_FORMAT; NOT EXISTS as anti join; TPC-H 22/22, `tpch/README.md`).
 | COUNT, SUM, AVG, MIN, MAX, with DISTINCT | done | exact SUM and AVG (6a, B); SUM / AVG of FLOAT and DOUBLE: the last digits can differ (DuckDB's parallel order); allowed by default, `duckdb_offload_float_aggregates = REFUSE` sends them to InnoDB (2026-11-18) |
 | STDDEV, VARIANCE (POP / SAMP) | done | DOUBLE in both engines, under `duckdb_offload_float_aggregates` like SUM / AVG of DOUBLE; grouped and over a window (DWL#9 6a, 2026-12-07) |
 | BIT_AND, BIT_OR, BIT_XOR | done | 64 bits as MySQL (two's complement, DECIMAL rounded, empty group all bits / 0), grouped and over a window; DOUBLE and string arguments refused (DWL#9 6a, 2026-12-07) |
-| GROUP_CONCAT (LISTAGG), JSON_ARRAYAGG / JSON_OBJECTAGG | partial | GROUP_CONCAT done (DISTINCT and ORDER BY by collation, separator, cut at group_concat_max_len with warning 1260; DISTINCT with ORDER BY on other expressions and self-joins reading both copies refused) (DWL#9 6b, 2026-12-07); JSON_ARRAYAGG / JSON_OBJECTAGG with item 11 |
+| GROUP_CONCAT (LISTAGG), JSON_ARRAYAGG / JSON_OBJECTAGG | partial | GROUP_CONCAT done (DISTINCT and ORDER BY by collation, separator, cut at group_concat_max_len with warning 1260; DISTINCT with ORDER BY on other expressions refused) (DWL#9 6b, 2026-12-07); self-joins reading both copies since 7c (2026-12-10); JSON_ARRAYAGG / JSON_OBJECTAGG with item 11 |
 | FILTER (WHERE ...) on aggregates, ordered-set aggregates | n/a | not in MySQL |
 
 ### Data types
@@ -1096,7 +1096,8 @@ archived rows)
       (2026-11-24, MTR `offload_date_format`); functions on TIMESTAMP
       columns (2026-11-26, MTR `offload_timestamp_fn`): the column shifted
       to the session time zone when it is UTC, a fixed offset, or SYSTEM
-      with a UTC system zone; zones with daylight saving run on InnoDB.
+      with a UTC system zone; zones with daylight saving since DWL#9 item
+      4 (2026-12-10, `mysql_local_time()`).
 - [ ] Applier: XA transactions on loaded tables, `binlog_encryption=ON`.
 
 **T4. Loadability** (a table that cannot be loaded has no offload and no
@@ -1261,7 +1262,7 @@ The work on them is DWL#9, SQL coverage extension (2026-11-28).
 | Done / partial | CAST / CONVERT | 2026-11-24: numbers and dates; string, DOUBLE and TIMESTAMP sources still refused | medium (MySQL conversion rules, truncation) |
 | Done / partial | DATE_FORMAT, NOW() / CURRENT_DATE in expressions | 2026-11-24: done (week codes, TIMESTAMP arguments refused) | medium |
 | High / partial | TIMESTAMPDIFF, STR_TO_DATE | Reports compute intervals and parse dates | done: TIMESTAMPDIFF 2026-12-05 (DWL#9 3a), intervals of any unit 2026-12-06 (3b), STR_TO_DATE 2026-12-07 (3c) |
-| Done / partial | Functions on TIMESTAMP columns | 2026-11-26: UTC and fixed-offset session zones; named zones still refused | medium (session time zone, as for constants) |
+| Done | Functions on TIMESTAMP columns | 2026-11-26: UTC and fixed-offset session zones; named zones and DST since 2026-12-10 (DWL#9 item 4) | medium (session time zone, as for constants) |
 | Medium | LIKE and string functions on `_ci` / non-binary collations | Most schemas use `utf8mb4_0900_ai_ci` | in progress (DWL#9 item 2): LIKE and string expressions (comparisons, IN, GROUP BY, ORDER BY, MIN / MAX, simple CASE, IN subqueries) done 2026-12-01, DISTINCT and set operations, INSTR / LOCATE / POSITION done 2026-12-04: item 2 complete; UPPER / LOWER are item 10 |
 | Medium / partial | ROLLUP / GROUPING SETS / GROUPING() | Report subtotals | ROLLUP and GROUPING() done 2026-12-08 (DWL#9 item 5); CUBE / GROUPING SETS next (5b) |
 | Done | STDDEV / VARIANCE, BIT_AND / OR / XOR, GROUP_CONCAT | Statistics; GROUP_CONCAT is very common in MySQL | done 2026-12-07 (DWL#9 6a, 6b) | small; medium for GROUP_CONCAT (separator, ORDER BY, `group_concat_max_len`) |

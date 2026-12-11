@@ -48,9 +48,11 @@ MySQL converts TIMESTAMP values to the session's time zone before taking
 the difference (`Item_func_timestamp_diff` reads them as DATETIME). In a
 zone with daylight saving, 01:00 to 04:00 on the night the clocks go
 forward is 2 real hours, and `TIMESTAMPDIFF(HOUR, ...)` says 3. What we
-do: TIMESTAMP converted to the session zone first (fixed offsets today;
-zones with daylight saving are DWL-09 item 4). From MySQL's code; to be
-measured with item 4.
+do: TIMESTAMP converted to the session zone first, with MySQL's own zone
+code for zones with daylight saving (DWL-09 item 4). Measured 2026-12-10
+under Europe/Rome: 01:00 to 04:00 on 31 March 2024 (2 real hours) and on
+27 October 2024 (4 real hours) both give 3; DuckDB the same. MTR
+`offload_time_zone`.
 
 ### Fractional seconds as text
 
