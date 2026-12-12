@@ -1,0 +1,34 @@
+CREATE TABLE vt (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(20), v VECTOR(4) NOT NULL,
+VECTOR KEY vk (v) TYPE hnsw (M = 16)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE lt (id INT PRIMARY KEY, vec_id BIGINT UNSIGNED, note VARCHAR(20)) SECONDARY_ENGINE = duckdb;
+INSERT INTO lt VALUES (1, 1, 'first');
+ALTER TABLE lt SECONDARY_LOAD;
+# The vector table cannot be loaded (VECTOR not supported yet)
+ALTER TABLE vt SECONDARY_LOAD;
+Got one of the listed errors
+# Both tables written in the same transactions; the copy of lt follows
+BEGIN;
+INSERT INTO vt VALUES (1, 'a', STRING_TO_VECTOR('[0.1, 0.2, 0.3, 0.4]')),
+(2, 'b', STRING_TO_VECTOR('[0.5, 0.1, 0.0, 0.9]'));
+INSERT INTO lt VALUES (2, 2, 'second');
+COMMIT;
+BEGIN;
+UPDATE vt SET v = STRING_TO_VECTOR('[0.9, 0.9, 0.9, 0.9]'), name = 'b2' WHERE id = 2;
+UPDATE lt SET note = 'second, updated' WHERE id = 2;
+DELETE FROM vt WHERE id = 1;
+INSERT INTO lt VALUES (3, 1, 'third');
+COMMIT;
+INSERT INTO vt VALUES (3, 'c', STRING_TO_VECTOR('[0.0, 0.0, 1.0, 0.0]'));
+DELETE FROM lt WHERE id = 1;
+# SELECT id, vec_id, note FROM lt ORDER BY id
+# The applier is running and reports no error
+SELECT VARIABLE_VALUE AS reader_state FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+reader_state
+idle
+# The vector table, on InnoDB
+SELECT id, name, VECTOR_TO_STRING(v) AS v FROM vt ORDER BY id;
+id	name	v
+2	b2	[9.00000e-01,9.00000e-01,9.00000e-01,9.00000e-01]
+3	c	[0.00000e+00,0.00000e+00,1.00000e+00,0.00000e+00]
+DROP TABLE vt, lt;

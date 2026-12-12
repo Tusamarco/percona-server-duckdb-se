@@ -37,6 +37,32 @@ rebuilt from purged binary logs).
 5. Partial restore of one table's history (from a backup's repository file
    into the live one).
 
+6. **Import from files (Parquet, CSV, JSON), added 2026-12-12** (Marco,
+   after reviewers' comments on dropping Parquet: files of other systems
+   ease adoption and migration). DuckDB's readers are still built
+   (`parquet`, `json` extensions); Parquet was dropped only as the
+   storage of the copy (DuckLake, 2026-11-25: scans 2-3x slower). Two
+   paths, because the copy must equal InnoDB:
+   - **history into a history copy, directly**: rows archived elsewhere
+     (a data lake, an old warehouse export) loaded as archived rows of a
+     `retain_history` table; InnoDB never holds them, so nothing
+     diverges. Also the fast path for 20 years of history (today it goes
+     through InnoDB and a tagged purge: hours, see windmills_htap). Every
+     column checked against the MySQL definition (type, character set,
+     DECIMAL scale, ENUM values, primary key unique against the copy's
+     rows) and anything that does not fit exactly refused, row counts
+     and checksum reported;
+   - **live data, through InnoDB**: the files read by DuckDB, the rows
+     inserted into InnoDB in large batches, the copy following through
+     the binary log. One command drives both steps. Live rows written
+     straight into the copy would make LIVE answers differ from InnoDB
+     and would be lost at the next refresh or reload from InnoDB: not
+     done (open point if wanted).
+7. **Export to files, added 2026-12-12**: a copy (live rows, or the full
+   history) written to Parquet (or CSV) with DuckDB's `COPY ... TO`, for
+   other tools; privileges as for reading the table (FULL scope needs
+   `DUCKDB_HISTORY_READER`).
+
 ## Dependent Tasks
 
 - DWL#2 (repository file), DWL#4 (applied position), DWL#5 (history).

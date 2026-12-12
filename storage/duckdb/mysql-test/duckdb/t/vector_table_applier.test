@@ -1,0 +1,59 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#25 (2026-12-12, after merging Percona Server 9.7.4-4): a table with a
+# VECTOR column and an HNSW vector index (an InnoDB index with a hidden
+# column and an aux table, never binlogged) next to a table with a DuckDB
+# copy, written in the same transactions. The applier must go on and the
+# copy stay equal to InnoDB. The vector table itself cannot be loaded
+# (VECTOR is not a supported type yet): refused with an error, nothing
+# half done.
+--source ../include/have_duckdb.inc
+CREATE TABLE vt (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(20), v VECTOR(4) NOT NULL,
+  VECTOR KEY vk (v) TYPE hnsw (M = 16)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE lt (id INT PRIMARY KEY, vec_id BIGINT UNSIGNED, note VARCHAR(20)) SECONDARY_ENGINE = duckdb;
+INSERT INTO lt VALUES (1, 1, 'first');
+ALTER TABLE lt SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # The vector table cannot be loaded (VECTOR not supported yet)
+--error ER_SECONDARY_ENGINE_PLUGIN, ER_SECONDARY_ENGINE
+ALTER TABLE vt SECONDARY_LOAD;
+
+--echo # Both tables written in the same transactions; the copy of lt follows
+BEGIN;
+INSERT INTO vt VALUES (1, 'a', STRING_TO_VECTOR('[0.1, 0.2, 0.3, 0.4]')),
+  (2, 'b', STRING_TO_VECTOR('[0.5, 0.1, 0.0, 0.9]'));
+INSERT INTO lt VALUES (2, 2, 'second');
+COMMIT;
+BEGIN;
+UPDATE vt SET v = STRING_TO_VECTOR('[0.9, 0.9, 0.9, 0.9]'), name = 'b2' WHERE id = 2;
+UPDATE lt SET note = 'second, updated' WHERE id = 2;
+DELETE FROM vt WHERE id = 1;
+INSERT INTO lt VALUES (3, 1, 'third');
+COMMIT;
+INSERT INTO vt VALUES (3, 'c', STRING_TO_VECTOR('[0.0, 0.0, 1.0, 0.0]'));
+DELETE FROM lt WHERE id = 1;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, vec_id, note FROM lt ORDER BY id
+--source ../include/duckdb_compare.inc
+--echo # The applier is running and reports no error
+SELECT VARIABLE_VALUE AS reader_state FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+--echo # The vector table, on InnoDB
+SELECT id, name, VECTOR_TO_STRING(v) AS v FROM vt ORDER BY id;
+
+DROP TABLE vt, lt;
+--source ../include/cleanup.inc

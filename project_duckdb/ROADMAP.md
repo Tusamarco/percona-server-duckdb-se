@@ -1,0 +1,96 @@
+# DUCKDB_SE: where we are going
+
+Copyright (c) 2026-present, Marco Tusa. Written with Clio Annali, an
+Anthropic Claude model.
+
+DUCKDB_SE puts DuckDB inside MySQL: InnoDB keeps running the
+application, a columnar copy in DuckDB answers the reports, and it keeps
+the history InnoDB no longer holds. We build it the way one learns to
+travel: first something that moves at all, then something faster, each
+stage usable on its own.
+
+```
+  🛼 Skate ───── 🛹 Skateboard ───── 🚲 Bicycle ───── 🏍️ Motorcycle ───── 🚗 Car ───── 🏎️ Formula One
+   done            done             ◀ we are here       next              GA          beyond GA
+```
+
+Status on 2026-12-12. "Done" refers to the `duckdb-beta` branch, where work
+is integrated after its tests; `9.7-duckdb`, the main line, holds the proof
+of concept on Percona Server 9.7.4 and receives the beta when it is
+consolidated. Each line below names the worklog (DWL) that holds the
+details, in `project_duckdb/`.
+
+## 🛼 Skate: it moves (done, November 2026)
+
+DuckDB runs inside MySQL, and a table can have a copy in it.
+
+- DuckDB built inside the server, from the official sources (DWL#1)
+- The plugin: settings, storage, safe start and stop (DWL#2)
+- `SECONDARY_LOAD`: copy a table into DuckDB, and unload it (DWL#3)
+
+## 🛹 Skateboard: it carries you (done, tag `duckdb-poc`, 29 November 2026)
+
+The copy follows InnoDB by itself, keeps the history, and answers
+reports: the proof of concept.
+
+- Every change made in InnoDB applied to the copy, in order, through the
+  binary log (DWL#4)
+- History: a purge in InnoDB archives the rows in DuckDB instead of
+  deleting them (DWL#5)
+- Reports sent to DuckDB automatically, joins included; same results as
+  InnoDB, or InnoDB answers (DWL#6)
+- `FULL` scope: queries over live and archived rows together, protected
+  by a privilege (DWL#7)
+- History maintenance: correct or erase archived rows, with undo (DWL#8)
+- TPC-H: all 22 queries in DuckDB with identical results
+
+## 🚲 Bicycle: it takes you somewhere real (in progress, Beta)
+
+Real-world SQL, real workloads, and the confidence that nothing is lost.
+
+- Done: wide SQL coverage (DWL#9): window functions, `_ci` collations
+  and LIKE, time zones with daylight saving, ROLLUP / CUBE / GROUPING
+  SETS, GROUP_CONCAT, intervals and date parsing as MySQL does them
+- Done: Percona Server 9.7.4 as the base
+- Done: an HTAP benchmark (windmills_htap: writers, live readers and 25
+  reports over 20 years of history), all reports identical to InnoDB
+- Next: crash safety proven: kill tests at every step, a consistency
+  check, a crash loop users can run themselves (DWL#10)
+- Apply throughput: the copy keeps up with heavy writes (DWL#11)
+
+## 🏍️ Motorcycle: fast and safe in traffic (planned, Beta complete)
+
+Ready for production trials: governed, measured, backed up.
+
+- Resource governance: memory, threads, concurrent queries under control
+  (DWL#12)
+- Storage space: the repository file managed over time, live and
+  archived rows apart (DWL#13)
+- Backup, restore and replica provisioning; import of history from
+  Parquet, CSV and JSON, export to Parquet (DWL#14)
+- Continuous integration and quality gates (DWL#15)
+- Runs on upstream MySQL 9.7 too, not only Percona Server (DWL#16)
+- Faster selective access: data clustered for the common filters
+  (DWL#24)
+
+## 🚗 Car: for everyone, every day (planned, GA)
+
+Complete, secure, packaged, documented.
+
+- History retention complete (DWL#17)
+- More tables and types (DWL#18)
+- Encryption and a privilege review (DWL#19)
+- Full observability: status, metrics, dashboards (DWL#20)
+- Packages (DWL#21), upgrade policy (DWL#22), operations guide (DWL#23)
+- The rest of the SQL: casts from strings, comparisons of mixed types,
+  more functions, JSON and recursive queries (DWL#9, GA items)
+
+## 🏎️ Formula One: beyond GA (ideas)
+
+Where the engine can race.
+
+- Vector search in the copy: similarity search with filters and over
+  history, portable to Oracle MySQL (DWL#25, proposal)
+- Parallel apply for the heaviest write loads (DWL#11, later phase)
+- Indexes in DuckDB where measurements ask for them (DWL#24)
+- MySQL 8.4 LTS (DWL#16, if chosen)

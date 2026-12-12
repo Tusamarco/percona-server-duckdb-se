@@ -34,7 +34,7 @@ Changes from v0.3 (what the implementation added or changed, 2026-11-07 to 2026-
 
 Changes from v0.2:
 
-- Storage is DuckLake (DuckDB catalog file plus Parquet data files) under `<datadir>/duckdb_data`, configurable with `duckdb_data_path`.
+- Storage is DuckLake (DuckDB catalog file plus Parquet data files) under `<datadir>/duckdb_data`, configurable with `duckdb_data_path`. (Changed 2026-11-25: one native DuckDB file, `repository.duckdb`, section "Storage: native DuckDB file"; Parquet stays as an import and export format, DWL#14.)
 - No change to core server code: everything lives in the plugin. Change propagation therefore uses a binlog reader inside the plugin, not commit hooks.
 - Purge deletes are identified by a tagged GTID (`duckdb_avoid_purge`, configurable), replacing `duckdb_purge_mode`.
 - Applier model: one binlog reader, parallel prepare workers, one committer with one DuckLake commit per batch.
@@ -67,6 +67,8 @@ Everything is implemented as a plugin, without changes to core server code. The 
 DuckDB is an embedded analytical database. It has no server process: it runs as a library inside the program that uses it. Data is stored by column, compressed, and processed in vectorized batches using all available cores. This makes it very fast for scans, aggregations and joins over many rows, and weak at point lookups and frequent small writes. Only one process can write to a DuckDB database at a time.
 
 ### DuckLake in brief
+
+(Kept for the history of the design: since 2026-11-25 the copy is stored in a native DuckDB file, and DuckLake is built only to migrate a lake of an earlier version. See "Storage: native DuckDB file".)
 
 DuckLake is a DuckDB extension that splits storage into two parts: a catalog (metadata, snapshots, table definitions) kept in an SQL database, and the table data kept as Parquet files in a data path. Every commit creates a snapshot; small changes can be kept in the catalog (data inlining, on by default with a threshold of 10 rows) until they are flushed to Parquet. DuckLake supports DuckDB, SQLite and PostgreSQL as catalog backends; we used a DuckDB file. The plugin stored the lake in DuckLake until 2026-11-25; it now uses a native DuckDB file (Storage), and DuckLake is used only to migrate a lake of an earlier version.
 
@@ -458,6 +460,7 @@ Decided 2026-11-25 (Marco; replaces the DuckLake decision of 2026-11-04): the la
 - One file: mysqld is the only writer, so DuckDB's single-writer limit does not matter, and it adds no external dependency.
 - Each MySQL database maps to a DuckDB schema with the same name, each table to a table with the same name, plus hidden columns: `__archived_at TIMESTAMP` on retain_history tables, `__w_<col>` (BLOB, MySQL's sort weight) for string columns of collations DuckDB cannot compare, `__n_<col>` (ENUM index / SET bitmask).
 - The lake can be read by DuckDB itself while mysqld is stopped (`duckq`, HOWTO "Reading the lake while MySQL is down"). A native file stores no path: a moved or restored lake directory opens as it is.
+- Parquet as **storage** was dropped; Parquet (and CSV, JSON) as **import and export formats** is planned (2026-12-12, after reviewers' comments on adoption and migration from other systems): DuckDB's readers are still built in. History is imported straight into a history copy (InnoDB never holds those rows), live data through InnoDB (the copy must equal InnoDB), copies exported with `COPY ... TO`. DWL#14 requirements 6 and 7.
 - Default location `<datadir>/duckdb_data`. The name `duckdb_data` is reserved in the datadir when the default is used; a MySQL database with that name would fail with "database directory exists".
 - Hardening after attach: `autoload_known_extensions=false`, `autoinstall_known_extensions=false` (runtime settings in DuckDB 2.0), `enable_external_access=false` so DuckDB SQL cannot read arbitrary files or reach the network (implemented: set at open, before the attach the extension settings, after it `allowed_directories` = the lake directory and `enable_external_access`). `lock_configuration` is not used, because we change `memory_limit` and `threads` at runtime; users never send SQL to DuckDB directly and our translator never emits SET.
 - Unload: `DROP TABLE` in the lake.

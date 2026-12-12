@@ -9,6 +9,12 @@ repeating it, and the design document wins in case of conflict.
 Numbering uses the local prefix DWL (DuckDB worklog) to avoid confusion with
 MySQL WL numbers.
 
+Status refers to the `duckdb-beta` branch, where finished work is integrated
+after its tests; `9.7-duckdb`, the main line, holds the POC on Percona
+Server 9.7.4 and receives the beta when it is consolidated. These worklogs,
+this index and `ROADMAP.md` (the stages, from skate to Formula One) are
+edited on the beta branches and copied to `9.7-duckdb` as they are.
+
 DWL#1 to DWL#8 are the POC. DWL#9 to DWL#23 (created 2026-11-28) are the
 work from POC to beta and to general availability, from the design
 document's "Production readiness", "SQL gaps by priority", "Phased plan"

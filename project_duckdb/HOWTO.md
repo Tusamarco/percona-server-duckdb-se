@@ -1736,6 +1736,10 @@ A="ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY)"
   "COPY (SELECT * FROM lake.shop.orders) TO '/backup/orders.parquet' (FORMAT parquet)"
 ```
 
+Export from a running server (to Parquet or CSV) and import of history
+from Parquet, CSV or JSON files are planned (DWL-14, requirements 6 and
+7); until then the copy is exported with mysqld stopped, as above.
+
 What to know when reading the tables:
 
 - **Names:** MySQL schema `db`, table `t` is `lake.db.t`. The registry of

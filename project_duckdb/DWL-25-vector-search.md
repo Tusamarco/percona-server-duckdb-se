@@ -107,13 +107,64 @@ scan, and filtered searches are where approximate indexes are weakest.
 - DWL#16 (portability: upstream MySQL build), DWL#10 (crash safety, if an
   index is kept in DuckDB), DWL#3 / DWL#4 (load and applier types).
 
-## High Level Architecture
+## High Level Architecture (draft for the discussion, 2026-12-12; nothing implemented)
 
-To write after the decisions: type mapping (VECTOR to FLOAT[n]), the
-plugin's loadable functions (registered at plugin init, their InnoDB code
-path), the same code registered as a DuckDB scalar function
-(`duckdb_mysql_functions`), the generator's translation of
-`ORDER BY <distance> LIMIT k`.
+Five parts, each one a step with its own tests. Nothing here depends on
+Percona-only code; the Percona-only parts are marked as such.
+
+1. **Type: VECTOR(n) as DuckDB `FLOAT[n]`.** MySQL stores a VECTOR as n
+   little-endian 32-bit floats; DuckDB's fixed-size array of FLOAT holds
+   the same bytes. Load (Appender) and applier write the child vector of
+   the array directly (`duckdb_create_array_type`,
+   `duckdb_array_vector_get_child`): a copy of bytes, no conversion, so
+   the values are exactly MySQL's. Results: a VECTOR column read back as
+   its bytes (as MySQL sends it). Size: a 1536-dimension vector is 6 KB a
+   row and floats compress poorly (10 M rows: about 60 GB in the
+   repository); to measure, and a point for DWL#13 (storage space).
+2. **The plugin's own distance functions (portable).** Registered by the
+   plugin at init as loadable functions through MySQL's component service
+   `udf_registration` (in MySQL Community too), for example
+   `duckdb_vector_distance(v1, v2, 'EUCLIDEAN' | 'COSINE' | 'DOT')`. One
+   C++ kernel computes them:
+   - on InnoDB, as the loadable function's own code (exact, row by row);
+   - in DuckDB, the same kernel registered as a DuckDB scalar function
+     (`mysql_vector_distance`, `duckdb_mysql_functions`, as `mysql_weight`
+     and `mysql_local_time`).
+   Same code, same summation order, same machine: identical values by
+   construction, whatever SIMD path the kernel takes. The metric
+   definitions (what COSINE and DOT return exactly) follow Percona's
+   `DISTANCE()` so the two agree where both exist; to verify against
+   Percona's kernels.
+3. **Percona's `DISTANCE()` (Percona only, optional).** On Percona Server
+   the generator may also translate `DISTANCE(v, q, metric)`: through the
+   server's own kernel called from DuckDB (the same pattern: MySQL's code
+   run in DuckDB) or through the plugin's kernel if its values are shown
+   identical. Built only when the server has `DISTANCE()`; the plugin
+   still builds and runs on Oracle MySQL without it.
+4. **Offload of nearest-neighbour queries.** `ORDER BY <distance> LIMIT k`
+   with WHERE filters, joins, GROUP BY around it, history scope: the
+   generator already translates ORDER BY / LIMIT; the distance is one more
+   function. DuckDB runs a top-k (heap) over a columnar scan, filters
+   first. Exact, so identical to InnoDB's exact answer. A query that
+   InnoDB would answer through its HNSW index (Percona only): left to
+   InnoDB by default; answered exactly by DuckDB only under a session
+   variable (decision point 1).
+5. **An index in DuckDB (later, only if measured necessary).** DuckDB's
+   `vss` extension (HNSW, usearch) is not built today; its persistence is
+   experimental and its WAL recovery limited (DWL#10). If exact scans are
+   too slow at the sizes that matter, options to compare then: the
+   index rebuilt in memory at start from the copy (never persisted, so
+   crash safety unaffected), or a partitioned scan (IVF-style clusters
+   stored as a column, computed at load).
+
+Measurement plan before deciding part 5: exact top-k in DuckDB on 100 K,
+1 M, 10 M vectors of 384 and 1536 dimensions, filtered and unfiltered,
+against InnoDB brute force and Percona's HNSW (speed and recall), release
+build, the Amazon ESCI products of Percona's vector post.
+
+Order proposed: 1, 2, 4 (exact search end to end, portable), then the
+measurements, then 3 and 5 as the measurements and the discussion with
+the HNSW developer decide.
 
 ## Test Plan
 
