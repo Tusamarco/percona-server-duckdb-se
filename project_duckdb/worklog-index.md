@@ -9,11 +9,18 @@ repeating it, and the design document wins in case of conflict.
 Numbering uses the local prefix DWL (DuckDB worklog) to avoid confusion with
 MySQL WL numbers.
 
+Status refers to the `duckdb-beta` branch, where finished work is integrated
+after its tests; `9.7-duckdb`, the main line, holds the POC on Percona
+Server 9.7.4 and receives the beta when it is consolidated. These worklogs,
+this index and `ROADMAP.md` (the stages, from skate to Formula One) are
+edited on the beta branches and copied to `9.7-duckdb` as they are.
+
 DWL#1 to DWL#8 are the POC. DWL#9 to DWL#23 (created 2026-11-28) are the
 work from POC to beta and to general availability, from the design
 document's "Production readiness", "SQL gaps by priority", "Phased plan"
 and "Open questions"; each says its target (Beta or GA), the target being
-a proposal to agree.
+a proposal to agree. DWL#24 (created 2026-12-04) came from a discussion
+with Marco on indexes in the DuckDB copies.
 
 | ID | Title | Status | Depends on |
 |---|---|---|---|
@@ -25,9 +32,9 @@ a proposal to agree.
 | [DWL#6](DWL-06-query-offload.md) | Query offload through the external executor | Done for the POC (2026-11-28); the remaining SQL coverage continues in DWL#9. 6a (single table, external executor, read your own writes) and 6b (expressions, PAD SPACE collations, TIMESTAMP constants) verified on the reference instance; 6c-1 (joins, semi/anti joins, derived tables, views, CTEs) and 6c-2 (UNION, INTERSECT, EXCEPT) verified on the reference instance; 6c-3 (subqueries) implemented, verified on a throwaway instance; types, DECIMAL overflow, LIKE, grouped CHAR, function review implemented, MTR tests; T1 parameters and variables, T2 DuckDB errors at the start of execution, JSON and spatial columns (2026-11-23); NOW() family, CAST / CONVERT, DATE_FORMAT, NOT EXISTS as anti join (2026-11-24), MTR tests; TPC-H 22 of 22 | DWL#3, DWL#4, DWL#5 |
 | [DWL#7](DWL-07-full-scope-guard.md) | FULL scope guard plugin | Implemented (duckdb_guard audit plugin), verified on a throwaway instance; MTR `guard` | DWL#6 |
 | [DWL#8](DWL-08-history-maintenance.md) | History maintenance: `duckdb_history_delete` and `duckdb_history_update` (loadable functions; local by default, replicated through the binary log on request) | Done (2026-11-29): `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, undo per table, local and replicated mode (MTR `history_request_local`, `_update`, `_undo`, `_replicated`, `_rpl`); part of the POC | DWL#4, DWL#5, DWL#6, DWL#7 |
-| [DWL#9](DWL-09-sql-coverage-extension.md) | SQL coverage extension: window functions, `_ci` LIKE, TIMESTAMPDIFF / STR_TO_DATE, named time zones, ROLLUP, GROUP_CONCAT, CAST rest, ... | Planned — target Beta (high priority), GA (rest) | DWL#6 |
+| [DWL#9](DWL-09-sql-coverage-extension.md) | SQL coverage extension: window functions, `_ci` LIKE, TIMESTAMPDIFF / STR_TO_DATE, named time zones, ROLLUP, GROUP_CONCAT, CAST rest, ... | In progress (branch `duckdb-beta-dwl9`) — target Beta (high priority), GA (rest). Done: item 2 (`_ci` LIKE, string expressions, DISTINCT / set operations, LOCATE; 2026-12-01 to 12-04), item 13 (dependent GROUP BY columns, 2026-12-02), item 1, window functions (1a ranking, 1b aggregates over a window and frames, 2026-12-04; 1c LEAD / LAG, FIRST / LAST / NTH_VALUE, INTERVAL frames, 2026-12-05), item 3 (3a TIMESTAMPDIFF and MySQL's warnings raised from DuckDB, 2026-12-05; 3b intervals of any unit, 2026-12-06; 3c STR_TO_DATE through MySQL's parser, 2026-12-07), item 6 (6a BIT_AND / OR / XOR, STD / VARIANCE; 6b GROUP_CONCAT; 2026-12-07), item 5 ROLLUP and GROUPING() (2026-12-08), 7a YEAR as a number and checked unsigned subtraction, 7b simple CASE on ENUM / SET (2026-12-09), 7c expressions in MySQL's temporary tables (2026-12-10): the gaps found by windmills_htap closed; item 4 named time zones (2026-12-10), 5b CUBE / GROUPING SETS, ROUND of DOUBLE and ENUM ordered through derived tables (2026-12-11): **Beta items done** (7 to 12 are GA) | DWL#6 |
 | [DWL#10](DWL-10-crash-safety-consistency.md) | Crash safety and consistency check | Planned — target Beta (must-have) | DWL#3, DWL#4, DWL#8 |
-| [DWL#11](DWL-11-apply-throughput-ddl-refresh.md) | Apply throughput, lag targets and refresh after DDL (non-blocking, incremental) | Planned — target Beta (must-have) | DWL#4 |
+| [DWL#11](DWL-11-apply-throughput-ddl-refresh.md) | Apply throughput, lag targets and refresh after DDL (non-blocking, incremental) | Planned — target Beta (must-have); first measurement 2026-12-07 (sysbench-tpcc on thebeast: larger batches keep up with 498 writers, defaults too small) | DWL#4 |
 | [DWL#12](DWL-12-resource-governance.md) | Resource governance: per-query memory, short queries behind heavy ones, container-aware CPUs | Planned — target Beta (must-have) | DWL#2, DWL#6 |
 | [DWL#13](DWL-13-storage-space-lifecycle.md) | Storage space lifecycle: repository size, checkpoints, compaction | Planned — target Beta (must-have) | DWL#2, DWL#4, DWL#8 |
 | [DWL#14](DWL-14-backup-restore-provisioning.md) | Backup, restore and replica provisioning | Planned — target Beta (must-have) | DWL#2, DWL#4, DWL#5 |
@@ -40,6 +47,8 @@ a proposal to agree.
 | [DWL#21](DWL-21-packaging.md) | Packaging: packages, container image, size, ICU | Planned — target GA | DWL#1, DWL#16 |
 | [DWL#22](DWL-22-upgrade-policy.md) | Upgrade policy: repository version, DuckDB upgrades, server upgrades | Planned — target GA | DWL#1, DWL#2 |
 | [DWL#23](DWL-23-operations-guide.md) | Operations guide: sizing, monitoring, runbooks | Planned — target GA | all |
+| [DWL#24](DWL-24-data-layout-and-indexes.md) | Data layout and indexes for every selective access (equality, IN, ranges, several columns, joins), on live and archived rows: zone maps, DuckDB ART indexes (within their limits), clustering, live and archived rows apart, generator rewrites, own key-to-rowid tables if needed | Measured 2026-12-05 (perf/results-2026-12-05-dwl24-spike.txt): indexes deferred; clustering at load and IN-list applier batches to implement after DWL#9; live / archived apart with DWL#13 — target Beta | DWL#3, DWL#4, DWL#5, DWL#7, DWL#9, DWL#11, DWL#12, DWL#13 |
+| [DWL#25](DWL-25-vector-search.md) | Vector search in the DuckDB copy: VECTOR columns as FLOAT[n], exact nearest-neighbour search with filters and history, the plugin's own distance functions so it runs on Oracle MySQL as on Percona Server (no dependency on Percona's DISTANCE() or HNSW index) | Proposal (created 2026-12-11): four points for Marco (approximate vs exact, an index in DuckDB, function names, priority) | DWL#3, DWL#4, DWL#10, DWL#16 |
 
 Done 2026-11-15/16: replica test (test plan section 18, with the guard and
 super_read_only fixes), `INFORMATION_SCHEMA.DUCKDB_TABLES` (the registry as a

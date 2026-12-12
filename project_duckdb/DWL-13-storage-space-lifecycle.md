@@ -32,10 +32,19 @@ measure). The lake size is not exposed.
    OFF`, or a documented procedure).
 4. Size visible: status variables for the file size and free space, the
    size per copy in `INFORMATION_SCHEMA.DUCKDB_TABLES` (DWL#20).
+5. Layout at compaction (from DWL#24, decided 2026-12-05): when a copy is
+   rewritten, write it in a useful order:
+   - a history copy whose archive is scattered (purged by status, not by
+     age): ordered by `__archived_at`, so LIVE queries skip the archived
+     rows again (measured: LIVE 191-224 ms with a scattered archive against
+     11 ms with a clustered one, 100M rows);
+   - a copy with `duckdb_cluster_by` (DWL#24): ordered by that column
+     again, since the applier's appends drift from the order.
 
 ## Dependent Tasks
 
-- DWL#2 (native storage), DWL#4 (applier), DWL#8 (undo expiry).
+- DWL#2 (native storage), DWL#4 (applier), DWL#8 (undo expiry), DWL#24
+  (layout at compaction).
 
 ## High Level Architecture
 
