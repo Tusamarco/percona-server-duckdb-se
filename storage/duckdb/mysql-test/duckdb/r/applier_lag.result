@@ -1,0 +1,36 @@
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE lg (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO lg VALUES (1, 1), (2, 2);
+ALTER TABLE lg SECONDARY_LOAD;
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+# The applier held after one transaction; two more writes wait behind it
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO lg VALUES (3, 3);
+INSERT INTO lg VALUES (4, 4);
+# ON, short timeout: InnoDB answers, with the session's last write
+SET SESSION duckdb_offload_wait_applied = ON, duckdb_offload_wait_timeout_ms = 500;
+SELECT SUM(v) AS total, COUNT(*) AS n FROM lg;
+total	n
+10	4
+# answered by InnoDB: 1
+# FORCED: an error rather than older data
+SET SESSION use_secondary_engine = FORCED;
+SELECT SUM(v) AS total FROM lg;
+ERROR HY000: the DuckDB secondary engine cannot run this query: applier_behind
+SET SESSION use_secondary_engine = ON;
+# FULL scope: waits (no fallback) until the applier is released
+SET SESSION duckdb_history_scope = FULL, duckdb_offload_wait_timeout_ms = 60000;
+SELECT SUM(v) AS total, COUNT(*) AS n FROM lg;
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+total	n
+10	4
+SET SESSION duckdb_history_scope = LIVE, duckdb_offload_wait_timeout_ms = DEFAULT;
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+# SELECT id, v FROM lg ORDER BY id
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE lg SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE lg;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

@@ -1,0 +1,98 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#10 step 10c (2026-12-12): duckdb_check_copy('db.table') compares a
+# copy with InnoDB row by row (the load's own conversions, weights and ENUM
+# indexes included) once the applier has applied everything committed
+# before. Identical copies, a history copy (archived rows counted), a
+# difference planted in a copy (debug point) found and repaired by loading
+# again, and the refusals.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--let $pos_regex= / at [^ ]+:[0-9]+/ at <binlog position>/
+
+CREATE TABLE cc (id INT PRIMARY KEY, n INT, d DECIMAL(10,3), s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci,
+  e ENUM('low', 'mid', 'high'), dt DATE, f DOUBLE) SECONDARY_ENGINE = duckdb;
+INSERT INTO cc VALUES (1, 10, 1.500, 'Málaga', 'mid', '2024-01-01', 0.1), (2, NULL, -2.250, 'paris', 'low', NULL, -1e10),
+  (3, 30, NULL, NULL, NULL, '1999-12-31', NULL), (4, 40, 4.000, 'PARIS ', 'high', '2024-02-29', 3.14159);
+ALTER TABLE cc SECONDARY_LOAD;
+UPDATE cc SET n = n + 1, s = 'Malaga' WHERE id = 1;
+DELETE FROM cc WHERE id = 2;
+INSERT INTO cc VALUES (5, 50, 5.125, 'Köln', 'low', '2023-06-30', 2.5);
+--echo # Identical (the check waits for the applier itself)
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.cc') AS result;
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('cc') AS result;
+
+--echo # A history copy: live rows compared, archived rows counted
+CREATE TABLE ch (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO ch VALUES (1, 'a'), (2, 'b'), (3, 'c');
+ALTER TABLE ch SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM ch WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ch') AS result;
+
+--echo # A difference planted in a copy is found, with its key
+CREATE TABLE cp (id INT PRIMARY KEY, v INT, w VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO cp VALUES (1, 1, 'x'), (2, 2, 'y'), (3, 3, 'z');
+SET GLOBAL debug = '+d,duckdb_load_plant_difference';
+ALTER TABLE cp SECONDARY_LOAD;
+SET GLOBAL debug = '-d,duckdb_load_plant_difference';
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.cp') AS result;
+--echo # Repaired by loading again
+ALTER TABLE cp SECONDARY_UNLOAD;
+ALTER TABLE cp SECONDARY_LOAD;
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.cp') AS result;
+
+--echo # Refusals: no copy, inside a transaction, no SELECT privilege
+CREATE TABLE cn (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+--error ER_UDF_ERROR
+SELECT duckdb_check_copy('test.cn');
+BEGIN;
+SELECT COUNT(*) FROM cc;
+--error ER_UDF_ERROR
+SELECT duckdb_check_copy('test.cc');
+COMMIT;
+--echo # (outside the test database, which MTR opens to every user)
+CREATE DATABASE ccdb;
+CREATE TABLE ccdb.secret (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE ccdb.open_t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO ccdb.secret VALUES (1, 1);
+INSERT INTO ccdb.open_t VALUES (1, 1);
+ALTER TABLE ccdb.secret SECONDARY_LOAD;
+ALTER TABLE ccdb.open_t SECONDARY_LOAD;
+CREATE USER nocheck@localhost;
+GRANT SELECT ON ccdb.open_t TO nocheck@localhost;
+--connect (con_n, localhost, nocheck,,ccdb)
+--error ER_UDF_ERROR
+SELECT duckdb_check_copy('ccdb.secret');
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('ccdb.open_t') AS result;
+--disconnect con_n
+--connection default
+DROP USER nocheck@localhost;
+DROP DATABASE ccdb;
+
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE ch SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE cc, ch, cp, cn;
+--source ../include/cleanup.inc

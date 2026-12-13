@@ -22,6 +22,7 @@
 
 #include "duckdb.h"
 #include "storage/duckdb/duckdb_collation.h"
+#include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_types.h"
 
@@ -471,7 +472,10 @@ bool OpenTransaction::commit(Lake::Connection &con, const BinlogPos &end,
                              std::string *err) {
   if (con.execute(
           [&](duckdb_connection c, std::string *e) {
-            return write_position(c, end, gtid, e) || run_sql(c, "COMMIT", e);
+            return crash_point("duckdb_crash_batch_written") ||
+                   write_position(c, end, gtid, e) ||
+                   crash_point("duckdb_crash_batch_position") ||
+                   run_sql(c, "COMMIT", e);
           },
           err)) {
     rollback(con);

@@ -769,7 +769,9 @@ Read your own writes: with `duckdb_offload_wait_applied = ON` (default), a
 query waits until the applier has applied this connection's last commit (at
 most `duckdb_offload_wait_timeout_ms`, 5000 by default, otherwise it runs on
 InnoDB; `duckdb_offload_waits` and `duckdb_offload_wait_timeouts` count
-them). With OFF it may not see a commit made
+them). A connection's first query in DuckDB waits for the end of the binary
+log at that moment, so it also sees what the connection wrote before it was
+first seen by the plugin. With OFF it may not see a commit made
 less than about a second earlier.
 
 ### Prepared statements, stored procedures, user variables
@@ -1675,6 +1677,51 @@ One row per copy in the lake (the plugin's registry,
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | while `REFRESHING`: rows copied so far and InnoDB's estimate of the total; NULL otherwise |
 | `HISTORY_UNDO_DAYS` | the table's `history_undo_days` (0: no undo; capped at the global maximum) |
 
+### Check a copy against InnoDB (`duckdb_check_copy`, DWL-10)
+
+```sql
+SELECT duckdb_check_copy('sales.orders');   -- or 'orders' in the current database
+-- sales.orders: identical, 4 rows in InnoDB and in the copy at binlog.000012:4711
+```
+
+The function compares the copy with InnoDB row by row and answers in one
+line. It waits for the applier to reach the end of the binary log, blocks
+writes on the table while it reads it (as SECONDARY_LOAD does: a large
+table blocks its writers for the whole scan), copies InnoDB's rows into a
+DuckDB temporary table with the conversion the load uses, and compares both
+ways (`EXCEPT ALL`): every column, NULLs, DECIMAL digits, the weights of
+non-binary collations, ENUM and SET values. Other tables and the applier
+are not stopped.
+
+| Answer | Meaning |
+|---|---|
+| `identical, N rows in InnoDB and in the copy at <file>:<pos>` | nothing to do |
+| `... (M archived rows not compared)` | a history copy: only live rows have an InnoDB counterpart |
+| `DIFFERENT, ...; X InnoDB rows missing or different in the copy (first key K), Y copy rows not in InnoDB (first key K)` | the copy is wrong; the error log has the same line |
+
+Refused inside a transaction, without the SELECT privilege on the table, on
+a table without a copy, and while the lake is closed. Repair a `DIFFERENT`
+copy: a classic copy with `SECONDARY_UNLOAD` and `SECONDARY_LOAD`; a
+history copy with `SECONDARY_LOAD` (the resync of section 5 keeps the
+archived rows). Then run the check again, and report the case: a
+difference is a bug.
+
+### After a crash
+
+Nothing to do: at the restart the applier goes on from the position stored
+in the repository in the same DuckDB transaction as the data, so a batch is
+applied whole or not at all, and never twice. A SECONDARY_LOAD interrupted
+by the crash leaves no copy (its build table, `<table>__duckdb_build`, is
+dropped when the lake opens, with a note in the error log): run it again. A
+refresh after DDL interrupted by the crash runs again at the restart, once
+the server accepts internal statements. Tested by killing mysqld at every
+step of a batch, a large transaction, a load and a history request
+(`crash_*` MTR tests), and by `crash_loop.sh` in windmills_htap (kill -9
+under load, then `duckdb_check_copy` on every table).
+
+To check after any crash: `SELECT duckdb_check_copy('<db>.<table>')` for
+the tables that matter, once `DUCKDB_TABLES` shows them `LOADED`.
+
 ### History requests (`INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`)
 
 ```sql
@@ -1914,7 +1961,8 @@ Functions registered by the plugin (available while it is loaded, in every
 database): `duckdb_history_delete(statement, force)`,
 `duckdb_history_update(statement, force)`,
 `duckdb_history_count(statement, force)`, `duckdb_history_undo(id)` and
-`duckdb_history_undo_purge(id)` (section 8).
+`duckdb_history_undo_purge(id)` (section 8); `duckdb_check_copy(table)`
+(section 10).
 
 Server variables the plugin depends on: `log_bin`, `binlog_format=ROW`,
 `binlog_row_image=FULL`, `binlog_row_metadata=FULL`, `gtid_mode=ON`,

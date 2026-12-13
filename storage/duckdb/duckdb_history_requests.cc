@@ -51,6 +51,7 @@
 #include "sql/tztime.h"  // Time_zone
 #include "storage/duckdb/duckdb_applier.h"    // write_applied_position
 #include "storage/duckdb/duckdb_collation.h"  // needs_weight, kWeightPrefix
+#include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_progress.h"  // wait_for_applier
@@ -1213,6 +1214,7 @@ bool run_request(THD *thd, const Request &rq, Outcome *out,
           began = false;
           return run_sql(c, "ROLLBACK", e);
         }
+        crash_point("duckdb_crash_history_request");
         if (run_sql(c, "COMMIT", e)) return true;
         began = false;
         return false;
@@ -1301,6 +1303,7 @@ bool history_apply_replicated(duckdb_connection c, const ReplicatedRequest &rq,
     run_sql(c, "ROLLBACK", &ignored);
     return true;
   }
+  crash_point("duckdb_crash_history_request");
   if (run_sql(c, "COMMIT", err)) {
     run_sql(c, "ROLLBACK", &ignored);
     return true;

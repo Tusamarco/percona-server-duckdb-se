@@ -1,0 +1,73 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#10 step 10b (2026-12-12): while the applier is behind (held), a
+# query never returns older data than the session's last commit: with
+# duckdb_offload_wait_applied = ON it waits; after
+# duckdb_offload_wait_timeout_ms InnoDB answers (FORCED: an error); under
+# FULL scope it waits until the applier catches up (no InnoDB fallback).
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE lg (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO lg VALUES (1, 1), (2, 2);
+ALTER TABLE lg SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+--connect (con_release, localhost, root,,test)
+--connection default
+
+--echo # The applier held after one transaction; two more writes wait behind it
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO lg VALUES (3, 3);
+INSERT INTO lg VALUES (4, 4);
+
+--echo # ON, short timeout: InnoDB answers, with the session's last write
+SET SESSION duckdb_offload_wait_applied = ON, duckdb_offload_wait_timeout_ms = 500;
+--let $exec_before= query_get_value(SHOW SESSION STATUS LIKE 'Secondary_engine_execution_count', Value, 1)
+SELECT SUM(v) AS total, COUNT(*) AS n FROM lg;
+--let $exec_after= query_get_value(SHOW SESSION STATUS LIKE 'Secondary_engine_execution_count', Value, 1)
+--let $on_innodb= `SELECT $exec_after = $exec_before`
+--echo # answered by InnoDB: $on_innodb
+
+--echo # FORCED: an error rather than older data
+SET SESSION use_secondary_engine = FORCED;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT SUM(v) AS total FROM lg;
+SET SESSION use_secondary_engine = ON;
+
+--echo # FULL scope: waits (no fallback) until the applier is released
+SET SESSION duckdb_history_scope = FULL, duckdb_offload_wait_timeout_ms = 60000;
+--send SELECT SUM(v) AS total, COUNT(*) AS n FROM lg
+--connection con_release
+--sleep 2
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--connection default
+--reap
+SET SESSION duckdb_history_scope = LIVE, duckdb_offload_wait_timeout_ms = DEFAULT;
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v FROM lg ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--disconnect con_release
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE lg SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE lg;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+--source ../include/cleanup.inc

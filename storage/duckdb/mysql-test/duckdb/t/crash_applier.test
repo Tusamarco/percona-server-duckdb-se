@@ -1,0 +1,60 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#10 step 10a (2026-12-12): mysqld killed (SIGKILL) at each stage of
+# the binary log applier; after the restart every change is applied once
+# and the copy equals InnoDB row by row.
+--source include/have_debug.inc
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+CREATE TABLE ca (id INT PRIMARY KEY, v INT, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci,
+  d DECIMAL(8,2)) SECONDARY_ENGINE = duckdb;
+INSERT INTO ca VALUES (1, 1, 'one', 1.10), (2, 2, 'two', 2.20), (3, 3, 'Three', 3.30);
+ALTER TABLE ca SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v, s, d FROM ca ORDER BY id
+
+--let $crash_point= duckdb_crash_batch_read
+--let $crash_statement= INSERT INTO ca VALUES (4, 4, 'four', 4.40)
+--source ../include/crash_cycle.inc
+--source ../include/duckdb_compare.inc
+
+--let $crash_point= duckdb_crash_batch_written
+--let $crash_statement= UPDATE ca SET v = v + 10, s = UPPER(s) WHERE id <= 2
+--source ../include/crash_cycle.inc
+--source ../include/duckdb_compare.inc
+
+--let $crash_point= duckdb_crash_batch_position
+--let $crash_statement= DELETE FROM ca WHERE id = 3
+--source ../include/crash_cycle.inc
+--source ../include/duckdb_compare.inc
+
+--let $crash_point= duckdb_crash_batch_committed
+--let $crash_statement= INSERT INTO ca VALUES (5, 5, 'five', 5.50), (6, 6, 'six', 6.60)
+--source ../include/crash_cycle.inc
+--source ../include/duckdb_compare.inc
+
+--echo # A large transaction applied in pieces (more rows than the batch limit,
+--echo # over several row events: a transaction is cut only between events)
+SET GLOBAL duckdb_apply_batch_max_rows = 10;
+SET SESSION cte_max_recursion_depth = 5000;
+--let $crash_point= duckdb_crash_large_piece
+--let $crash_statement= INSERT INTO ca SELECT 100 + seq, seq, CONCAT('row ', LPAD(seq, 12, '0')), seq / 10 FROM (WITH RECURSIVE r(seq) AS (SELECT 1 UNION ALL SELECT seq + 1 FROM r WHERE seq < 2000) SELECT seq FROM r) x
+--source ../include/crash_cycle.inc
+--source ../include/duckdb_compare.inc
+SELECT COUNT(*) AS rows_in_copy FROM ca;
+
+DROP TABLE ca;
+--source ../include/cleanup.inc

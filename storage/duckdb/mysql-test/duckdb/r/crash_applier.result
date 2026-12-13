@@ -1,0 +1,39 @@
+CREATE TABLE ca (id INT PRIMARY KEY, v INT, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci,
+d DECIMAL(8,2)) SECONDARY_ENGINE = duckdb;
+INSERT INTO ca VALUES (1, 1, 'one', 1.10), (2, 2, 'two', 2.20), (3, 3, 'Three', 3.30);
+ALTER TABLE ca SECONDARY_LOAD;
+# crash at duckdb_crash_batch_read
+INSERT INTO ca VALUES (4, 4, 'four', 4.40);
+# restart
+# restarted; the applied position did not go backwards
+# SELECT id, v, s, d FROM ca ORDER BY id
+# crash at duckdb_crash_batch_written
+UPDATE ca SET v = v + 10, s = UPPER(s) WHERE id <= 2;
+# restart
+# restarted; the applied position did not go backwards
+# SELECT id, v, s, d FROM ca ORDER BY id
+# crash at duckdb_crash_batch_position
+DELETE FROM ca WHERE id = 3;
+# restart
+# restarted; the applied position did not go backwards
+# SELECT id, v, s, d FROM ca ORDER BY id
+# crash at duckdb_crash_batch_committed
+INSERT INTO ca VALUES (5, 5, 'five', 5.50), (6, 6, 'six', 6.60);
+# restart
+# restarted; the applied position did not go backwards
+# SELECT id, v, s, d FROM ca ORDER BY id
+# A large transaction applied in pieces (more rows than the batch limit,
+# over several row events: a transaction is cut only between events)
+SET GLOBAL duckdb_apply_batch_max_rows = 10;
+Warnings:
+Warning	1292	Truncated incorrect duckdb_apply_batch_max_rows value: '10'
+SET SESSION cte_max_recursion_depth = 5000;
+# crash at duckdb_crash_large_piece
+INSERT INTO ca SELECT 100 + seq, seq, CONCAT('row ', LPAD(seq, 12, '0')), seq / 10 FROM (WITH RECURSIVE r(seq) AS (SELECT 1 UNION ALL SELECT seq + 1 FROM r WHERE seq < 2000) SELECT seq FROM r) x;
+# restart
+# restarted; the applied position did not go backwards
+# SELECT id, v, s, d FROM ca ORDER BY id
+SELECT COUNT(*) AS rows_in_copy FROM ca;
+rows_in_copy
+2005
+DROP TABLE ca;
