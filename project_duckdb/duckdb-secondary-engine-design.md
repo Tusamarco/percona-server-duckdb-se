@@ -695,13 +695,14 @@ The whole feature builds in one CMake run together with the server, with the sam
 
 | Path | Repository | Pin |
 |---|---|---|
-| `extra/duckdb/duckdb` | https://github.com/duckdb/duckdb.git | tag v2.0.0 (d54cbbe3df17), released 2026-10-21 |
+| `extra/duckdb/duckdb` | https://github.com/duckdb/duckdb.git | tag v2.0.1 since 2026-12-13 (v2.0.0, d54cbbe3df17, released 2026-10-21, before) |
 | `extra/duckdb/ducklake` | https://github.com/duckdb/ducklake.git | commit 55cc50cf080f; its `.github/duckdb-version` names d54cbbe (v2.0.0). The repo has no release tags. Since 2026-11-25 used only to migrate a DuckLake lake of an earlier version |
-| `extra/duckdb/croaring` | https://github.com/RoaringBitmap/CRoaring.git | tag v5.5.5. DuckLake needs it for deletion vectors; upstream gets it through vcpkg |
+| `extra/duckdb/croaring` | https://github.com/RoaringBitmap/CRoaring.git | tag v5.6.1 since 2026-12-13 (v5.5.5 before). DuckLake needs it for deletion vectors; upstream gets it through vcpkg |
 
 - Code comes from the original upstream repositories. We do not patch DuckDB or DuckLake unless a bug is a hard stopper; then the preferred path is an upstream fix and a pin move, with a patch file applied at build time only as a last resort.
 - From DuckDB we build `src/`, `third_party/` and the extensions `core_functions`, `parquet`, `json`, `icu`; we do not build `tools/` (shell), tests or benchmarks. From DuckLake we use `src/` and its CMakeLists; its own `duckdb` and `extension-ci-tools` submodules are not used, so the repository is cloned without `--recursive`.
-- The DuckDB submodule is marked `shallow = true`; because of the shallow clone we pass `OVERRIDE_GIT_DESCRIBE=v2.0.0` to get the right version string.
+- The DuckDB submodule is marked `shallow = true`; because of the shallow clone we pass `OVERRIDE_GIT_DESCRIBE` (`DUCKDB_GIT_DESCRIBE` in `cmake/duckdb.cmake`, v2.0.1) to get the right version string; it must follow the submodule pin.
+- DuckLake stays at 55cc50cf: it only migrates lakes of an earlier version, whose catalogs are in its format 2.0-dev1; its v2.0 release branch (checked 2026-12-13, commit 1f386d51 for DuckDB v2.0.1) reads formats up to 1.1 and refuses them (`Unsupported ducklake_version '2.0-dev1'`). 55cc50cf builds with DuckDB v2.0.1 and migrates them (tested 2026-12-13).
 - Release tarballs must include the three submodules, as for rocksdb, and the SBOM lists them with their pins and licenses.
 
 ### Files we write (not from upstream)
@@ -1285,7 +1286,7 @@ The work on them is DWL#9, SQL coverage extension (2026-11-28).
 - Binlog dependency: propagation needs binlog with ROW format, FULL image and GTIDs; binlog files purged before the applier reads them leave a gap.
 - History loss: a lake directory lost without backup, or an accidental SECONDARY_UNLOAD, destroys archived data permanently.
 - Compliance: an erasure request executed in a purge-tagged transaction keeps personal data in DuckDB.
-- DuckDB v2.0.0 is a recent major release (2026-10-21). DuckLake has no release tags; since 2026-11-25 it only migrates earlier lakes.
+- DuckDB v2.0.1 (pinned 2026-12-13; v2.0.0, 2026-10-21, before). DuckLake has no release tags; since 2026-11-25 it only migrates earlier lakes.
 - Plugin size (about 1.5 GB with debug info) and duplicated libraries: ICU is bundled by both the server (ICU 77) and DuckDB's icu extension; hidden visibility must keep them apart (to test).
 
 ## Open questions
@@ -1324,11 +1325,11 @@ Add the submodules:
 
 ```bash
 git submodule add https://github.com/duckdb/duckdb.git          extra/duckdb/duckdb
-git -C extra/duckdb/duckdb   checkout v2.0.0
+git -C extra/duckdb/duckdb   checkout v2.0.0   # v2.0.1 since 2026-12-13
 git submodule add https://github.com/duckdb/ducklake.git        extra/duckdb/ducklake
 git -C extra/duckdb/ducklake checkout 55cc50cf080fa5d04e76099620b84b330d4a2ba1
 git submodule add https://github.com/RoaringBitmap/CRoaring.git extra/duckdb/croaring
-git -C extra/duckdb/croaring checkout v5.5.5
+git -C extra/duckdb/croaring checkout v5.5.5   # v5.6.1 since 2026-12-13
 git config -f .gitmodules submodule.extra/duckdb/duckdb.shallow true
 ```
 

@@ -1758,7 +1758,7 @@ The copies are a native DuckDB database file, `repository.duckdb`, in
 `duckdb_data_path` (default `<datadir>/duckdb_data`). With MySQL stopped,
 DuckDB itself can read it. Use `duckq` (`project_duckdb/tools/duckq.c`),
 built from the same DuckDB libraries as the plugin, so the versions match
-(DuckDB v2.0.0):
+(DuckDB v2.0.1):
 
 ```bash
 B=/opt/mysql_source/percona-server-9.7-build          # the build directory

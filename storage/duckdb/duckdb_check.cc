@@ -151,7 +151,7 @@ void check_deinit(UDF_INIT *initid) {
   initid->ptr = nullptr;
 }
 
-char *check_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
+char *check_main(UDF_INIT *initid, UDF_ARGS *args, char * /*result*/,
                  unsigned long *length, unsigned char *is_null,
                  unsigned char *error) {
   auto *st = reinterpret_cast<CheckState *>(initid->ptr);

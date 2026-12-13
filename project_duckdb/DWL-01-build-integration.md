@@ -23,9 +23,9 @@ fork):
 
 | Path | Repository | Pin |
 |---|---|---|
-| `extra/duckdb/duckdb` | https://github.com/duckdb/duckdb.git | tag v2.0.0 (d54cbbe3df17) |
+| `extra/duckdb/duckdb` | https://github.com/duckdb/duckdb.git | tag v2.0.0 (d54cbbe3df17); v2.0.1 since 2026-12-13 |
 | `extra/duckdb/ducklake` | https://github.com/duckdb/ducklake.git | commit 55cc50cf080f (its `.github/duckdb-version` is d54cbbe) |
-| `extra/duckdb/croaring` | https://github.com/RoaringBitmap/CRoaring.git | tag v5.5.5 |
+| `extra/duckdb/croaring` | https://github.com/RoaringBitmap/CRoaring.git | tag v5.5.5; v5.6.1 since 2026-12-13 |
 
 CRoaring is required by DuckLake for deletion vectors; upstream gets it through
 vcpkg, which we do not use.
