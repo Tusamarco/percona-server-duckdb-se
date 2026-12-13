@@ -468,6 +468,18 @@ void BinlogReader::notify_committed(const char *file, my_off_t pos) {
   }
 }
 
+// Lag: the oldest transaction committed in MySQL and not in DuckDB.
+double BinlogReader::lag_locked() const {
+  if (m_caught_up && !(m_position < m_committed)) return 0;
+  unsigned long long oldest = m_pending_since;
+  if (oldest == 0 && m_read_time > m_applied_time) oldest = m_read_time;
+  if (oldest == 0) oldest = m_behind_since;
+  const unsigned long long now = now_micros();
+  if (oldest != 0 && now > oldest)
+    return static_cast<double>(now - oldest) / 1e6;
+  return 0;
+}
+
 BinlogReader::Status BinlogReader::status() {
   std::lock_guard<std::mutex> lk(m_mutex);
   Status s;
@@ -492,15 +504,12 @@ BinlogReader::Status BinlogReader::status() {
   s.purge_transactions = m_purge_transactions;
   s.applied = m_applied;
   s.applied_gtid = m_applied_gtid;
-  // Lag: the oldest transaction committed in MySQL and not in DuckDB.
-  if (!(m_caught_up && !(m_position < m_committed))) {
-    unsigned long long oldest = m_pending_since;
-    if (oldest == 0 && m_read_time > m_applied_time) oldest = m_read_time;
-    if (oldest == 0) oldest = m_behind_since;
-    const unsigned long long now = now_micros();
-    if (oldest != 0 && now > oldest)
-      s.lag_seconds = static_cast<double>(now - oldest) / 1e6;
-  }
+  s.lag_seconds = lag_locked();
+  s.time_read_us = m_time_read_us;
+  s.time_write_us = m_time_write_us;
+  s.time_commit_us = m_time_commit_us;
+  s.time_refresh_us = m_time_refresh_us;
+  s.last_batch = m_last_batch;
   auto starts = [this](const char *p) {
     return m_state.compare(0, strlen(p), p) == 0;
   };
@@ -686,7 +695,23 @@ void BinlogReader::loop() {
     bool gap = false;
     std::string next;
     BinlogPos resume;
+    // Reading time: the pass minus what it spent writing, committing and
+    // refreshing (commits and refreshes run inside the pass).
+    const auto pass_started = std::chrono::steady_clock::now();
+    unsigned long long inner_before;
+    {
+      std::lock_guard<std::mutex> g(m_mutex);
+      inner_before = m_time_write_us + m_time_commit_us + m_time_refresh_us;
+    }
     bool failed = read_file(from, end, &reached, &eof, &err);
+    {
+      const unsigned long long pass_us = elapsed_micros(pass_started);
+      std::lock_guard<std::mutex> g(m_mutex);
+      const unsigned long long inner =
+          m_time_write_us + m_time_commit_us + m_time_refresh_us -
+          inner_before;
+      if (pass_us > inner) m_time_read_us += pass_us - inner;
+    }
     if (failed) {
       // Purged before (or while) we read it?
       const std::vector<std::string> files = binlog_files();
@@ -1273,10 +1298,15 @@ void BinlogReader::refresh_copy(const TableName &t,
     request_refresh(t.db, t.table, renames);
   std::string e;
   unsigned sql_errno = 0;
+  const auto refresh_started = std::chrono::steady_clock::now();
   const bool failed = run_internal_statements(
       {"ALTER TABLE " + mysql_ident(t.db) + "." + mysql_ident(t.table) +
        " SECONDARY_LOAD"},
       &e, &sql_errno);
+  {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    m_time_refresh_us += elapsed_micros(refresh_started);
+  }
   cancel_refresh(t.db, t.table);  // if the load did not consume it
   cancel_attribute_update(t.db, t.table);
   if (!failed) {
@@ -1386,7 +1416,14 @@ bool BinlogReader::write_piece(std::string *err) {
         m_trx.gtid.c_str(), m_batch_max_rows.load());
   }
   const unsigned long long changes = count_changes(m_trx.changes);
+  const auto piece_started = std::chrono::steady_clock::now();
   if (m_large.apply(*m_con, m_trx.changes, m_debug_log, err)) return true;
+  {
+    // Counted now, not at the final commit: the pieces are written during
+    // reading passes, whose reading time excludes them.
+    std::lock_guard<std::mutex> lk(m_mutex);
+    m_time_write_us += elapsed_micros(piece_started);
+  }
   crash_point("duckdb_crash_large_piece");
   // The next piece is collapsed on its own, relative to the rows written so
   // far in the DuckDB transaction.
@@ -1402,13 +1439,20 @@ bool BinlogReader::commit_large(const BinlogPos &at, std::string *err) {
   const std::string gtid = m_trx.gtid.empty() ? m_batch.last_gtid : m_trx.gtid;
   const unsigned long long changes = count_changes(m_trx.changes);
   CommitStats stats;
-  if (m_large.apply(*m_con, m_trx.changes, m_debug_log, err) ||
-      m_large.commit(*m_con, at, gtid, &stats, err))
-    return true;
+  const auto last_piece_started = std::chrono::steady_clock::now();
+  if (m_large.apply(*m_con, m_trx.changes, m_debug_log, err)) return true;
+  // stats.write_us would count every piece again (write_piece() counted
+  // them): only the last piece is added below.
+  const unsigned long long last_piece_us = elapsed_micros(last_piece_started);
+  if (m_large.commit(*m_con, at, gtid, &stats, err)) return true;
   const unsigned long long written =
       stats.deleted + stats.archived + stats.inserted;
   {
     std::lock_guard<std::mutex> lk(m_mutex);
+    m_time_write_us += last_piece_us;
+    m_time_commit_us += stats.commit_us;
+    m_last_batch = "1," + std::to_string(written) + "," +
+                   std::to_string((stats.write_us + stats.commit_us) / 1000);
     m_transactions++;
     m_changes += changes;
     m_last_gtid = m_trx.gtid;
@@ -1644,6 +1688,11 @@ bool BinlogReader::commit_pending(std::string *err) {
   crash_point("duckdb_crash_batch_committed");
   {
     std::lock_guard<std::mutex> lk(m_mutex);
+    m_time_write_us += stats.write_us;
+    m_time_commit_us += stats.commit_us;
+    m_last_batch = std::to_string(m_batch.transactions) + "," +
+                   std::to_string(m_batch.rows) + "," +
+                   std::to_string((stats.write_us + stats.commit_us) / 1000);
     if (m_batch.transactions > 0) m_batches++;
     m_rows_written += stats.deleted + stats.archived + stats.inserted;
     m_archived_rows += stats.archived_rows;

@@ -80,6 +80,15 @@ struct Batch {
   void clear();
 };
 
+/** Microseconds since started (DWL#11 11a timings). */
+inline unsigned long long elapsed_micros(
+    std::chrono::steady_clock::time_point started) {
+  return static_cast<unsigned long long>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - started)
+          .count());
+}
+
 struct CommitStats {
   unsigned long long deleted{0};
   unsigned long long archived{0};
@@ -87,6 +96,10 @@ struct CommitStats {
   /** Rows kept as archived rows (DWL#5): archive marks on existing rows plus
       archived rows inserted (inserted and purged in the same batch). */
   unsigned long long archived_rows{0};
+  /** Time in DuckDB (DWL#11 11a), microseconds: deletes, archive marks and
+      appends (write_us); the applied position and COMMIT (commit_us). */
+  unsigned long long write_us{0};
+  unsigned long long commit_us{0};
 };
 
 /** Creates lake.__mysql.applied_position. */

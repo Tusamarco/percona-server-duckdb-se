@@ -380,11 +380,11 @@ panels += [
         desc="Rows of loaded tables decoded, changes after collapsing per "
              "primary key, rows written to DuckDB."),
     timeseries("Batches", [
-        target(f"sum({rate('duckdb_apply_batches')})", "batches (DuckLake commits)"),
+        target(f"sum({rate('duckdb_apply_batches')})", "batches (DuckDB commits)"),
         target(f"sum({rate('duckdb_apply_large_transactions')})", "large transactions"),
         target(f"sum({rate('duckdb_apply_pieces')})", "pieces")],
         16, y, w=8, unit="ops",
-        desc="One DuckLake commit per batch; large transactions are applied "
+        desc="One DuckDB commit per batch; large transactions are applied "
              "in pieces (duckdb_apply_batch_max_rows)."),
 ]
 y += 8
@@ -399,6 +399,30 @@ panels += [
         12, y, unit="bytes",
         desc="duckdb_apply_lag_bytes: binary log not yet applied, across "
              "files (it does not drop when a file rotates)."),
+]
+y += 8
+# DWL#11 11a: where the applier's time goes.
+panels += [
+    timeseries("Applier busy time (share of each second)", [
+        target(f"sum({rate('duckdb_apply_time_read_us')}) / 1e6", "read and decode"),
+        target(f"sum({rate('duckdb_apply_time_write_us')}) / 1e6", "write in DuckDB"),
+        target(f"sum({rate('duckdb_apply_time_commit_us')}) / 1e6", "commit"),
+        target(f"sum({rate('duckdb_apply_time_refresh_us')}) / 1e6", "refresh after DDL")],
+        0, y, unit="percentunit", stack=True,
+        desc="duckdb_apply_time_*_us per second: the share of time the "
+             "single applier thread spends reading and decoding the binary "
+             "log, writing batches in DuckDB, committing, refreshing copies "
+             "after DDL. Near 100% the applier is saturated and the lag "
+             "grows; the largest part says what to tune (DWL-11)."),
+    timeseries("Time per batch (ms)", [
+        target(f"sum({rate('duckdb_apply_time_write_us')}) / "
+               f"sum({rate('duckdb_apply_batches')}) / 1000", "write"),
+        target(f"sum({rate('duckdb_apply_time_commit_us')}) / "
+               f"sum({rate('duckdb_apply_batches')}) / 1000", "commit")],
+        12, y, unit="ms",
+        desc="Average milliseconds per batch in DuckDB: writing (deletes, "
+             "archive marks, appends; grows with the table size through the "
+             "search of the batch's keys) and the COMMIT."),
 ]
 y += 8
 

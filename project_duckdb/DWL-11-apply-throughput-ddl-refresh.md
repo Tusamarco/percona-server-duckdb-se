@@ -71,9 +71,156 @@ of a reading pass, behind the applied position (status only; fixed
   extended with a catch-up phase that replays the table's changes from the
   binary log since the rebuild started.
 
-## Low Level Design
+## Low Level Design (design note for Marco's review, 2026-12-13)
 
-To write when the work starts (design note for Marco's review first).
+What the code does today: one reader thread reads, decodes and applies;
+a batch commits at `duckdb_apply_batch_max_trx` / `_rows` / `_delay_ms`.
+A DDL on a table with a copy makes the reader itself run SECONDARY_LOAD
+(`refresh_copy()`, internal session) and wait: every table waits for
+that one table to be rebuilt. The status variables count batches, rows
+and lag, but do not say where a batch spends its time.
+
+### 11a: where the time goes (requirement 1)
+
+- Status variables, cumulative microseconds and the last batch:
+  `duckdb_apply_time_read_us` (reading and decoding events),
+  `duckdb_apply_time_write_us` (deletes and appends in DuckDB),
+  `duckdb_apply_time_commit_us` (the DuckDB COMMIT),
+  `duckdb_apply_last_batch` (transactions, rows, milliseconds); the
+  highest lag is computed by the sampler (see "As implemented").
+- A script in `perf/` that samples them every second during a load and
+  writes CSV (for PMM-free runs), and a run procedure for sysbench
+  oltp_write_only and sysbench-tpcc next to the reports.
+- Marco runs it on thebeast on a release build (rebuilt on 9.7.4 first).
+  The profile decides 11e.
+
+### 11b: batches that follow the backlog (requirement 2)
+
+- When the applier is behind (lag above `duckdb_apply_batch_max_delay_ms`),
+  a batch closes on size only, and its size limits double up to a cap
+  (`duckdb_apply_batch_max_rows` x 16, memory permitting), and come back
+  to the configured value when it has caught up. Caught up, nothing
+  changes: small batches, low delay.
+- Defaults reviewed from 11a's numbers (2026-12-07: the defaults fell
+  behind at 64 threads; 50,000 / 5,000,000 / 5000 kept up at 512).
+- MTR: the size grows behind and returns caught up (debug point holding
+  the reader).
+
+### 11c: refresh after DDL without stopping the other tables (requirement 4)
+
+- The reader hands the refresh to a worker thread (internal session) and
+  goes on with the other tables. The table is REFRESHING; its row events
+  read meanwhile are kept in memory (a DuckDB temporary table beyond a
+  limit), not applied.
+- The worker's load records its position P (as today). When it is done,
+  the reader drops the kept events before P (the load has them) and
+  applies the ones after P, then the table is LOADED again.
+- Crash during a refresh: the refresh is recorded as pending in the same
+  DuckDB transaction as the batch that moves past the DDL, so after a
+  restart it runs again from InnoDB; the kept events are not needed
+  (the new load contains them).
+- The swap (T2 of the load) still takes the apply mutex, between two
+  batches.
+- Queries on a REFRESHING table: today they run on InnoDB only because
+  the blocked reader makes the freshness wait time out. With the reader
+  going on, the wait would pass while the copy still has the old
+  structure and misses the kept events, so 11c adds an explicit check:
+  a refusal `table_refreshing` (LIVE: InnoDB answers; FULL: it waits for
+  the refresh up to the wait timeout, then fails).
+- MTR: a DDL on a table held in its refresh (debug point) while another
+  table receives changes: those changes are visible in DuckDB during the
+  refresh; after it, both copies equal InnoDB (`duckdb_check_copy`);
+  plus a crash point in the middle of the refresh.
+
+### 11d: DDL applied in place (requirement 5)
+
+- Applied with DuckDB's ALTER, without a reload, when the result is
+  exactly what InnoDB has: ADD COLUMN (NULL or a constant default the
+  load's conversion turns into the same value; also for archived rows of
+  a history copy), DROP COLUMN, RENAME COLUMN, a changed default,
+  ADD / DROP of a secondary index (nothing to do in DuckDB). Weight
+  columns follow their column.
+- Anything else (type changes, a new primary key, a collation change,
+  generated columns, a non-constant default) refreshes as today.
+- The decision is made from the table definitions before and after
+  (the data dictionary), not by parsing the statement.
+- MTR: each in-place case, `duckdb_check_copy` identical, the refresh
+  counter unchanged; history copies keep their archived rows.
+
+### 11e: parallel decode (requirement 3)
+
+Only if 11a shows the reader as the limit (on 2026-12-07 it was not).
+Otherwise recorded as measured and not needed, with the numbers.
+
+### 11f: lag per table (requirement 6)
+
+`INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS`: the applier's lag
+for a LOADED table, the time since its DDL for a REFRESHING one.
+
+### Order and tests
+
+11a first (Marco measures meanwhile), then 11d, 11c, 11b (with the
+numbers), 11f, 11e decided last. Each step runs its own MTR tests and
+the tests that mention what it changes; the full suite at the end.
+
+### Points for Marco
+
+1. Lag targets: **decided (Marco, 2026-12-13): measure first**; the
+   targets are set from 11a's numbers.
+2. 11c keeps a refreshing table's events in memory, then a DuckDB
+   temporary table: accepted, or should the reader rather stop at the
+   table's first event and wait (simpler, smaller gain)? Either way the
+   table is still reloaded from InnoDB: 11c only lets the other tables go
+   on during the reload; the kept events after the load's position are
+   re-applied, the ones before it dropped. Avoiding the reload is 11d
+   (DDL applied in place), for the DDL DuckDB can apply exactly. Open.
+3. thebeast: **decided (Marco, 2026-12-13): Marco runs the measurements
+   there**; Clio provides the status variables, the sampling script and
+   the run procedure (11a), and reads the CSV results.
+
+## As implemented
+
+### 11a (2026-12-13, branch `duckdb-beta-dwl11`)
+
+Status variables: `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`,
+`_refresh_us` (microseconds since the applier started; reading excludes
+the writes, commits and refreshes that happen inside a reading pass; the
+pieces of a large transaction count as writes when written) and
+`duckdb_apply_last_batch` (`transactions,rows,milliseconds`). MTR
+`apply_timings`.
+
+Changed from the design note: no `duckdb_apply_max_lag_seconds`. A
+highest-ever value is filled by the catch-up after every restart (58 s in
+the MTR test, the transactions written while the server was prepared) and
+cannot be reset, so it says nothing about a run. The sampler computes max
+and percentiles from the lag samples of the run instead.
+
+`perf/apply_sample.sh` samples every second into CSV and prints the
+summary (lag max / p50 / p95 / p99, transactions and rows per second,
+batches, the applier's busy time split into read / write / commit /
+refresh, write and commit per batch); `--summary file.csv` prints it
+again. PMM: `mysqld_exporter` collects the new counters with no
+change; the dashboard (`monitoring/make_dashboard.py`) has two new panels
+in "Binlog applier": the applier's busy time by part, and write / commit
+milliseconds per batch.
+
+Run procedure (Marco, thebeast, release build rebuilt on 9.7.4 with
+DuckDB v2.0.1):
+
+1. Load the copies (sysbench-tpcc `duckdb_load`, or windmills_htap).
+2. Start the sampler: `MYSQL="mysql -h ... -u ... -p..." DURATION=900
+   OUT=tpcc-64-default.csv project_duckdb/perf/apply_sample.sh`.
+3. Start the load for the same duration: sysbench-tpcc 64 threads (14
+   analytic) with the default batch limits; then again with 512 threads;
+   then both with 50,000 / 5,000,000 / 5000.
+4. Keep the CSV files and summaries in `perf/` (`results-<date>-apply-*`).
+
+First run on a debug build (throwaway instance, windmills_htap small set,
+4 writers, 50 s, default limits): lag p50 1.05 s, p99 2.08 s, max 2.30 s;
+75 transactions/s; applier busy 38 % of the time, of it read 25 %, write
+67 %, commit 8 %; per batch write 364 ms, commit 42 ms. Not a measurement
+(debug build, HDD): it shows that the sampler works and that the writes
+(the search of the batch's keys, DWL-24) are the first thing to look at.
 
 ## Test Plan
 

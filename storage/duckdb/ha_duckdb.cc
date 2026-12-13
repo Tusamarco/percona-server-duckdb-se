@@ -853,6 +853,23 @@ int show_lag_seconds(THD *, SHOW_VAR *var, char *buff) {
   return show_text(var, buff, text);
 }
 
+// Where the applier's time goes (DWL#11 11a).
+int show_time_read(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_read_us);
+}
+int show_time_write(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_write_us);
+}
+int show_time_commit(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_commit_us);
+}
+int show_time_refresh(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_refresh_us);
+}
+int show_last_batch(THD *, SHOW_VAR *var, char *buff) {
+  return show_text(var, buff, safe_status().last_batch.c_str());
+}
+
 int show_lag_bytes(THD *, SHOW_VAR *var, char *buff) {
   unsigned long long bytes = 0;
   try {
@@ -1164,6 +1181,18 @@ SHOW_VAR duckdb_status_variables[] = {
     {"duckdb_apply_lag_seconds", reinterpret_cast<char *>(&show_lag_seconds),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_lag_bytes", reinterpret_cast<char *>(&show_lag_bytes),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_read_us", reinterpret_cast<char *>(&show_time_read),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_write_us", reinterpret_cast<char *>(&show_time_write),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_commit_us",
+     reinterpret_cast<char *>(&show_time_commit), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_refresh_us",
+     reinterpret_cast<char *>(&show_time_refresh), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_last_batch", reinterpret_cast<char *>(&show_last_batch),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_memory_used_bytes", reinterpret_cast<char *>(&show_memory_used),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},

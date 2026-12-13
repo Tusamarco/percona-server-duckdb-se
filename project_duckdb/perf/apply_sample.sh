@@ -1,0 +1,89 @@
+#!/bin/bash
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#11 step 11a: samples the binlog applier every INTERVAL seconds while a
+# write load runs, writes one CSV line per sample, and at the end (DURATION
+# reached, or Ctrl-C) prints a summary: lag (max, p50, p95, p99), applied
+# transactions and rows per second, batches, and where the applier's time
+# went (reading and decoding, writing in DuckDB, COMMIT, refresh after DDL).
+#
+# usage: MYSQL="mysql -h host -P 3306 -u dba -pSECRET" \
+#        DURATION=600 INTERVAL=1 OUT=apply-run1.csv ./apply_sample.sh
+#        ./apply_sample.sh --summary apply-run1.csv   (the summary again)
+# The user needs to read performance_schema.global_status.
+INTERVAL=${INTERVAL:-1}
+DURATION=${DURATION:-0}   # 0: until Ctrl-C
+OUT=${OUT:-apply-$(date +%Y%m%d-%H%M%S).csv}
+
+VARS="duckdb_apply_lag_seconds duckdb_apply_lag_bytes duckdb_apply_transactions_read
+duckdb_apply_rows_written duckdb_apply_batches duckdb_apply_time_read_us
+duckdb_apply_time_write_us duckdb_apply_time_commit_us duckdb_apply_time_refresh_us
+duckdb_apply_reader_state_code duckdb_memory_used_bytes duckdb_apply_last_batch"
+IN=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
+# One query per sample, the values in the order of VARS.
+ORDER=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
+QUERY="SELECT GROUP_CONCAT(VARIABLE_VALUE ORDER BY FIELD(VARIABLE_NAME, $ORDER) SEPARATOR '|')
+       FROM performance_schema.global_status WHERE VARIABLE_NAME IN ($IN)"
+
+
+summary() {
+  awk -F, 'NR == 2 { first = $0 }
+           NR > 1  { n++; lag[n] = $2; if ($2 > max) max = $2; last = $0 }
+           END {
+             if (n < 2) { print "not enough samples"; exit }
+             split(first, a, ","); split(last, b, ",")
+             secs = b[1] - a[1]; if (secs <= 0) secs = 1
+             # Sort the lag samples for the percentiles.
+             for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++)
+               if (lag[j] < lag[i]) { t = lag[i]; lag[i] = lag[j]; lag[j] = t }
+             p50 = lag[int(n * 0.50 + 0.5) > 0 ? int(n * 0.50 + 0.5) : 1]
+             p95 = lag[int(n * 0.95 + 0.5) > 0 ? int(n * 0.95 + 0.5) : 1]
+             p99 = lag[int(n * 0.99 + 0.5) > 0 ? int(n * 0.99 + 0.5) : 1]
+             trx = b[4] - a[4]; rows = b[5] - a[5]; batches = b[6] - a[6]
+             rd = b[7] - a[7]; wr = b[8] - a[8]; cm = b[9] - a[9]; rf = b[10] - a[10]
+             busy = rd + wr + cm + rf; if (busy <= 0) busy = 1
+             printf "samples %d over %d s\n", n, secs
+             printf "lag seconds: max %.3f  p50 %.3f  p95 %.3f  p99 %.3f\n", max, p50, p95, p99
+             printf "applied: %.0f transactions/s, %.0f rows/s, %d batches (%.1f transactions per batch)\n",
+                    trx / secs, rows / secs, batches, (batches > 0 ? trx / batches : 0)
+             printf "applier busy %.1f%% of the time: read %.1f%%  write %.1f%%  commit %.1f%%  refresh %.1f%%\n",
+                    100 * busy / (secs * 1e6), 100 * rd / busy, 100 * wr / busy, 100 * cm / busy, 100 * rf / busy
+             if (batches > 0)
+               printf "per batch: write %.1f ms, commit %.1f ms\n", wr / batches / 1000, cm / batches / 1000
+           }' "$OUT"
+}
+if [ "${1:-}" = "--summary" ]; then
+  OUT=${2:?the CSV file}
+  summary
+  exit 0
+fi
+: "${MYSQL:?set MYSQL to the mysql command with connection options}"
+trap 'echo; summary; exit 0' INT TERM
+echo "time,lag_seconds,lag_bytes,transactions_read,rows_written,batches,time_read_us,time_write_us,time_commit_us,time_refresh_us,state_code,memory_used_bytes,last_batch_trx,last_batch_rows,last_batch_ms" > "$OUT"
+
+echo "sampling every ${INTERVAL}s into $OUT$( [ "$DURATION" -gt 0 ] && echo " for ${DURATION}s"), Ctrl-C to stop"
+start=$(date +%s)
+while :; do
+  now=$(date +%s)
+  if [ "$DURATION" -gt 0 ] && [ $((now - start)) -ge "$DURATION" ]; then break; fi
+  row=$($MYSQL -N -B -e "$QUERY" 2>/dev/null)
+  if [ -n "$row" ]; then
+    # last_batch is "trx,rows,ms": three CSV columns.
+    echo "$now,$(echo "$row" | tr '|' ',')" >> "$OUT"
+  fi
+  sleep "$INTERVAL"
+done
+summary

@@ -89,6 +89,15 @@ class BinlogReader {
         the reader thread (no DuckDB call on the session that asks). */
     unsigned long long memory_used{0};
     unsigned long long temp_storage{0};
+    /** Where the applier's time goes (DWL#11 11a), microseconds since it
+        started: reading and decoding events, writing batches in DuckDB,
+        the applied position and COMMIT, refreshes after DDL. */
+    unsigned long long time_read_us{0};
+    unsigned long long time_write_us{0};
+    unsigned long long time_commit_us{0};
+    unsigned long long time_refresh_us{0};
+    /** The last committed batch: "transactions,rows,milliseconds". */
+    std::string last_batch;
   };
 
   static BinlogReader &instance();
@@ -294,6 +303,14 @@ class BinlogReader {
   unsigned long long m_ddl_deferred{0};
   unsigned long long m_archived_rows{0};
   unsigned long long m_purge_transactions{0};
+  // DWL#11 11a timings (under m_mutex), see Status.
+  unsigned long long m_time_read_us{0};
+  unsigned long long m_time_write_us{0};
+  unsigned long long m_time_commit_us{0};
+  unsigned long long m_time_refresh_us{0};
+  std::string m_last_batch;
+  // The lag now (m_mutex held), as Status::lag_seconds.
+  double lag_locked() const;
   BinlogPos m_applied;  // last committed (applied) position
   std::string m_applied_gtid;
   // Lag (under m_mutex): local commit time of the oldest transaction in the

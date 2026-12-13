@@ -1,0 +1,27 @@
+CREATE TABLE tm (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO tm VALUES (1, 1);
+ALTER TABLE tm SECONDARY_LOAD;
+# One transaction of three rows: one batch
+INSERT INTO tm VALUES (2, 2), (3, 3), (4, 4);
+last_batch_1_trx_3_rows	write_grew	commit_grew	read_grew
+1	1	1	1
+# The reader held for two seconds: the lag shows it, then returns to 0
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO tm VALUES (5, 5);
+INSERT INTO tm VALUES (6, 6);
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+lag_while_held	caught_up
+1	1
+# A refresh after DDL is counted on its own
+ALTER TABLE tm ADD COLUMN w INT;
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v, w FROM tm ORDER BY id;
+id	v	w
+1	1	NULL
+2	2	NULL
+3	3	NULL
+4	4	NULL
+5	5	NULL
+6	6	NULL
+SET SESSION use_secondary_engine = ON;
+DROP TABLE tm;

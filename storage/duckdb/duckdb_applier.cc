@@ -422,6 +422,7 @@ bool OpenTransaction::begin(Lake::Connection &con, std::string *err) {
 bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
                             bool debug_log, std::string *err) {
   CommitStats local;
+  const auto started = std::chrono::steady_clock::now();
   if (con.execute(
           [&](duckdb_connection c, std::string *e) {
             for (const auto &[key, bt] : tables) {
@@ -464,12 +465,14 @@ bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
   m_stats.archived += local.archived;
   m_stats.inserted += local.inserted;
   m_stats.archived_rows += local.archived_rows;
+  m_stats.write_us += elapsed_micros(started);
   return false;
 }
 
 bool OpenTransaction::commit(Lake::Connection &con, const BinlogPos &end,
                              const std::string &gtid, CommitStats *stats,
                              std::string *err) {
+  const auto started = std::chrono::steady_clock::now();
   if (con.execute(
           [&](duckdb_connection c, std::string *e) {
             return crash_point("duckdb_crash_batch_written") ||
@@ -485,6 +488,8 @@ bool OpenTransaction::commit(Lake::Connection &con, const BinlogPos &end,
   stats->archived += m_stats.archived;
   stats->inserted += m_stats.inserted;
   stats->archived_rows += m_stats.archived_rows;
+  stats->write_us += m_stats.write_us;
+  stats->commit_us += elapsed_micros(started);
   m_stats = CommitStats();
   m_lock.unlock();
   return false;

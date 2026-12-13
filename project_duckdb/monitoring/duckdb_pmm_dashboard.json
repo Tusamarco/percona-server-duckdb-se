@@ -2224,7 +2224,7 @@
       "id": 35,
       "type": "timeseries",
       "title": "Batches",
-      "description": "One DuckLake commit per batch; large transactions are applied in pieces (duckdb_apply_batch_max_rows).",
+      "description": "One DuckDB commit per batch; large transactions are applied in pieces (duckdb_apply_batch_max_rows).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2242,7 +2242,7 @@
             "uid": "${datasource}"
           },
           "expr": "sum(rate(mysql_global_status_duckdb_apply_batches{service_name=~\"$service_name\"}[$__rate_interval]))",
-          "legendFormat": "batches (DuckLake commits)",
+          "legendFormat": "batches (DuckDB commits)",
           "refId": "A"
         },
         {
@@ -2417,19 +2417,173 @@
     },
     {
       "id": 38,
+      "type": "timeseries",
+      "title": "Applier busy time (share of each second)",
+      "description": "duckdb_apply_time_*_us per second: the share of time the single applier thread spends reading and decoding the binary log, writing batches in DuckDB, committing, refreshing copies after DDL. Near 100% the applier is saturated and the lag grows; the largest part says what to tune (DWL-11).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(mysql_global_status_duckdb_apply_time_read_us{service_name=~\"$service_name\"}[$__rate_interval])) / 1e6",
+          "legendFormat": "read and decode",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(mysql_global_status_duckdb_apply_time_write_us{service_name=~\"$service_name\"}[$__rate_interval])) / 1e6",
+          "legendFormat": "write in DuckDB",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(mysql_global_status_duckdb_apply_time_commit_us{service_name=~\"$service_name\"}[$__rate_interval])) / 1e6",
+          "legendFormat": "commit",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(mysql_global_status_duckdb_apply_time_refresh_us{service_name=~\"$service_name\"}[$__rate_interval])) / 1e6",
+          "legendFormat": "refresh after DDL",
+          "refId": "D"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "stacking": {
+              "mode": "normal"
+            },
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 39,
+      "type": "timeseries",
+      "title": "Time per batch (ms)",
+      "description": "Average milliseconds per batch in DuckDB: writing (deletes, archive marks, appends; grows with the table size through the search of the batch's keys) and the COMMIT.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(mysql_global_status_duckdb_apply_time_write_us{service_name=~\"$service_name\"}[$__rate_interval])) / sum(rate(mysql_global_status_duckdb_apply_batches{service_name=~\"$service_name\"}[$__rate_interval])) / 1000",
+          "legendFormat": "write",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(mysql_global_status_duckdb_apply_time_commit_us{service_name=~\"$service_name\"}[$__rate_interval])) / sum(rate(mysql_global_status_duckdb_apply_batches{service_name=~\"$service_name\"}[$__rate_interval])) / 1000",
+          "legendFormat": "commit",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "stacking": {
+              "mode": "none"
+            },
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 40,
       "type": "row",
       "title": "History and DDL",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 72,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 39,
+      "id": 41,
       "type": "timeseries",
       "title": "History",
       "description": "Deletes in transactions tagged duckdb_avoid_purge become archived rows in DuckDB; duckdb_history_delete / _update change archived rows on request (DWL-08).",
@@ -2439,7 +2593,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 65,
+        "y": 73,
         "w": 12,
         "h": 8
       },
@@ -2524,7 +2678,7 @@
       }
     },
     {
-      "id": 40,
+      "id": 42,
       "type": "timeseries",
       "title": "DDL handled by the applier",
       "description": "Refreshes after DDL, RENAMEs followed, refreshes deferred to a later rename, failures (copy marked STALE).",
@@ -2534,7 +2688,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 65,
+        "y": 73,
         "w": 12,
         "h": 8
       },
@@ -2610,20 +2764,20 @@
       }
     },
     {
-      "id": 41,
+      "id": 43,
       "type": "row",
       "title": "Copies and progress",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 73,
+        "y": 81,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 42,
+      "id": 44,
       "type": "table",
       "title": "DuckDB copies",
       "description": "INFORMATION_SCHEMA.DUCKDB_TABLES (custom query).",
@@ -2633,7 +2787,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 74,
+        "y": 82,
         "w": 12,
         "h": 10
       },
@@ -2742,7 +2896,7 @@
       }
     },
     {
-      "id": 43,
+      "id": 45,
       "type": "bargauge",
       "title": "Refresh / load progress",
       "description": "Copies being refreshed after DDL (DUCKDB_TABLES) and loads or waits in progress (Performance Schema stages stage/duckdb/%, README.md). Rows done / InnoDB's estimate.",
@@ -2752,7 +2906,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 74,
+        "y": 82,
         "w": 12,
         "h": 10
       },
@@ -2810,20 +2964,20 @@
       }
     },
     {
-      "id": 44,
+      "id": 46,
       "type": "row",
       "title": "DuckDB engine",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 84,
+        "y": 92,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 45,
+      "id": 47,
       "type": "timeseries",
       "title": "DuckDB memory",
       "description": "duckdb_memory_used_bytes (duckdb_memory(), sampled about every 5 s) against duckdb_memory_limit.",
@@ -2833,7 +2987,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 85,
+        "y": 93,
         "w": 12,
         "h": 8
       },
@@ -2891,7 +3045,7 @@
       }
     },
     {
-      "id": 46,
+      "id": 48,
       "type": "timeseries",
       "title": "Spill to disk",
       "description": "duckdb_temp_spill_bytes: data DuckDB moved to its temporary directory (tmp/ in the lake) because of the memory limit.",
@@ -2901,7 +3055,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 85,
+        "y": 93,
         "w": 12,
         "h": 8
       },
@@ -2950,20 +3104,20 @@
       }
     },
     {
-      "id": 47,
+      "id": 49,
       "type": "row",
       "title": "Executor (threads that run DuckDB calls)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 93,
+        "y": 101,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 48,
+      "id": 50,
       "type": "timeseries",
       "title": "Executor threads",
       "description": "Busy executor threads against duckdb_executor_threads, and tasks waiting. A queue that stays above 0: raise duckdb_executor_threads.",
@@ -2973,7 +3127,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 94,
+        "y": 102,
         "w": 12,
         "h": 8
       },
@@ -3040,7 +3194,7 @@
       }
     },
     {
-      "id": 49,
+      "id": 51,
       "type": "timeseries",
       "title": "Executor tasks and waits",
       "description": "DuckDB calls run by the executor, those that waited for a free thread, and the total wait (duckdb_executor_queue_*).",
@@ -3050,7 +3204,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 94,
+        "y": 102,
         "w": 12,
         "h": 8
       },
@@ -3117,7 +3271,7 @@
       }
     },
     {
-      "id": 50,
+      "id": 52,
       "type": "timeseries",
       "title": "Query slots",
       "description": "Offloaded queries holding a slot against duckdb_max_concurrent_queries (0 means the default, max(2, cores / 4)).",
@@ -3127,7 +3281,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 102,
+        "y": 110,
         "w": 12,
         "h": 8
       },
@@ -3185,7 +3339,7 @@
       }
     },
     {
-      "id": 51,
+      "id": 53,
       "type": "timeseries",
       "title": "Query slot waits",
       "description": "Queries that waited for a slot. Many waits with little spill: raise duckdb_max_concurrent_queries; spill with waits: keep it or lower it.",
@@ -3195,7 +3349,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 102,
+        "y": 110,
         "w": 12,
         "h": 8
       },
@@ -3253,20 +3407,20 @@
       }
     },
     {
-      "id": 52,
+      "id": 54,
       "type": "row",
       "title": "Configuration",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 110,
+        "y": 118,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 53,
+      "id": 55,
       "type": "stat",
       "title": "Memory limit",
       "description": "duckdb_memory_limit (global value).",
@@ -3276,7 +3430,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3326,7 +3480,7 @@
       }
     },
     {
-      "id": 54,
+      "id": 56,
       "type": "stat",
       "title": "DuckDB threads",
       "description": "duckdb_threads (global value).",
@@ -3336,7 +3490,7 @@
       },
       "gridPos": {
         "x": 3,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3386,7 +3540,7 @@
       }
     },
     {
-      "id": 55,
+      "id": 57,
       "type": "stat",
       "title": "Executor threads",
       "description": "duckdb_executor_threads (global value).",
@@ -3396,7 +3550,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3446,7 +3600,7 @@
       }
     },
     {
-      "id": 56,
+      "id": 58,
       "type": "stat",
       "title": "Max concurrent queries",
       "description": "duckdb_max_concurrent_queries (global value).",
@@ -3456,7 +3610,7 @@
       },
       "gridPos": {
         "x": 9,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3506,7 +3660,7 @@
       }
     },
     {
-      "id": 57,
+      "id": 59,
       "type": "stat",
       "title": "Batch max trx",
       "description": "duckdb_apply_batch_max_trx (global value).",
@@ -3516,7 +3670,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3566,7 +3720,7 @@
       }
     },
     {
-      "id": 58,
+      "id": 60,
       "type": "stat",
       "title": "Batch max rows",
       "description": "duckdb_apply_batch_max_rows (global value).",
@@ -3576,7 +3730,7 @@
       },
       "gridPos": {
         "x": 15,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3626,7 +3780,7 @@
       }
     },
     {
-      "id": 59,
+      "id": 61,
       "type": "stat",
       "title": "Batch max delay",
       "description": "duckdb_apply_batch_max_delay_ms (global value).",
@@ -3636,7 +3790,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3686,7 +3840,7 @@
       }
     },
     {
-      "id": 60,
+      "id": 62,
       "type": "stat",
       "title": "Offload min rows",
       "description": "duckdb_offload_min_rows (global value).",
@@ -3696,7 +3850,7 @@
       },
       "gridPos": {
         "x": 21,
-        "y": 111,
+        "y": 119,
         "w": 3,
         "h": 3
       },
@@ -3746,7 +3900,7 @@
       }
     },
     {
-      "id": 61,
+      "id": 63,
       "type": "stat",
       "title": "Wait timeout",
       "description": "duckdb_offload_wait_timeout_ms (global value).",
@@ -3756,7 +3910,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 114,
+        "y": 122,
         "w": 3,
         "h": 3
       },
