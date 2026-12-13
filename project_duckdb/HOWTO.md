@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-62 tests (about 1.5 hours with a debug build); see
+77 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -1580,17 +1580,38 @@ statement in the binary log:
 | Statement | What happens to the copy |
 |---|---|
 | `RENAME TABLE a TO b` (also across schemas), `ALTER TABLE a RENAME TO b` | renamed, data and history kept |
-| `ALTER TABLE ... RENAME COLUMN x TO y`, `CHANGE x y ...` | refreshed; archived rows keep their values under the new name |
-| `ALTER TABLE ... ADD/DROP/MODIFY COLUMN`, `CONVERT TO`, primary key change, `TRUNCATE`, `DROP PARTITION` | refreshed from InnoDB (archived rows kept and converted to the new types) |
+| `ALTER TABLE ... ADD COLUMN c ... DEFAULT <constant>`, `DROP COLUMN`, `RENAME COLUMN x TO y`, `CHANGE x y` or `MODIFY` that keep the type, in any combination | **changed in place** (ALTER TABLE in DuckDB, no reload; see below) |
+| `ALTER TABLE ... MODIFY/CHANGE` with another type, nullability or collation, `ADD COLUMN` with a computed value (auto_increment, `CURRENT_TIMESTAMP`, an expression, a generated column, `NOT NULL` without a default), `CONVERT TO`, primary key change, `TRUNCATE`, `DROP PARTITION` | refreshed from InnoDB (archived rows kept and converted to the new types; renamed columns keep their values) |
 | `ADD/DROP INDEX`, `COMMENT`, `ALGORITHM`, `SET DEFAULT` and other index or option changes | nothing (the rows do not change) |
 | `DROP TABLE`, `SECONDARY_ENGINE = NULL` | section 4 / 5 |
 
 ```sql
 RENAME TABLE orders TO orders_old;            -- log: DuckDB copy ... renamed to shop.orders_old
 ALTER TABLE orders_h RENAME COLUMN amount TO total;
+-- log: changed shop.orders_h in place (1 column change) ... / ... changed in place after DDL
+ALTER TABLE orders_h MODIFY total DECIMAL(14,2);
 -- log: refreshed shop.orders_h in the lake ... / ... refreshed after DDL
-SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';  -- refreshes, renames, deferred, failures
+SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';  -- in place, refreshes, renames, deferred, failures
 ```
+
+### Column changes in place
+
+A refresh reloads the whole table and pauses the applier for every table
+while it runs. A column change (DWL-11 11d) is applied to the copy with
+ALTER TABLE in DuckDB instead, in one DuckDB transaction with the registry,
+in a fraction of a second whatever the table size, when the copy allows it:
+the copy's column definitions, recorded at its load, with the statement's
+changes must give exactly the table's columns now (names, types,
+nullability, collation, ENUM / SET values, primary key). The hidden weight
+and ENUM index columns follow their column; the existing rows get the
+column's default, as InnoDB gives them; the archived rows of a history copy
+keep NULL, as a refresh gives them. Anything else is a refresh, as before:
+in particular when the applier is behind and the table has changed again
+since the statement (the refresh then brings it to the current
+definition). A copy loaded before this version has no recorded
+definitions: its first column change is a refresh, the next ones can be
+in place. `duckdb_apply_ddl_in_place` counts them; pending history
+requests on the table become final, as with a refresh (section 8).
 
 ### The statement after a DDL waits for the refresh
 
@@ -2020,7 +2041,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped (for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
 | `duckdb_apply_purge_transactions` / `duckdb_apply_archived_rows` | Tagged purge transactions on loaded tables; rows kept as archived rows. |
-| `duckdb_apply_ddl_refreshes` / `duckdb_apply_ddl_renames` / `duckdb_apply_ddl_deferred` / `duckdb_apply_ddl_failures` | Copies refreshed or renamed after DDL, refreshes deferred to a later rename, copies marked stale by a DDL. |
+| `duckdb_apply_ddl_refreshes` / `duckdb_apply_ddl_in_place` / `duckdb_apply_ddl_renames` / `duckdb_apply_ddl_deferred` / `duckdb_apply_ddl_failures` | Copies refreshed (reloaded) after DDL, column changes made in place (section 9), copies renamed, refreshes deferred to a later rename, copies marked stale by a DDL. |
 | `duckdb_applied_file` / `duckdb_applied_position` / `duckdb_applied_gtid` | Applied position: what DuckDB contains. |
 
 Counters restart at 0 when the server starts.
@@ -2066,8 +2087,9 @@ such a CHAR value then misses them).
 - The lake file does not shrink by itself: DuckDB reuses the space of
   deleted rows at checkpoints.
 - A refresh after DDL reloads the whole table and pauses the applier for all
-  tables while it runs.
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 62 tests) covers the
+  tables while it runs; column changes that keep the other columns as they
+  are change the copy in place instead (section 9).
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 77 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

@@ -61,6 +61,11 @@ const char *const *Registry::migration_sql() {
       // DWL#8 undo (2026-11-29): the table's "history_undo_days".
       "ALTER TABLE lake.__mysql.tables ADD COLUMN IF NOT EXISTS "
       "undo_days UINTEGER",
+      // DWL#11 11d (2026-12-13): the definition of each column at the load,
+      // for column changes made in place (duckdb_load.cc,
+      // column_signature()).
+      "ALTER TABLE lake.__mysql.tables ADD COLUMN IF NOT EXISTS "
+      "column_defs VARCHAR",
       nullptr};
   return statements;
 }
@@ -304,6 +309,14 @@ void Registry::set_pk_columns(const std::string &db, const std::string &table,
   std::lock_guard<std::mutex> guard(m_mutex);
   if (LoadedTable *t = live(Key(db, table)); t != nullptr)
     t->pk_columns = pk_columns;
+}
+
+void Registry::set_weight_columns(const std::string &db,
+                                  const std::string &table,
+                                  const std::string &weight_columns) {
+  std::lock_guard<std::mutex> guard(m_mutex);
+  if (LoadedTable *t = live(Key(db, table)); t != nullptr)
+    t->weight_columns = weight_columns;
 }
 
 void Registry::remove(const std::string &db, const std::string &table) {

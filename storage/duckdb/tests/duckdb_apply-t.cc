@@ -697,6 +697,56 @@ TEST(DuckdbDdl, AlterChangesRefresh) {
             "w.t");
 }
 
+// DWL#11 11d: the column clauses a statement may apply in place, in
+// statement order; any other changing clause makes it a rebuild.
+std::string ops_of(const DdlStatement &d) {
+  if (!d.in_place_candidate) return "rebuild";
+  std::string out;
+  for (const ColumnOp &op : d.column_ops) {
+    if (!out.empty()) out += ",";
+    switch (op.kind) {
+      case ColumnOp::Kind::ADD: out += "add " + op.name; break;
+      case ColumnOp::Kind::DROP: out += "drop " + op.name; break;
+      case ColumnOp::Kind::RENAME:
+        out += "rename " + op.name + ">" + op.new_name;
+        break;
+      case ColumnOp::Kind::MODIFY: out += "modify " + op.name; break;
+    }
+  }
+  return out;
+}
+
+TEST(DuckdbDdl, InPlaceCandidates) {
+  auto p = [](const char *q) { return ops_of(parse_ddl(q, "w", false)); };
+  EXPECT_EQ(p("ALTER TABLE t ADD COLUMN c INT DEFAULT 7"), "add c");
+  EXPECT_EQ(p("ALTER TABLE t ADD c VARCHAR(10) AFTER b, ALGORITHM=INSTANT"),
+            "add c");
+  EXPECT_EQ(p("ALTER TABLE t ADD `my col` INT FIRST"), "add my col");
+  EXPECT_EQ(p("ALTER TABLE t DROP COLUMN c, DROP d"), "drop c,drop d");
+  EXPECT_EQ(p("ALTER TABLE t RENAME COLUMN a TO b"), "rename a>b");
+  EXPECT_EQ(p("ALTER TABLE t MODIFY c BIGINT NOT NULL"), "modify c");
+  EXPECT_EQ(p("ALTER TABLE t CHANGE COLUMN a b INT"), "rename a>b,modify b");
+  EXPECT_EQ(p("ALTER TABLE t CHANGE a a BIGINT"), "modify a");
+  EXPECT_EQ(p("ALTER TABLE t ADD COLUMN c INT, ADD INDEX (c)"), "add c");
+  EXPECT_EQ(p("ALTER TABLE t ADD c INT, ALTER COLUMN d SET DEFAULT 1"),
+            "add c");
+  // A table rename with a column change: in place under the new name.
+  const DdlStatement r =
+      parse_ddl("ALTER TABLE t ADD c INT, RENAME TO u", "w", false);
+  EXPECT_EQ(refreshed(r), "w.u");
+  EXPECT_EQ(ops_of(r), "add c");
+  // Rebuilds.
+  EXPECT_EQ(p("ALTER TABLE t ADD (c INT, d INT)"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ADD PRIMARY KEY (a)"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t DROP PRIMARY KEY"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ADD c INT, CONVERT TO CHARACTER SET utf8mb4"),
+            "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ADD c INT, SECONDARY_ENGINE_ATTRIBUTE = '{}'"),
+            "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t DROP PARTITION p1"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ENGINE = InnoDB"), "rebuild");
+}
+
 TEST(DuckdbDdl, AlterWithoutChangeToTheCopy) {
   for (const char *q :
        {"ALTER TABLE t ADD INDEX i (a)", "ALTER TABLE t ADD UNIQUE KEY u (a)",

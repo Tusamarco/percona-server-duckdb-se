@@ -936,6 +936,9 @@ int show_pieces(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().pieces);
 }
 
+int show_ddl_in_place(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().ddl_in_place);
+}
 int show_ddl_refreshes(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().ddl_refreshes);
 }
@@ -1143,6 +1146,8 @@ SHOW_VAR duckdb_status_variables[] = {
     {"duckdb_apply_ddl_refreshes",
      reinterpret_cast<char *>(&show_ddl_refreshes), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_ddl_in_place", reinterpret_cast<char *>(&show_ddl_in_place),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_ddl_renames", reinterpret_cast<char *>(&show_ddl_renames),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_ddl_failures",

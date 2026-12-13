@@ -70,6 +70,8 @@ class BinlogReader {
     unsigned long long large_transactions{0};
     unsigned long long pieces{0};
     unsigned long long ddl_refreshes{0};
+    /** DDL applied to a copy in place, without a rebuild (DWL#11 11d). */
+    unsigned long long ddl_in_place{0};
     unsigned long long ddl_renames{0};
     unsigned long long ddl_failures{0};
     unsigned long long ddl_deferred{0};
@@ -227,7 +229,8 @@ class BinlogReader {
                   std::string *err);
   /** Refreshes one copy after DDL; deferred if the table was renamed. */
   void refresh_copy(const TableName &t, const ColumnRenames &ddl_renames,
-                    bool attribute_only = false);
+                    bool attribute_only = false,
+                    const ColumnOps *in_place_ops = nullptr);
   /** A copy that could not follow a DDL: stale, error log, counter. */
   void ddl_failed(const TableName &t, const std::string &why);
   /** A compressed transaction: its inner events, decompressed. */
@@ -298,6 +301,7 @@ class BinlogReader {
   unsigned long long m_large_transactions{0};
   unsigned long long m_pieces{0};
   unsigned long long m_ddl_refreshes{0};
+  unsigned long long m_ddl_in_place{0};
   unsigned long long m_ddl_renames{0};
   unsigned long long m_ddl_failures{0};
   unsigned long long m_ddl_deferred{0};

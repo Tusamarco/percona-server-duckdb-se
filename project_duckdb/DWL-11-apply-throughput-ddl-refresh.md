@@ -134,18 +134,51 @@ and lag, but do not say where a batch spends its time.
 
 ### 11d: DDL applied in place (requirement 5)
 
-- Applied with DuckDB's ALTER, without a reload, when the result is
-  exactly what InnoDB has: ADD COLUMN (NULL or a constant default the
-  load's conversion turns into the same value; also for archived rows of
-  a history copy), DROP COLUMN, RENAME COLUMN, a changed default,
-  ADD / DROP of a secondary index (nothing to do in DuckDB). Weight
-  columns follow their column.
-- Anything else (type changes, a new primary key, a collation change,
-  generated columns, a non-constant default) refreshes as today.
-- The decision is made from the table definitions before and after
-  (the data dictionary), not by parsing the statement.
-- MTR: each in-place case, `duckdb_check_copy` identical, the refresh
-  counter unchanged; history copies keep their archived rows.
+Revised 2026-12-13 (first version: decided from the table definitions
+before and after). The applier maps each row event to the copy's columns
+by name and stops if a copy column is missing from the event
+(`map_columns()`), so the copy must change **one statement at a time, at
+the statement's position in the binary log**. Comparing the copy with
+the current MySQL definition breaks when the reader is behind: after
+`ADD COLUMN a`, inserts, `ADD COLUMN b`, the current definition already
+has `b` when the reader meets the first ALTER, and the inserts in between
+(without `b`) would stop the applier.
+
+So:
+
+- The parser (`parse_ddl()`, which already finds column renames and
+  skips index-only changes) classifies each clause of an ALTER TABLE:
+  `ADD [COLUMN] c ...`, `DROP [COLUMN] c`, `RENAME COLUMN a TO b`,
+  `ALTER [COLUMN] c SET DEFAULT / DROP DEFAULT`, index clauses. A
+  statement with any other clause refreshes, as today.
+- The decision is taken where the table is open (the internal
+  SECONDARY_LOAD, flagged "in place", as the consistency check is), under
+  its metadata lock: **the in-place change is applied only if the copy
+  with this statement's change equals the current MySQL definition**
+  (names, types, collations, defaults). Otherwise (a later DDL already
+  changed the table, the reader being behind) it refreshes, as today. The
+  type and default of an added column come from the open table, valid
+  because nothing else has changed it.
+- Applied in DuckDB in one transaction with the registry update: ADD
+  COLUMN with the default the load's conversion gives (NULL, or a
+  constant: the value MySQL gives the existing rows; also the archived
+  rows of a history copy), DROP COLUMN, RENAME COLUMN, SET / DROP
+  DEFAULT (nothing to change in the copy: the applier writes the values
+  of the row events). The hidden weight and ENUM index columns follow
+  their column.
+- Refreshed as today: type changes, primary key changes, collation or
+  character set changes, generated columns, a non-constant default
+  (`CURRENT_TIMESTAMP`, expressions), `ADD COLUMN ... NOT NULL` without a
+  default (MySQL fills an implicit default: possible, later), a table
+  rebuilt with a changed row format or `FORCE` (nothing to do, but it is
+  not worth a special case).
+- Column order: DuckDB adds columns at the end (after `__archived_at`);
+  the applier, the queries and the history structure check (DWL#3 3b,
+  `duckdb_load.cc`: "column order does not matter") use names. Checked.
+- MTR: each in-place case on a classic and a history copy,
+  `duckdb_check_copy` identical, `duckdb_apply_ddl_refreshes` unchanged;
+  the reader held across `ADD a` / inserts / `ADD b` (the first ALTER is
+  refreshed, nothing stops); refusal cases refresh.
 
 ### 11e: parallel decode (requirement 3)
 
@@ -173,7 +206,8 @@ the tests that mention what it changes; the full suite at the end.
    table is still reloaded from InnoDB: 11c only lets the other tables go
    on during the reload; the kept events after the load's position are
    re-applied, the ones before it dropped. Avoiding the reload is 11d
-   (DDL applied in place), for the DDL DuckDB can apply exactly. Open.
+   (DDL applied in place), for the DDL DuckDB can apply exactly.
+   **Decided (Marco, 2026-12-13): keep the events.**
 3. thebeast: **decided (Marco, 2026-12-13): Marco runs the measurements
    there**; Clio provides the status variables, the sampling script and
    the run procedure (11a), and reads the CSV results.
@@ -204,16 +238,9 @@ change; the dashboard (`monitoring/make_dashboard.py`) has two new panels
 in "Binlog applier": the applier's busy time by part, and write / commit
 milliseconds per batch.
 
-Run procedure (Marco, thebeast, release build rebuilt on 9.7.4 with
-DuckDB v2.0.1):
-
-1. Load the copies (sysbench-tpcc `duckdb_load`, or windmills_htap).
-2. Start the sampler: `MYSQL="mysql -h ... -u ... -p..." DURATION=900
-   OUT=tpcc-64-default.csv project_duckdb/perf/apply_sample.sh`.
-3. Start the load for the same duration: sysbench-tpcc 64 threads (14
-   analytic) with the default batch limits; then again with 512 threads;
-   then both with 50,000 / 5,000,000 / 5000.
-4. Keep the CSV files and summaries in `perf/` (`results-<date>-apply-*`).
+Run procedure for thebeast (Marco): `perf/DWL-11-apply-test-plan.md`
+(six runs: 64 and 512 threads, three batch sizes, one with purges; what
+to send back; how we read it).
 
 First run on a debug build (throwaway instance, windmills_htap small set,
 4 writers, 50 s, default limits): lag p50 1.05 s, p99 2.08 s, max 2.30 s;
@@ -236,3 +263,47 @@ First run on a debug build (throwaway instance, windmills_htap small set,
 - Lag target numbers (with Marco, from the beta users' workloads).
 - Which DDL can be applied in place exactly (type changes with MySQL's
   conversion rules).
+
+### 11d (2026-12-13, branch `duckdb-beta-dwl11`)
+
+As designed above, per statement:
+
+- `parse_ddl()` (`duckdb_ddl.cc`) lists the column clauses of an ALTER
+  TABLE as `ColumnOps` (ADD / DROP / RENAME / MODIFY; `CHANGE a b` is a
+  rename plus a modify) when every clause that changes the copy is one of
+  them; index and option clauses are ignored as before, anything else
+  (a parenthesized `ADD (...)`, a primary key, `CONVERT TO`, an attribute
+  change, partitions, `ENGINE`) gives no ops: a refresh. Unit test
+  `DuckdbDdl.InPlaceCandidates`.
+- The load records the definition of each column in the registry
+  (`lake.__mysql.tables.column_defs`, added by a migration): DuckDB type,
+  MySQL type as `SHOW CREATE TABLE` writes it (lengths, unsigned, ENUM /
+  SET values), nullability, auto_increment, collation, generated
+  expression (`column_signature()` in `duckdb_load.cc`).
+- The binlog reader passes the ops to the internal SECONDARY_LOAD;
+  `change_in_place()` applies them to the recorded definitions and goes
+  on only if the result equals the open table's columns and primary key
+  (names compared as MySQL does, case-insensitively). An added column must
+  have a constant default (no auto_increment, expression or
+  `CURRENT_TIMESTAMP` default, no generated column, not `NOT NULL`
+  without a default). Then, in one DuckDB transaction under the apply
+  mutex: the ALTERs (weight and ENUM index columns with their column),
+  the defaults (the default record converted by the load's own
+  `store_row()` into a one-row temporary table, then one UPDATE of the
+  live rows), the registry row (`column_defs`, `pk_columns`,
+  `weight_columns`). The load position is kept. A DuckDB error rolls back
+  and refreshes; a KILL fails as a refresh would.
+- Status variable `duckdb_apply_ddl_in_place`; log lines "changed <t> in
+  place (<n> column changes) in <s> s" and "DuckDB copy of <t> changed in
+  place after DDL". Crash point `duckdb_crash_in_place` (before COMMIT).
+- Copies loaded before 11d have no `column_defs`: their first column
+  change is a refresh, which records them.
+
+Tests: MTR `ddl_in_place` (8 statements in place with 0 refreshes, 5
+refresh cases, a history copy, the reader held behind two ALTERs);
+`crash_load` (its DDL refresh case now changes a type, so that it still
+refreshes, and a change in place killed before its commit is made again
+after the restart); `super_read_only` (the ADD COLUMN on its history
+table is now in place: refreshes 1, in place 1). Found on the way: an
+ENUM in latin1 made the registry INSERT invalid UTF-8; the signature is
+built in UTF-8 (`offload_enum` caught it).

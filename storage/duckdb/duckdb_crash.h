@@ -29,6 +29,8 @@
     duckdb_crash_load_t1          load: rows appended, before T1's COMMIT
     duckdb_crash_load_between     load: after T1, before T2
     duckdb_crash_load_t2          load: inside T2, before its COMMIT
+    duckdb_crash_in_place         column change in place (DWL#11 11d),
+                                  before its COMMIT
     duckdb_crash_history_request  history request applied, before COMMIT
 
   A DDL refresh runs the load: the load points cover it too.

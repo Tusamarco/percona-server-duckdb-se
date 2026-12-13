@@ -243,7 +243,13 @@ constexpr const char *kBuildSuffix = "__duckdb_build";
 
 // Refresh requests from the binlog reader (DWL#4 step 4d).
 std::mutex g_refresh_mutex;
-std::map<std::pair<std::string, std::string>, ColumnRenames> g_refresh;
+struct RefreshRequest {
+  ColumnRenames renames;
+  ColumnOps ops;  // DWL#11 11d: empty, a rebuild
+};
+std::map<std::pair<std::string, std::string>, RefreshRequest> g_refresh;
+// Refreshes done in place (DWL#11 11d), until the reader asks.
+std::set<std::pair<std::string, std::string>> g_in_place_done;
 
 // Attribute-only changes (DWL#8): ALTER TABLE ... SECONDARY_ENGINE_ATTRIBUTE
 // alone, read by the binlog reader; applied without a refresh when
@@ -266,11 +272,12 @@ bool take_attribute_update(const std::string &db, const std::string &table) {
 }
 
 bool take_refresh(const std::string &db, const std::string &table,
-                  ColumnRenames *renames) {
+                  ColumnRenames *renames, ColumnOps *ops) {
   std::lock_guard<std::mutex> guard(g_refresh_mutex);
   auto it = g_refresh.find({db, table});
   if (it == g_refresh.end()) return false;
-  *renames = std::move(it->second);
+  *renames = std::move(it->second.renames);
+  *ops = std::move(it->second.ops);
   g_refresh.erase(it);
   return true;
 }
@@ -623,7 +630,18 @@ bool compare_history_structure(
 void request_refresh(const std::string &db, const std::string &table,
                      const ColumnRenames &renames) {
   std::lock_guard<std::mutex> guard(g_refresh_mutex);
-  g_refresh[{db, table}] = renames;
+  g_refresh[{db, table}] = RefreshRequest{renames, {}};
+}
+
+void request_refresh(const std::string &db, const std::string &table,
+                     const ColumnRenames &renames, const ColumnOps &ops) {
+  std::lock_guard<std::mutex> guard(g_refresh_mutex);
+  g_refresh[{db, table}] = RefreshRequest{renames, ops};
+}
+
+bool took_in_place(const std::string &db, const std::string &table) {
+  std::lock_guard<std::mutex> guard(g_refresh_mutex);
+  return g_in_place_done.erase({db, table}) > 0;
 }
 
 void cancel_refresh(const std::string &db, const std::string &table) {
@@ -683,6 +701,49 @@ static bool apply_undo_attribute(THD *thd, const std::string &db,
 
 namespace {
 
+// The row in the fields' record as the copy holds it, into row `row` of
+// chunk: the columns (store_field), NULL for __archived_at, the weights of
+// weighted strings (from the value in its own character set), the ENUM
+// index / SET bitmask (Field_enum::val_int). Shared by the load, the
+// consistency check (DWL#10 10c) and the default of a column added in
+// place (DWL#11 11d). true on error, with *err.
+bool store_row(duckdb_data_chunk chunk, idx_t row,
+               const std::vector<Field *> &fields,
+               const std::vector<Field *> &weighted,
+               const std::vector<Field *> &indexed, bool retain_history,
+               std::string *err) {
+  for (size_t i = 0; i < fields.size() && err->empty(); i++)
+    store_field(duckdb_data_chunk_get_vector(chunk, i), row, *fields[i], err);
+  if (!err->empty()) return true;
+  if (retain_history)
+    store_null(duckdb_data_chunk_get_vector(chunk, fields.size()), row);
+  const size_t first_weight = fields.size() + (retain_history ? 1 : 0);
+  for (size_t j = 0; j < weighted.size(); j++) {
+    duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_weight + j);
+    Field *f = weighted[j];
+    if (f->is_null()) {
+      store_null(vec, row);
+      continue;
+    }
+    String buf;
+    const String *s = f->val_str(&buf);
+    const std::string w = collation_weight(f->charset(), s->ptr(), s->length());
+    duckdb_vector_assign_string_element_len(vec, row, w.data(), w.size());
+  }
+  const size_t first_index = first_weight + weighted.size();
+  for (size_t j = 0; j < indexed.size(); j++) {
+    duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_index + j);
+    Field *f = indexed[j];
+    if (f->is_null()) {
+      store_null(vec, row);
+      continue;
+    }
+    static_cast<uint64_t *>(duckdb_vector_get_data(vec))[row] =
+        static_cast<uint64_t>(f->val_int());
+  }
+  return false;
+}
+
 // Reads every row of the InnoDB table (a full scan of the table the server
 // opened) and appends it to `app` with the load's own conversions: the
 // columns (store_field), NULL for __archived_at, the weights of weighted
@@ -731,38 +792,9 @@ void append_innodb_rows(THD *thd, const TABLE &table,
       err = "interrupted";
       break;
     }
-    for (size_t i = 0; i < fields.size() && err.empty(); i++)
-      store_field(duckdb_data_chunk_get_vector(chunk, i), row, *fields[i],
-                  &err);
-    if (!err.empty()) break;
-    if (retain_history)
-      store_null(duckdb_data_chunk_get_vector(chunk, fields.size()), row);
-    // Weights from the value in its own character set.
-    const size_t first_weight = fields.size() + (retain_history ? 1 : 0);
-    for (size_t j = 0; j < weighted.size(); j++) {
-      duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_weight + j);
-      Field *f = weighted[j];
-      if (f->is_null()) {
-        store_null(vec, row);
-        continue;
-      }
-      String buf;
-      const String *s = f->val_str(&buf);
-      const std::string w = collation_weight(f->charset(), s->ptr(), s->length());
-      duckdb_vector_assign_string_element_len(vec, row, w.data(), w.size());
-    }
-    // ENUM index / SET bitmask (Field_enum::val_int).
-    const size_t first_index = first_weight + weighted.size();
-    for (size_t j = 0; j < indexed.size(); j++) {
-      duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_index + j);
-      Field *f = indexed[j];
-      if (f->is_null()) {
-        store_null(vec, row);
-        continue;
-      }
-      static_cast<uint64_t *>(duckdb_vector_get_data(vec))[row] =
-          static_cast<uint64_t>(f->val_int());
-    }
+    if (store_row(chunk, row, fields, weighted, indexed, retain_history,
+                  &err))
+      break;
     row++;
     rows++;
     if (row == capacity) {
@@ -951,6 +983,354 @@ bool run_consistency_check(THD *thd, const TABLE &table, const std::string &db,
               hist + where);
 }
 
+// DWL#11 step 11d: column changes applied to the copy in place.
+//
+// What a column of the copy depends on, as text: its DuckDB type, the MySQL
+// type (length, unsigned, ENUM / SET values), nullability (NULL to NOT NULL
+// rewrites NULLs), auto_increment (rewrites zeros), the collation, and the
+// expression of a generated column. Two equal signatures: the values of the
+// column are the same under both definitions.
+std::string column_signature(const Field &f, const std::string &duck_type) {
+  char buf[MAX_FIELD_WIDTH];
+  // In UTF-8: ENUM / SET values are converted to the string's character set
+  // (a latin1 value in a binary string is not valid UTF-8 for DuckDB).
+  String sql(buf, sizeof(buf), system_charset_info);
+  f.sql_type(sql);
+  std::string s = duck_type + "|" + std::string(sql.ptr(), sql.length()) +
+                  (f.is_nullable() ? "|null" : "|not null");
+  if ((f.auto_flags & Field::NEXT_NUMBER) != 0) s += "|auto_increment";
+  if (f.has_charset()) s += std::string("|") + f.charset()->m_coll_name;
+  if (f.is_gcol())
+    s += std::string(f.is_virtual_gcol() ? "|virtual|" : "|stored|") +
+         std::string(f.gcol_info->expr_str.str, f.gcol_info->expr_str.length);
+  return s;
+}
+
+// The registry's column_defs: name \x1f signature, entries joined by \x1e.
+constexpr char kDefSep = '\x1e';
+
+std::string join_column_defs(const std::vector<Field *> &fields,
+                             const std::vector<std::string> &signatures) {
+  std::string out;
+  for (size_t i = 0; i < fields.size(); i++) {
+    if (i > 0) out += kDefSep;
+    out += std::string(fields[i]->field_name) + kNameSep + signatures[i];
+  }
+  return out;
+}
+
+using ColumnDefs = std::vector<std::pair<std::string, std::string>>;
+
+bool split_column_defs(const std::string &joined, ColumnDefs *defs) {
+  size_t start = 0;
+  while (start < joined.size()) {
+    size_t end = joined.find(kDefSep, start);
+    if (end == std::string::npos) end = joined.size();
+    const std::string entry = joined.substr(start, end - start);
+    const size_t sep = entry.find(kNameSep);
+    if (sep == std::string::npos) return true;
+    defs->emplace_back(entry.substr(0, sep), entry.substr(sep + 1));
+    start = end + 1;
+  }
+  return false;
+}
+
+// Column names compare as MySQL compares them.
+bool same_name(const std::string &a, const std::string &b) {
+  return my_strcasecmp(system_charset_info, a.c_str(), b.c_str()) == 0;
+}
+
+template <class C, class F>
+auto find_name(C &list, const std::string &name, F name_of) {
+  return std::find_if(list.begin(), list.end(),
+                      [&](const auto &x) { return same_name(name_of(x), name); });
+}
+
+// The result of change_in_place().
+enum class InPlace { DONE, REBUILD, ERROR };
+
+// A column change of one ALTER TABLE (ADD / DROP / RENAME / MODIFY COLUMN,
+// parsed by the binlog reader) applied to the copy with ALTER TABLE instead
+// of a rebuild. The copy is as of the statement (the reader applies the
+// binary log in order), the table as of now (we run under the load's
+// metadata lock): we change in place only if the copy's column definitions,
+// recorded at its load (column_defs), with this statement's changes give
+// exactly the table's columns and primary key now. Anything else (a later
+// DDL, a column whose existing rows MySQL computes: auto_increment, an
+// expression default, a generated column; a copy loaded before 11d without
+// column_defs) is a rebuild, as before 11d. The load position is kept: the
+// changes after the statement in the binary log are still to apply.
+InPlace change_in_place(THD *thd, const TABLE &table, const std::string &db,
+                        const std::string &name, const ColumnOps &ops,
+                        const std::vector<Field *> &fields,
+                        const std::vector<std::string> &signatures,
+                        const std::vector<std::string> &pk_names,
+                        const std::string &weight_names, std::string *err) {
+  const auto start = std::chrono::steady_clock::now();
+  const std::string full = db + "." + name;
+  auto con = Lake::instance().connect(thd, err);
+  if (!con) return InPlace::ERROR;
+  std::string stored_defs, stored_pk;
+  const std::string where = registry_where(db, name);
+  if (con->query_value("SELECT coalesce(column_defs, '') FROM "
+                       "lake.__mysql.tables" + where,
+                       &stored_defs, err) ||
+      con->query_value("SELECT coalesce(pk_columns, '') FROM "
+                       "lake.__mysql.tables" + where,
+                       &stored_pk, err))
+    return InPlace::ERROR;
+  ColumnDefs copy;
+  if (stored_defs.empty() || stored_pk.empty() ||
+      split_column_defs(stored_defs, &copy))
+    return InPlace::REBUILD;
+  std::vector<std::string> pk = split_names(stored_pk);
+  auto by_first = [](const auto &p) -> const std::string & { return p.first; };
+  auto by_name = [](Field *f) { return std::string(f->field_name); };
+
+  // The statement's changes on the copy's definitions.
+  std::vector<Field *> added;
+  for (const ColumnOp &op : ops) {
+    switch (op.kind) {
+      case ColumnOp::Kind::ADD: {
+        if (find_name(copy, op.name, by_first) != copy.end())
+          return InPlace::REBUILD;
+        auto f = find_name(fields, op.name, by_name);
+        if (f == fields.end()) return InPlace::REBUILD;
+        // Values MySQL computes for the existing rows, or an implicit
+        // default: rebuilt from InnoDB.
+        if ((*f)->is_gcol() || ((*f)->auto_flags & Field::NEXT_NUMBER) != 0 ||
+            (*f)->is_flag_set(NO_DEFAULT_VALUE_FLAG) ||
+            (*f)->has_insert_default_general_value_expression() ||
+            (*f)->has_insert_default_datetime_value_expression())
+          return InPlace::REBUILD;
+        copy.emplace_back((*f)->field_name,
+                          signatures[f - fields.begin()]);
+        added.push_back(*f);
+        break;
+      }
+      case ColumnOp::Kind::DROP: {
+        auto c = find_name(copy, op.name, by_first);
+        if (c == copy.end()) return InPlace::REBUILD;
+        copy.erase(c);
+        break;
+      }
+      case ColumnOp::Kind::RENAME: {
+        auto c = find_name(copy, op.name, by_first);
+        if (c == copy.end()) return InPlace::REBUILD;
+        auto clash = find_name(copy, op.new_name, by_first);
+        if (clash != copy.end() && clash != c) return InPlace::REBUILD;
+        for (std::string &k : pk)
+          if (same_name(k, op.name)) k = op.new_name;
+        c->first = op.new_name;
+        break;
+      }
+      case ColumnOp::Kind::MODIFY:
+        break;  // the comparison below decides
+    }
+  }
+  // The result must be the table now: same names, same signatures, same
+  // primary key.
+  if (copy.size() != fields.size() || pk.size() != pk_names.size())
+    return InPlace::REBUILD;
+  for (size_t i = 0; i < fields.size(); i++) {
+    auto c = find_name(copy, fields[i]->field_name, by_first);
+    if (c == copy.end() || c->second != signatures[i]) return InPlace::REBUILD;
+  }
+  for (size_t i = 0; i < pk.size(); i++)
+    if (!same_name(pk[i], pk_names[i])) return InPlace::REBUILD;
+
+  // Undo marks are not carried through a DDL (DWL#8), as in a rebuild.
+  if (history_finalize_table(db, name, "DDL", err)) {
+    *err = "cannot make the pending history requests final: " + *err;
+    return InPlace::ERROR;
+  }
+
+  // The statement on the copy, the weight and index columns with their
+  // column.
+  std::set<std::string> lake_names;
+  if (con->execute(
+          [&](duckdb_connection c, std::string *e) {
+            return lake_columns(c, db, name, &lake_names, e);
+          },
+          err))
+    return InPlace::ERROR;
+  auto in_lake = [&](const std::string &n) {
+    return std::any_of(lake_names.begin(), lake_names.end(),
+                       [&](const std::string &l) { return same_name(l, n); });
+  };
+  const std::string target = lake_table(db, name);
+  std::vector<std::string> alters;
+  std::vector<Field *> added_weighted, added_indexed;
+  for (const ColumnOp &op : ops) {
+    const std::string helpers[] = {std::string(kWeightPrefix),
+                                   std::string(kIndexPrefix)};
+    if (op.kind == ColumnOp::Kind::ADD) {
+      Field *f = *find_name(added, op.name, by_name);
+      const std::string type = duckdb_column_type(*f, err);
+      if (type.empty()) return InPlace::ERROR;
+      alters.push_back("ADD COLUMN " + quote_ident(f->field_name) + " " + type);
+      if (type == "VARCHAR" && needs_weight(f->charset())) {
+        alters.push_back("ADD COLUMN " +
+                         quote_ident(helpers[0] + f->field_name) + " BLOB");
+        added_weighted.push_back(f);
+      }
+      if (const std::string it = index_column_type(*f); !it.empty()) {
+        alters.push_back("ADD COLUMN " +
+                         quote_ident(helpers[1] + f->field_name) + " " + it);
+        added_indexed.push_back(f);
+      }
+    } else if (op.kind == ColumnOp::Kind::DROP) {
+      alters.push_back("DROP COLUMN " + quote_ident(op.name));
+      for (const std::string &h : helpers)
+        if (in_lake(h + op.name))
+          alters.push_back("DROP COLUMN " + quote_ident(h + op.name));
+    } else if (op.kind == ColumnOp::Kind::RENAME) {
+      alters.push_back("RENAME COLUMN " + quote_ident(op.name) + " TO " +
+                       quote_ident(op.new_name));
+      for (const std::string &h : helpers)
+        if (in_lake(h + op.name))
+          alters.push_back("RENAME COLUMN " + quote_ident(h + op.name) +
+                           " TO " + quote_ident(h + op.new_name));
+    }
+  }
+
+  // The existing rows get the default of an added column, as InnoDB gives
+  // them: the default record converted as the load converts a row (weights
+  // and indexes included), into a one-row temporary table. Archived rows of
+  // a history copy keep NULL, as a rebuild gives them.
+  TABLE &t = const_cast<TABLE &>(table);
+  restore_record(&t, s->default_values);
+  bool any_default = false;
+  for (Field *f : added) any_default = any_default || !f->is_null();
+  const std::string defaults = "__duckdb_in_place_defaults";
+  std::string set_list;
+  if (any_default) {
+    std::string cols;
+    std::vector<duckdb_logical_type> types;
+    auto free_types = create_scope_guard([&types] {
+      for (auto &type : types) duckdb_destroy_logical_type(&type);
+    });
+    auto add_col = [&](const std::string &n, const std::string &type,
+                       duckdb_type chunk) {
+      cols += (cols.empty() ? "" : ", ") + quote_ident(n) + " " + type;
+      set_list += (set_list.empty() ? "" : ", ") + quote_ident(n) + " = d." +
+                  quote_ident(n);
+      types.push_back(duckdb_create_logical_type(chunk));
+    };
+    for (Field *f : added)
+      add_col(f->field_name, duckdb_column_type(*f, err), chunk_type(*f));
+    for (Field *f : added_weighted)
+      add_col(std::string(kWeightPrefix) + f->field_name, "BLOB",
+              DUCKDB_TYPE_BLOB);
+    for (Field *f : added_indexed)
+      add_col(std::string(kIndexPrefix) + f->field_name,
+              index_column_type(*f), DUCKDB_TYPE_UBIGINT);
+    duckdb_data_chunk chunk =
+        duckdb_create_data_chunk(types.data(), types.size());
+    auto free_chunk =
+        create_scope_guard([&chunk] { duckdb_destroy_data_chunk(&chunk); });
+    if (store_row(chunk, 0, added, added_weighted, added_indexed, false, err))
+      return InPlace::ERROR;
+    duckdb_data_chunk_set_size(chunk, 1);
+    if (con->execute(
+            [&](duckdb_connection c, std::string *e) {
+              if (run_sql(c, "CREATE OR REPLACE TEMPORARY TABLE " +
+                                 quote_ident(defaults) + " (" + cols + ")",
+                          e))
+                return true;
+              duckdb_appender app = nullptr;
+              const bool failed =
+                  duckdb_appender_create_ext(c, "temp", "main",
+                                             defaults.c_str(),
+                                             &app) == DuckDBError ||
+                  duckdb_append_data_chunk(app, chunk) == DuckDBError ||
+                  duckdb_appender_close(app) == DuckDBError;
+              if (failed) *e = duckdb_appender_error(app);
+              duckdb_appender_destroy(&app);
+              return failed;
+            },
+            err))
+      return InPlace::ERROR;
+  }
+  auto drop_defaults = create_scope_guard([&] {
+    if (!any_default) return;
+    std::string ignored;
+    con->execute_cleanup(
+        [&](duckdb_connection c, std::string *e) {
+          return run_sql(c, "DROP TABLE IF EXISTS temp.main." +
+                                quote_ident(defaults), e);
+        },
+        &ignored);
+  });
+
+  // One DuckDB transaction under apply_mutex, like every registry writer:
+  // the statement, the defaults, the registry row. A failure leaves the copy
+  // as it was and we rebuild.
+  bool history = false;
+  {
+    TableState state;
+    if (Registry::instance().snapshot(db, name, &state))
+      history = state.retain_history;
+  }
+  std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
+  std::string fail;
+  if (con->execute(
+          [&](duckdb_connection c, std::string *e) {
+            if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
+            for (const std::string &a : alters)
+              if (run_sql(c, "ALTER TABLE " + target + " " + a, e)) return true;
+            if (!set_list.empty() &&
+                run_sql(c,
+                        "UPDATE " + target + " SET " + set_list +
+                            " FROM temp.main." + quote_ident(defaults) +
+                            " AS d" +
+                            (history ? " WHERE " + target +
+                                           ".\"__archived_at\" IS NULL"
+                                     : ""),
+                        e))
+              return true;
+            return run_sql(c,
+                           "UPDATE lake.__mysql.tables SET column_defs = " +
+                               quote_literal(
+                                   join_column_defs(fields, signatures)) +
+                               ", pk_columns = " +
+                               quote_literal(join_names(pk_names)) +
+                               ", weight_columns = " +
+                               quote_literal(weight_names) + where,
+                           e) ||
+                   crash_point("duckdb_crash_in_place") ||
+                   run_sql(c, "COMMIT", e);
+          },
+          &fail)) {
+    std::string ignored;
+    con->execute_cleanup(
+        [](duckdb_connection c, std::string *e) {
+          return run_sql(c, "ROLLBACK", e);
+        },
+        &ignored);
+    if (thd->is_killed()) {
+      *err = fail;
+      return InPlace::ERROR;
+    }
+    DUCKDB_LOG_WARNING("%s: the column change cannot be made in place (%s); "
+                       "refreshing the copy",
+                       full.c_str(), fail.c_str());
+    return InPlace::REBUILD;
+  }
+  Registry::instance().set_pk_columns(db, name, join_names(pk_names));
+  Registry::instance().set_weight_columns(db, name, weight_names);
+  {
+    std::lock_guard<std::mutex> guard(g_refresh_mutex);
+    g_in_place_done.insert({db, name});
+  }
+  const double secs =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+  DUCKDB_LOG_INFO("changed %s in place (%zu column change%s) in %.1f s",
+                  full.c_str(), ops.size(), ops.size() > 1 ? "s" : "", secs);
+  return InPlace::DONE;
+}
+
 }  // namespace
 
 bool load_table_into_lake(THD *thd, const TABLE &table) {
@@ -984,11 +1364,13 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   std::vector<Field *> indexed;  // ENUM and SET columns
   std::vector<Field *> fields;
   std::vector<std::pair<std::string, std::string>> column_types;
+  std::vector<std::string> signatures;  // DWL#11 11d, column_signature()
   std::string columns;
   for (Field **f = table.field; *f != nullptr; ++f) {
     if (!bitmap_is_set(table.read_set, (*f)->field_index())) continue;
     const std::string type = duckdb_column_type(**f, &err);
     if (type.empty()) return report(err);
+    signatures.push_back(column_signature(**f, type));
     if (!columns.empty()) columns += ", ";
     columns += quote_ident((*f)->field_name) + " " + type;
     column_types.emplace_back((*f)->field_name, type);
@@ -1060,9 +1442,10 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   if (attribute_only && existing->retain_history == retain_history)
     return apply_undo_attribute(thd, db, name, existing->undo_days,
                                 undo_days);
+  ColumnOps column_ops;  // DWL#11 11d
   const bool ddl_refresh =
       existing != nullptr &&
-      (take_refresh(db, name, &column_renames) || attribute_only);
+      (take_refresh(db, name, &column_renames, &column_ops) || attribute_only);
   std::string src_db = db, src_table = name;  // the copy replaced
   bool takeover = false;  // reattach, resync or adopt: structure must match
   bool resync = false;
@@ -1072,6 +1455,20 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
       return report("table " + full +
                     ": retain_history cannot be removed by DDL, the archived "
                     "rows would be lost");
+    // DWL#11 11d: a column change made in place when the copy allows it.
+    if (!column_ops.empty() && !attribute_only && !check_only &&
+        !existing->diverged && !existing->stale &&
+        existing->retain_history == retain_history) {
+      switch (change_in_place(thd, table, db, name, column_ops, fields,
+                              signatures, pk_names, weight_names, &err)) {
+        case InPlace::DONE:
+          return false;
+        case InPlace::ERROR:
+          return report("changing " + full + " in place failed: " + err);
+        case InPlace::REBUILD:
+          break;
+      }
+    }
   } else if (existing != nullptr) {
     // A table with its own copy: adopt_history_from no longer applies.
     if (!existing->retain_history)
@@ -1353,7 +1750,8 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                            "INSERT INTO lake.__mysql.tables (db, tbl, "
                            "retain_history, state, load_gtid_set, loaded_at, "
                            "load_binlog_file, load_binlog_pos, pk_columns, "
-                           "weight_columns, undo_days) VALUES (" +
+                           "weight_columns, undo_days, column_defs) "
+                           "VALUES (" +
                                quote_literal(db) + ", " + quote_literal(name) +
                                ", " + (retain_history ? "true" : "false") +
                                ", 'loaded', " + quote_literal(gtids) +
@@ -1362,7 +1760,10 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                                std::to_string(load_position.pos) + ", " +
                                quote_literal(join_names(pk_names)) + ", " +
                                quote_literal(weight_names) + ", " +
-                               std::to_string(undo_days) + ")",
+                               std::to_string(undo_days) + ", " +
+                               quote_literal(
+                                   join_column_defs(fields, signatures)) +
+                               ")",
                            e) ||
                    crash_point("duckdb_crash_load_t2") ||
                    run_sql(c, "COMMIT", e);

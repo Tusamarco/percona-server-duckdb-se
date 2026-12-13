@@ -47,7 +47,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `guard` | FULL scope guard, UPDATE / DELETE / TRUNCATE under FULL stopped (34); a query DuckDB cannot run (`GET_LOCK`) refused, a window function run (2026-12-04) |
 | `apply_reader_position` | The reader position inside a reading pass (debug point `duckdb_hold_reader_after_trx`): not behind the applied position (2026-12-07, found on a 64-thread TPC-C run) |
 | `i_s_tables` | INFORMATION_SCHEMA.DUCKDB_TABLES: states, RENAME, stale history copy, unload, PROCESS privilege, lake closed (35) |
-| `super_read_only` | refresh after DDL with `super_read_only=ON` (a replica), user statements refused (18) |
+| `super_read_only` | refresh after DDL and a column change in place with `super_read_only=ON` (a replica), user statements refused (18) |
 | `cached_tables` | cached secondary tables across unload / reload, duckdb_enable, DROP (27) |
 | `decimal_overflow` | DECIMAL results declared above 38 digits: run first, FALLBACK / ROUND / ERROR, ON and FORCED |
 | `foreign_keys` | tables with foreign keys: ON DELETE / ON UPDATE CASCADE, SET NULL, RESTRICT; tagged purge archives cascaded history rows |
@@ -76,7 +76,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_time_zone` | DWL-09 item 4: date functions on TIMESTAMP columns under zones with daylight saving (MET, Europe/Moscow, leap/Europe/Moscow), Japan and a fixed offset, against InnoDB, values around the transitions (2026-12-10) |
 | `apply_timings` | DWL-11 11a (debug build): `duckdb_apply_time_*_us` grow with reading, writing, committing and a refresh after DDL; `duckdb_apply_last_batch` describes the last batch; the lag while the reader is held, then 0 (2026-12-13) |
 | `crash_applier` | DWL-10 10a (debug build): mysqld killed at each step of an applier batch (read, written, position, committed) and between the pieces of a large transaction; after each restart the copy equals InnoDB and the applied position never goes back (2026-12-12) |
-| `crash_load` | DWL-10 10a (debug build): a SECONDARY_LOAD killed in its first transaction, between its two transactions and in the second: no copy, the build table dropped at the restart, the load runs again; a DDL refresh killed and completed after the restart (2026-12-12) |
+| `crash_load` | DWL-10 10a (debug build): a SECONDARY_LOAD killed in its first transaction, between its two transactions and in the second: no copy, the build table dropped at the restart, the load runs again; a DDL refresh killed and completed after the restart (2026-12-12); a column change in place killed before its commit, made again after the restart (DWL-11 11d) |
 | `crash_history` | DWL-10 10a (debug build): a tagged purge and a history request killed before their commit: archived rows and requests applied once (2026-12-12) |
 | `applier_lag` | DWL-10 10b (debug build), applier held: `duckdb_offload_wait_applied` with a timeout runs on InnoDB, FORCED refuses (`applier_behind`), FULL waits; a connection's first query sees its earlier writes (2026-12-12) |
 | `applier_gap` | DWL-10 10b: a binary log purged before the applier read it: the applier stops and names the table, queries run on InnoDB, the documented recovery gives a copy equal to InnoDB (2026-12-12) |
@@ -90,6 +90,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `binlog_safety` | writes the binary log would not carry in full refused on tables with a copy (sql_log_bin = 0, binlog_format STATEMENT / MIXED, binlog_row_image MINIMAL / NOBLOB); with the guard skipped (debug point) the applier marks the copy stale; binlog_order_commits switched OFF stops the applier (2026-11-26) |
 | `binlog_reset` | RESET BINARY LOGS AND GTIDS while copies are loaded; repoint to FIRST |
 | `ddl_wait` | T0: the statement after a DDL waits for the copy refresh, with progress; timeout and KILL |
+| `ddl_in_place` | DWL-11 11d: ADD / DROP / RENAME / CHANGE / MODIFY COLUMN changed in place (weight and ENUM index columns, defaults, a latin1 ENUM, a history copy whose archived rows keep NULL), the cases that refresh (type, NOT NULL, computed defaults), the reader held behind two ALTERs (refreshed, nothing stops); `duckdb_check_copy` after each |
 | `json_geometry` | JSON and spatial columns: load, applier (binary JSON as text), select / IS NULL / COUNT offloaded, functions refused |
 | `offload_params` | T1: prepared statement parameters, stored program and user variables |
 | `offload_exec_errors` | T2: a DuckDB error at the first chunk falls back to InnoDB (debug point) |

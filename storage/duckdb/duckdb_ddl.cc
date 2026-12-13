@@ -301,6 +301,8 @@ class Parser {
     TableName renamed_to;
     bool renamed = false;
     std::vector<std::pair<std::string, std::string>> column_renames;
+    ColumnOps ops;
+    bool other_change = false;  // a change that is not a column clause
 
     while (!at_end() && !punct(';', m_i)) {
       // One clause: [m_i, end).
@@ -312,6 +314,10 @@ class Parser {
         if (depth == 0 && (punct(',', end) || punct(';', end))) break;
         end++;
       }
+      // DWL#11 11d: every clause that changes the copy must be a column
+      // clause, else the statement rebuilds the copy.
+      if (clause_changes(end) && !classify_column(end, &ops))
+        other_change = true;
       classify(end, &change, &secondary, &renamed, &renamed_to,
                &column_renames, &attribute);
       m_i = end;
@@ -325,9 +331,78 @@ class Parser {
     if (change) {
       ddl->refresh.push_back(target);
       ddl->column_renames = std::move(column_renames);
+      ddl->in_place_candidate = !other_change && !ops.empty() && !attribute;
+      if (ddl->in_place_candidate) ddl->column_ops = std::move(ops);
     } else if (attribute) {
       ddl->attribute_only.push_back(target);
     }
+  }
+
+  // Whether the clause [m_i, end) changes the copy (as classify() decides),
+  // without touching the statement's flags.
+  bool clause_changes(size_t end) {
+    bool change = false, secondary = false, renamed = false, attribute = false;
+    TableName to;
+    std::vector<std::pair<std::string, std::string>> renames;
+    classify(end, &change, &secondary, &renamed, &to, &renames, &attribute);
+    return change;
+  }
+
+  // DWL#11 11d: a column clause at [m_i, end) appended to *ops: ADD
+  // [COLUMN] c <definition> (not the parenthesized list), DROP [COLUMN] c,
+  // RENAME COLUMN a TO b, MODIFY [COLUMN] c, CHANGE [COLUMN] a b. false
+  // for any other clause.
+  bool classify_column(size_t end, ColumnOps *ops) {
+    const size_t i = m_i;
+    auto word = [&](size_t k) {
+      return k < end && m_t[k].kind == Token::Kind::WORD ? upper(m_t[k].text)
+                                                          : std::string();
+    };
+    // A column name: an identifier that is not a keyword of another clause.
+    auto column_at = [&](size_t k, std::string *out) {
+      if (k >= end || punct('(', k)) return false;
+      const std::string w = word(k);
+      if (w == "PRIMARY" || w == "CONSTRAINT" || w == "PARTITION" ||
+          w == "INDEX" || w == "KEY" || w == "FOREIGN" || w == "CHECK" ||
+          w == "UNIQUE" || w == "FULLTEXT" || w == "SPATIAL" ||
+          w == "DEFAULT" || w == "IF")
+        return false;
+      return ident(k, out);
+    };
+    const std::string w0 = word(i);
+    const std::string w1 = word(i + 1);
+    std::string a, b;
+    if (w0 == "ADD" || w0 == "DROP") {
+      const size_t k = w1 == "COLUMN" ? i + 2 : i + 1;
+      if (!column_at(k, &a)) return false;
+      // ADD needs a definition after the name; DROP nothing more.
+      if (w0 == "ADD" && k + 1 >= end) return false;
+      if (w0 == "DROP" && k + 1 < end) return false;
+      ops->push_back({w0 == "ADD" ? ColumnOp::Kind::ADD : ColumnOp::Kind::DROP,
+                      a, ""});
+      return true;
+    }
+    if (w0 == "RENAME" && w1 == "COLUMN") {
+      if (!ident(i + 2, &a) || !kw("TO", i + 3) || !ident(i + 4, &b) ||
+          i + 5 < end)
+        return false;
+      ops->push_back({ColumnOp::Kind::RENAME, a, b});
+      return true;
+    }
+    if (w0 == "MODIFY") {
+      const size_t k = w1 == "COLUMN" ? i + 2 : i + 1;
+      if (!column_at(k, &a) || k + 1 >= end) return false;
+      ops->push_back({ColumnOp::Kind::MODIFY, a, ""});
+      return true;
+    }
+    if (w0 == "CHANGE") {
+      const size_t k = w1 == "COLUMN" ? i + 2 : i + 1;
+      if (!column_at(k, &a) || !ident(k + 1, &b) || k + 2 >= end) return false;
+      if (a != b) ops->push_back({ColumnOp::Kind::RENAME, a, b});
+      ops->push_back({ColumnOp::Kind::MODIFY, b, ""});
+      return true;
+    }
+    return false;
   }
 
   void classify(size_t end, bool *change, bool *secondary, bool *renamed,

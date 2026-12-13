@@ -38,6 +38,15 @@ namespace duckdb_se {
 */
 void request_refresh(const std::string &db, const std::string &table,
                      const ColumnRenames &renames);
+/**
+  DWL#11 11d: the refresh may change the copy in place (ops: the
+  statement's column clauses). The load applies them only if the copy with
+  them equals the table now (else it rebuilds); took_in_place() then tells
+  the reader that nothing was rebuilt.
+*/
+void request_refresh(const std::string &db, const std::string &table,
+                     const ColumnRenames &renames, const ColumnOps &ops);
+bool took_in_place(const std::string &db, const std::string &table);
 /** Drops a request the load did not consume (the load failed early). */
 void cancel_refresh(const std::string &db, const std::string &table);
 

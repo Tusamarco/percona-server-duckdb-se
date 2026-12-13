@@ -41,7 +41,10 @@ QUERY="SELECT GROUP_CONCAT(VARIABLE_VALUE ORDER BY FIELD(VARIABLE_NAME, $ORDER) 
 
 summary() {
   awk -F, 'NR == 2 { first = $0 }
-           NR > 1  { n++; lag[n] = $2; if ($2 > max) max = $2; last = $0 }
+           NR > 1  { n++; lag[n] = $2; if ($2 > max) max = $2; last = $0
+                     if (n == 1) t0 = $1
+                     if ($2 > 0 || $3 > 0) behind = $1 - t0
+                     if ($12 > mem) mem = $12 }
            END {
              if (n < 2) { print "not enough samples"; exit }
              split(first, a, ","); split(last, b, ",")
@@ -63,6 +66,7 @@ summary() {
                     100 * busy / (secs * 1e6), 100 * rd / busy, 100 * wr / busy, 100 * cm / busy, 100 * rf / busy
              if (batches > 0)
                printf "per batch: write %.1f ms, commit %.1f ms\n", wr / batches / 1000, cm / batches / 1000
+             printf "last sample behind (lag > 0): %d s after the start; DuckDB memory max %.0f MB\n", behind, mem / 1048576
            }' "$OUT"
 }
 if [ "${1:-}" = "--summary" ]; then

@@ -148,6 +148,9 @@ class Registry {
   /** Records the primary key of a copy loaded before step 3b. */
   void set_pk_columns(const std::string &db, const std::string &table,
                       const std::string &pk_columns);
+  /** The columns with a weight column, after a change in place (DWL#11). */
+  void set_weight_columns(const std::string &db, const std::string &table,
+                          const std::string &weight_columns);
   /** Copies the entry's fields; false if the table is not in the registry. */
   bool snapshot(const std::string &db, const std::string &table,
                 TableState *state);

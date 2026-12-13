@@ -497,6 +497,7 @@ BinlogReader::Status BinlogReader::status() {
   s.large_transactions = m_large_transactions;
   s.pieces = m_pieces;
   s.ddl_refreshes = m_ddl_refreshes;
+  s.ddl_in_place = m_ddl_in_place;
   s.ddl_renames = m_ddl_renames;
   s.ddl_failures = m_ddl_failures;
   s.ddl_deferred = m_ddl_deferred;
@@ -1243,7 +1244,9 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
   for (const TableName &t : ddl.refresh) {
     // After a rename the target name is in the registry, with the old load
     // position: it is refreshed too.
-    if (to_refresh(t)) refresh_copy(t, ddl.column_renames);
+    if (to_refresh(t))
+      refresh_copy(t, ddl.column_renames, false,
+                   ddl.in_place_candidate ? &ddl.column_ops : nullptr);
   }
   // SECONDARY_ENGINE_ATTRIBUTE alone (DWL#8): the load applies a
   // history_undo_days change as metadata, a retain_history change as a
@@ -1262,7 +1265,8 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
 // is later in the binary log (a DROP has already unloaded the copy).
 void BinlogReader::refresh_copy(const TableName &t,
                                 const ColumnRenames &ddl_renames,
-                                bool attribute_only) {
+                                bool attribute_only,
+                                const ColumnOps *in_place_ops) {
   TableState state;
   if (!Registry::instance().snapshot(t.db, t.table, &state)) return;
   // A refresh still waiting adds this statement's renames to its own.
@@ -1294,6 +1298,10 @@ void BinlogReader::refresh_copy(const TableName &t,
   }
   if (attribute_only)
     request_attribute_update(t.db, t.table);
+  else if (in_place_ops != nullptr && !state.refresh_pending)
+    // DWL#11 11d: the load changes the copy in place if it can. A refresh
+    // that waited for a RENAME composes several statements: a rebuild.
+    request_refresh(t.db, t.table, renames, *in_place_ops);
   else
     request_refresh(t.db, t.table, renames);
   std::string e;
@@ -1310,13 +1318,19 @@ void BinlogReader::refresh_copy(const TableName &t,
   cancel_refresh(t.db, t.table);  // if the load did not consume it
   cancel_attribute_update(t.db, t.table);
   if (!failed) {
+    const bool in_place = took_in_place(t.db, t.table);
     DUCKDB_LOG_INFO("binlog applier: DuckDB copy of %s.%s %s after DDL",
                     t.db.c_str(), t.table.c_str(),
-                    attribute_only ? "updated (attributes)" : "refreshed");
+                    attribute_only ? "updated (attributes)"
+                    : in_place     ? "changed in place"
+                                   : "refreshed");
     // An attribute-only update is not a refresh (nothing was rebuilt when
-    // only history_undo_days changed).
+    // only history_undo_days changed), nor is a change in place.
     std::lock_guard<std::mutex> lk(m_mutex);
-    if (!attribute_only) m_ddl_refreshes++;
+    if (in_place)
+      m_ddl_in_place++;
+    else if (!attribute_only)
+      m_ddl_refreshes++;
     return;
   }
   if (sql_errno == ER_NO_SUCH_TABLE) {

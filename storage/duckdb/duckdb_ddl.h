@@ -26,6 +26,17 @@ namespace duckdb_se {
 /** Column renames of a refresh: (old name, new name), in order. */
 using ColumnRenames = std::vector<std::pair<std::string, std::string>>;
 
+/** One column clause of an ALTER TABLE (DWL#11 11d), in statement order:
+    ADD [COLUMN] c, DROP [COLUMN] c, RENAME COLUMN a TO b, MODIFY c (and
+    CHANGE a b: RENAME a b, then MODIFY b). */
+struct ColumnOp {
+  enum class Kind { ADD, DROP, RENAME, MODIFY };
+  Kind kind;
+  std::string name;
+  std::string new_name;  // RENAME only
+};
+using ColumnOps = std::vector<ColumnOp>;
+
 /** A table named by a statement, with the default database applied. */
 struct TableName {
   std::string db;
@@ -48,6 +59,11 @@ struct DdlStatement {
   std::vector<std::pair<TableName, TableName>> renames;
   /** Column renames of the refreshed table (old name, new name). */
   ColumnRenames column_renames;
+  /** The refreshed table's column clauses (DWL#11 11d) and whether every
+      change of the statement is one of them: then the copy may be changed
+      in place instead of rebuilt (the load decides, the table open). */
+  ColumnOps column_ops;
+  bool in_place_candidate{false};
   /** Tables whose only change is SECONDARY_ENGINE_ATTRIBUTE (DWL#8): the
       load decides whether a rebuild is needed (retain_history) or only
       metadata (history_undo_days). */
