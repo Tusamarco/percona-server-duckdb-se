@@ -131,7 +131,11 @@ int close_connection(handlerton *, THD *thd) {
 
 // The position this session's next offloaded query must see in DuckDB. The
 // first time, the session is registered and we do not know its earlier
-// commits: we use the current end of the binary log (all sessions).
+// commits: we use the current end of the binary log (all sessions), and we
+// keep it as the session's position, so that later queries wait for those
+// earlier commits too until a commit of the session moves it (DWL#10 10b,
+// 2026-12-12: an empty position was kept, and a later query of the session
+// could read DuckDB before the session's own earlier writes were applied).
 bool freshness_target(THD *thd, BinlogPos *target) {
   {
     std::lock_guard<std::mutex> guard(g_commit_mutex);
@@ -140,13 +144,17 @@ bool freshness_target(THD *thd, BinlogPos *target) {
       *target = it->second;
       return false;
     }
-    g_last_commit.emplace(thd->thread_id(), BinlogPos());
   }
-  thd_set_ha_data(thd, g_hton, &g_session_marker);
   Log_info info;
   if (!mysql_bin_log.is_open() || mysql_bin_log.get_current_log(&info) != 0)
     return true;
   *target = BinlogPos{binlog_base_name(info.log_file_name), info.pos};
+  {
+    std::lock_guard<std::mutex> guard(g_commit_mutex);
+    // A commit of the session recorded meanwhile is newer: it stays.
+    g_last_commit.emplace(thd->thread_id(), *target);
+  }
+  thd_set_ha_data(thd, g_hton, &g_session_marker);
   return false;
 }
 

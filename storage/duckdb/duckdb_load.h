@@ -41,6 +41,15 @@ void request_refresh(const std::string &db, const std::string &table,
 /** Drops a request the load did not consume (the load failed early). */
 void cancel_refresh(const std::string &db, const std::string &table);
 
+/** The consistency check (DWL#10 step 10c): duckdb_check_copy() asks for
+    one, then runs SECONDARY_LOAD of the table in an internal session; the
+    load sees the request and compares InnoDB with the copy instead of
+    loading. Its report ends the statement as its error text, after the
+    marker kCheckReport (so the server records nothing). */
+constexpr const char *kCheckReport = "duckdb_check_copy report: ";
+void request_check(const std::string &db, const std::string &table);
+void cancel_check(const std::string &db, const std::string &table);
+
 /** An ALTER TABLE ... SECONDARY_ENGINE_ATTRIBUTE alone (DWL#8): the next
     SECONDARY_LOAD of the table applies a history_undo_days change without
     rebuilding the copy (a retain_history change still rebuilds it). */

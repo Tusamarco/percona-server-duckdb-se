@@ -27,7 +27,11 @@ SET(DUCKDB_INSTALL_ROOT ${DUCKDB_BINARY_ROOT}/install)
 
 # Version string reported by DuckDB. The submodule is a shallow clone, so git
 # describe cannot find the tag. We keep this in sync with the submodule pin.
-SET(DUCKDB_GIT_DESCRIBE "v2.0.0")
+SET(DUCKDB_GIT_DESCRIBE "v2.0.1")
+# DuckLake stays at 55cc50cf (its main branch): it is built only to migrate
+# lakes of an earlier version, whose catalogs it wrote in format 2.0-dev1.
+# DuckLake's v2.0 release branch reads formats up to 1.1 only, so it cannot
+# migrate them (checked 2026-12-13 with DuckDB v2.0.1).
 
 FOREACH(sub duckdb ducklake croaring)
   IF(NOT EXISTS ${DUCKDB_SOURCE_ROOT}/${sub}/CMakeLists.txt)

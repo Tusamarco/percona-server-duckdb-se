@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <exception>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "my_sys.h"
@@ -38,6 +39,7 @@
 #include "sql/mysqld.h"  // opt_bin_log, binlog_expire_logs_seconds
 #include "sql/current_thd.h"
 #include "sql/sql_thd_internal_api.h"  // create_internal_thd
+#include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_ddl.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_json.h"  // set_json_thd
@@ -1252,6 +1254,19 @@ void BinlogReader::refresh_copy(const TableName &t,
                   "statements (not attached to the session service)");
     return;
   }
+  // After a restart the applier may meet a DDL again whose refresh a crash
+  // interrupted, before the server accepts internal sessions (it is still
+  // starting): we wait for it instead of failing, which marked the copy
+  // stale (found by DWL#10 10a, crash_load). Stopped while waiting, the
+  // refresh is recorded as pending, as a deferred one.
+  while (!m_stop && !internal_statements_available())
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  if (m_stop) {
+    std::string pe;
+    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, &pe))
+      ddl_failed(t, "cannot record the deferred refresh: " + pe);
+    return;
+  }
   if (attribute_only)
     request_attribute_update(t.db, t.table);
   else
@@ -1372,6 +1387,7 @@ bool BinlogReader::write_piece(std::string *err) {
   }
   const unsigned long long changes = count_changes(m_trx.changes);
   if (m_large.apply(*m_con, m_trx.changes, m_debug_log, err)) return true;
+  crash_point("duckdb_crash_large_piece");
   // The next piece is collapsed on its own, relative to the rows written so
   // far in the DuckDB transaction.
   m_trx.changes.clear();
@@ -1623,7 +1639,9 @@ bool BinlogReader::commit_pending(std::string *err) {
     }
   }
   CommitStats stats;
+  crash_point("duckdb_crash_batch_read");
   if (commit_batch(*m_con, m_batch, m_debug_log, &stats, err)) return true;
+  crash_point("duckdb_crash_batch_committed");
   {
     std::lock_guard<std::mutex> lk(m_mutex);
     if (m_batch.transactions > 0) m_batches++;

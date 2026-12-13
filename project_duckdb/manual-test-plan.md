@@ -94,7 +94,7 @@ back to 1 for crash and restart tests (section 14 last case, section 16 cases
 ```bash
 cd /opt/mysql_source/percona-server-9.7-build
 make -j8 duckdb_build_smoke && ctest -R duckdb_build_smoke --output-on-failure
-# expect: DuckDB v2.0.0: live=50000 full=100000 archived=50000, OK, Test Passed
+# expect: DuckDB v2.0.1: live=50000 full=100000 archived=50000, OK, Test Passed
 make -j8 duckdb            # plugin_output_directory/ha_duckdb.so
 make -j8                   # a second run must not rebuild DuckDB
 nm -D --defined-only plugin_output_directory/ha_duckdb.so | grep -c _service   # > 0

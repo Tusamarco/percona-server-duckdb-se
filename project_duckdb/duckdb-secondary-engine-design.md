@@ -695,13 +695,14 @@ The whole feature builds in one CMake run together with the server, with the sam
 
 | Path | Repository | Pin |
 |---|---|---|
-| `extra/duckdb/duckdb` | https://github.com/duckdb/duckdb.git | tag v2.0.0 (d54cbbe3df17), released 2026-10-21 |
+| `extra/duckdb/duckdb` | https://github.com/duckdb/duckdb.git | tag v2.0.1 since 2026-12-13 (v2.0.0, d54cbbe3df17, released 2026-10-21, before) |
 | `extra/duckdb/ducklake` | https://github.com/duckdb/ducklake.git | commit 55cc50cf080f; its `.github/duckdb-version` names d54cbbe (v2.0.0). The repo has no release tags. Since 2026-11-25 used only to migrate a DuckLake lake of an earlier version |
-| `extra/duckdb/croaring` | https://github.com/RoaringBitmap/CRoaring.git | tag v5.5.5. DuckLake needs it for deletion vectors; upstream gets it through vcpkg |
+| `extra/duckdb/croaring` | https://github.com/RoaringBitmap/CRoaring.git | tag v5.6.1 since 2026-12-13 (v5.5.5 before). DuckLake needs it for deletion vectors; upstream gets it through vcpkg |
 
 - Code comes from the original upstream repositories. We do not patch DuckDB or DuckLake unless a bug is a hard stopper; then the preferred path is an upstream fix and a pin move, with a patch file applied at build time only as a last resort.
 - From DuckDB we build `src/`, `third_party/` and the extensions `core_functions`, `parquet`, `json`, `icu`; we do not build `tools/` (shell), tests or benchmarks. From DuckLake we use `src/` and its CMakeLists; its own `duckdb` and `extension-ci-tools` submodules are not used, so the repository is cloned without `--recursive`.
-- The DuckDB submodule is marked `shallow = true`; because of the shallow clone we pass `OVERRIDE_GIT_DESCRIBE=v2.0.0` to get the right version string.
+- The DuckDB submodule is marked `shallow = true`; because of the shallow clone we pass `OVERRIDE_GIT_DESCRIBE` (`DUCKDB_GIT_DESCRIBE` in `cmake/duckdb.cmake`, v2.0.1) to get the right version string; it must follow the submodule pin.
+- DuckLake stays at 55cc50cf: it only migrates lakes of an earlier version, whose catalogs are in its format 2.0-dev1; its v2.0 release branch (checked 2026-12-13, commit 1f386d51 for DuckDB v2.0.1) reads formats up to 1.1 and refuses them (`Unsupported ducklake_version '2.0-dev1'`). 55cc50cf builds with DuckDB v2.0.1 and migrates them (tested 2026-12-13).
 - Release tarballs must include the three submodules, as for rocksdb, and the SBOM lists them with their pins and licenses.
 
 ### Files we write (not from upstream)
@@ -957,9 +958,9 @@ reference instance; the SQL coverage tracker is updated).
 | 1. POC | See POC scope | **done** (2026-11-15) | Features work end to end in MTR; measured speedup versus InnoDB: met (54x-584x) |
 | 2. Correctness | Type mapping, collation weight columns, function allow list, rejection and fallback, MTR result comparison, Clang build | **mostly done**: weights, every type but VECTOR and DECIMAL above 38 digits (JSON and spatial loaded 2026-11-23), exact decimal division, rejection rules, MTR suite. Open: the translation items of phase 2b | Identical results with use_secondary_engine OFF and FORCED across the test suite: met for everything that is offloaded |
 | 2b. Translation coverage and the TPC-H proof | See "Next steps" 1-3 | **in progress** (TPC-H check: 22 of 22 since 2026-11-23; HammerDB TPROC-H at scale factor 100 runs offloaded on the release build, 2026-11-24) | HammerDB TPROC-H runs with all 22 queries giving InnoDB's results, offloaded where translated; measured speedup at scale factor 1 and 10 |
-| 3. Propagation hardening | Crash tests, binlog gap detection (done), catch-up after duckdb_enable=FALSE (done: the applier resumes from the applied position), space reuse under continuous changes (2026-11-25: native storage, no DuckLake compaction or snapshot expiry), incremental refresh after DDL, batch tuning, freshness policy (read your own writes done), apply lag metrics | partly done | Copy stays consistent through crash tests; measured apply lag under write load; disk space stable under continuous changes |
+| 3. Propagation hardening | Crash tests (DWL#10: crash points at every stage, `crash_*` MTR, kill -9 loop), binlog gap detection (done), catch-up after duckdb_enable=FALSE (done: the applier resumes from the applied position), space reuse under continuous changes (2026-11-25: native storage, no DuckLake compaction or snapshot expiry), incremental refresh after DDL, batch tuning, freshness policy (read your own writes done), apply lag metrics | partly done | Copy stays consistent through crash tests; measured apply lag under write load; disk space stable under continuous changes |
 | 4. History retention complete | DROP PARTITION as archiving (tagged), DUCKDB_HISTORY_READER privilege (done), DDL on history tables (done), confirmed SECONDARY_UNLOAD (done), backup integration, encryption | partly done | Purged rows remain queryable in FULL scope; LIVE results identical to InnoDB; backup and restore preserve history |
-| 5. Production readiness (DWL#9 to DWL#23) | Target release (9.7 or 8.4), consistency check, resource governance, backup, observability, packaging, CI, upgrade policy, wider translation by real usage (see "Production readiness" and "SQL gaps by priority" below) | not started | Agreed workload runs on a staging environment within lag and memory targets; crash and consistency tests pass; lake size stable under continuous changes |
+| 5. Production readiness (DWL#9 to DWL#23) | Target release (9.7 or 8.4), consistency check (DWL#10: `duckdb_check_copy()`), resource governance, backup, observability, packaging, CI, upgrade policy, wider translation by real usage (see "Production readiness" and "SQL gaps by priority" below) | not started | Agreed workload runs on a staging environment within lag and memory targets; crash and consistency tests pass; lake size stable under continuous changes |
 
 ### Next steps (proposed order, 2026-11-17, for Marco's review)
 
@@ -1285,7 +1286,7 @@ The work on them is DWL#9, SQL coverage extension (2026-11-28).
 - Binlog dependency: propagation needs binlog with ROW format, FULL image and GTIDs; binlog files purged before the applier reads them leave a gap.
 - History loss: a lake directory lost without backup, or an accidental SECONDARY_UNLOAD, destroys archived data permanently.
 - Compliance: an erasure request executed in a purge-tagged transaction keeps personal data in DuckDB.
-- DuckDB v2.0.0 is a recent major release (2026-10-21). DuckLake has no release tags; since 2026-11-25 it only migrates earlier lakes.
+- DuckDB v2.0.1 (pinned 2026-12-13; v2.0.0, 2026-10-21, before). DuckLake has no release tags; since 2026-11-25 it only migrates earlier lakes.
 - Plugin size (about 1.5 GB with debug info) and duplicated libraries: ICU is bundled by both the server (ICU 77) and DuckDB's icu extension; hidden visibility must keep them apart (to test).
 
 ## Open questions
@@ -1324,11 +1325,11 @@ Add the submodules:
 
 ```bash
 git submodule add https://github.com/duckdb/duckdb.git          extra/duckdb/duckdb
-git -C extra/duckdb/duckdb   checkout v2.0.0
+git -C extra/duckdb/duckdb   checkout v2.0.0   # v2.0.1 since 2026-12-13
 git submodule add https://github.com/duckdb/ducklake.git        extra/duckdb/ducklake
 git -C extra/duckdb/ducklake checkout 55cc50cf080fa5d04e76099620b84b330d4a2ba1
 git submodule add https://github.com/RoaringBitmap/CRoaring.git extra/duckdb/croaring
-git -C extra/duckdb/croaring checkout v5.5.5
+git -C extra/duckdb/croaring checkout v5.5.5   # v5.6.1 since 2026-12-13
 git config -f .gitmodules submodule.extra/duckdb/duckdb.shallow true
 ```
 

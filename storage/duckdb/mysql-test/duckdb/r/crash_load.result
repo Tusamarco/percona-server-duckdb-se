@@ -1,0 +1,38 @@
+# Expected after each interrupted load: the build table left behind is
+# dropped when the lake opens (the warning proves it)
+call mtr.add_suppression("Plugin duckdb reported: 'dropped test.cl__duckdb_build: the build table of a load interrupted before its commit'");
+CREATE TABLE cl (id INT PRIMARY KEY, v INT, s VARCHAR(20)) SECONDARY_ENGINE = duckdb;
+INSERT INTO cl VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c');
+# crash at duckdb_crash_load_t1
+ALTER TABLE cl SECONDARY_LOAD;
+# restart
+# restarted; the applied position did not go backwards
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'cl';
+copies
+0
+# crash at duckdb_crash_load_between
+ALTER TABLE cl SECONDARY_LOAD;
+# restart
+# restarted; the applied position did not go backwards
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'cl';
+copies
+0
+# crash at duckdb_crash_load_t2
+ALTER TABLE cl SECONDARY_LOAD;
+# restart
+# restarted; the applied position did not go backwards
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'cl';
+copies
+0
+# The load runs again after three interrupted ones
+ALTER TABLE cl SECONDARY_LOAD;
+# SELECT id, v, s FROM cl ORDER BY id
+# A DDL refresh killed between its two transactions: it completes at restart
+# crash at duckdb_crash_load_between
+ALTER TABLE cl ADD COLUMN w INT DEFAULT 7;
+# restart
+# restarted; the applied position did not go backwards
+# SELECT id, v, s, w FROM cl ORDER BY id
+INSERT INTO cl VALUES (4, 4, 'd', 8);
+# SELECT id, v, s, w FROM cl ORDER BY id
+DROP TABLE cl;

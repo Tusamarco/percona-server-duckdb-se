@@ -70,6 +70,10 @@ bool run_statements_as(const std::vector<std::string> &setup,
 bool run_internal_statements(const std::vector<std::string> &statements,
                              std::string *err, unsigned *sql_errno,
                              bool log_bin = false);
+
+/* Whether the server accepts internal sessions now (false while it starts,
+   before it is ready for connections, and while it shuts down). */
+bool internal_statements_available();
 /* log_bin = true (DWL#8 replicated history requests): the statements are
    written to the binary log with their own GTID, so they replicate. */
 

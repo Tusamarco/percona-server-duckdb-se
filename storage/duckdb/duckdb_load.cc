@@ -15,7 +15,9 @@
 
 #include "storage/duckdb/duckdb_load.h"
 
+#include <algorithm>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -50,6 +52,7 @@
 #include "sql/table.h"
 #include "storage/duckdb/duckdb_binlog_reader.h"  // expiry_warning
 #include "storage/duckdb/duckdb_collation.h"
+#include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_log.h"
@@ -247,6 +250,15 @@ std::map<std::pair<std::string, std::string>, ColumnRenames> g_refresh;
 // retain_history does not change.
 std::mutex g_attribute_mutex;
 std::set<std::pair<std::string, std::string>> g_attribute_only;
+
+// Consistency check requests (DWL#10 step 10c, duckdb_check_copy()).
+std::mutex g_check_mutex;
+std::set<std::pair<std::string, std::string>> g_check;
+
+bool take_check(const std::string &db, const std::string &table) {
+  std::lock_guard<std::mutex> guard(g_check_mutex);
+  return g_check.erase({db, table}) > 0;
+}
 
 bool take_attribute_update(const std::string &db, const std::string &table) {
   std::lock_guard<std::mutex> guard(g_attribute_mutex);
@@ -619,6 +631,16 @@ void cancel_refresh(const std::string &db, const std::string &table) {
   g_refresh.erase({db, table});
 }
 
+void request_check(const std::string &db, const std::string &table) {
+  std::lock_guard<std::mutex> guard(g_check_mutex);
+  g_check.insert({db, table});
+}
+
+void cancel_check(const std::string &db, const std::string &table) {
+  std::lock_guard<std::mutex> guard(g_check_mutex);
+  g_check.erase({db, table});
+}
+
 void request_attribute_update(const std::string &db, const std::string &table) {
   std::lock_guard<std::mutex> guard(g_attribute_mutex);
   g_attribute_only.insert({db, table});
@@ -658,6 +680,278 @@ static bool apply_undo_attribute(THD *thd, const std::string &db,
                   full.c_str(), old_days, new_days);
   return false;
 }
+
+namespace {
+
+// Reads every row of the InnoDB table (a full scan of the table the server
+// opened) and appends it to `app` with the load's own conversions: the
+// columns (store_field), NULL for __archived_at, the weights of weighted
+// strings, the ENUM index / SET bitmask. These are the bytes the copy holds
+// for the row; the consistency check (DWL#10 10c) compares them with the
+// copy. We read on this (session) thread and fill a chunk in memory; each
+// full chunk is appended on an executor thread. *err is set on failure.
+void append_innodb_rows(THD *thd, const TABLE &table,
+                        const std::vector<Field *> &fields,
+                        const std::vector<Field *> &weighted,
+                        const std::vector<Field *> &indexed,
+                        bool retain_history,
+                        std::vector<duckdb_logical_type> &types,
+                        Lake::Connection &con, duckdb_appender app,
+                        const std::function<void(unsigned long long)> &on_rows,
+                        unsigned long long *rows_out, std::string *err_out) {
+  std::string err;
+  duckdb_data_chunk chunk =
+      duckdb_create_data_chunk(types.data(), types.size());
+  auto free_chunk =
+      create_scope_guard([&chunk] { duckdb_destroy_data_chunk(&chunk); });
+  const idx_t capacity = duckdb_vector_size();
+  idx_t row = 0;
+  auto flush = [&]() {
+    duckdb_data_chunk_set_size(chunk, row);
+    const bool failed = con.execute(
+        [&](duckdb_connection, std::string *e) {
+          if (duckdb_append_data_chunk(app, chunk) == DuckDBError) {
+            *e = duckdb_appender_error(app);
+            return true;
+          }
+          return false;
+        },
+        &err);
+    duckdb_data_chunk_reset(chunk);
+    row = 0;
+    return failed;
+  };
+  handler *file = table.file;
+  unsigned long long rows = 0;
+  int rc = file->ha_rnd_init(true);
+  while (rc == 0 && err.empty()) {
+    rc = file->ha_rnd_next(table.record[0]);
+    if (rc != 0) break;
+    if (thd->is_killed()) {
+      err = "interrupted";
+      break;
+    }
+    for (size_t i = 0; i < fields.size() && err.empty(); i++)
+      store_field(duckdb_data_chunk_get_vector(chunk, i), row, *fields[i],
+                  &err);
+    if (!err.empty()) break;
+    if (retain_history)
+      store_null(duckdb_data_chunk_get_vector(chunk, fields.size()), row);
+    // Weights from the value in its own character set.
+    const size_t first_weight = fields.size() + (retain_history ? 1 : 0);
+    for (size_t j = 0; j < weighted.size(); j++) {
+      duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_weight + j);
+      Field *f = weighted[j];
+      if (f->is_null()) {
+        store_null(vec, row);
+        continue;
+      }
+      String buf;
+      const String *s = f->val_str(&buf);
+      const std::string w = collation_weight(f->charset(), s->ptr(), s->length());
+      duckdb_vector_assign_string_element_len(vec, row, w.data(), w.size());
+    }
+    // ENUM index / SET bitmask (Field_enum::val_int).
+    const size_t first_index = first_weight + weighted.size();
+    for (size_t j = 0; j < indexed.size(); j++) {
+      duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_index + j);
+      Field *f = indexed[j];
+      if (f->is_null()) {
+        store_null(vec, row);
+        continue;
+      }
+      static_cast<uint64_t *>(duckdb_vector_get_data(vec))[row] =
+          static_cast<uint64_t>(f->val_int());
+    }
+    row++;
+    rows++;
+    if (row == capacity) {
+      if (flush()) break;
+      on_rows(rows);
+    }
+  }
+  file->ha_rnd_end();
+  if (rc != 0 && rc != HA_ERR_END_OF_FILE && err.empty())
+    err = "error " + std::to_string(rc) + " while reading the InnoDB table";
+  if (err.empty() && row > 0) flush();
+  *rows_out = rows;
+  *err_out = err;
+}
+
+}  // namespace
+
+namespace {
+
+// The consistency check (DWL#10 step 10c). Runs inside SECONDARY_LOAD of a
+// table with a copy, in the internal session duckdb_check_copy() opened:
+// writes on the table are blocked (the load's MDL_SHARED_NO_WRITE). We wait
+// until the applier has applied everything written before (the binary log
+// end now), read InnoDB with the load's own conversions into a temporary
+// DuckDB table, and compare it with the copy's live rows in one DuckDB
+// transaction, both ways (EXCEPT ALL: duplicates and NULLs count). Nothing
+// is written; the report always ends the statement as an error after
+// kCheckReport, so the server records no load.
+bool run_consistency_check(THD *thd, const TABLE &table, const std::string &db,
+                           const std::string &name,
+                           const std::vector<Field *> &fields,
+                           const std::vector<Field *> &weighted,
+                           const std::vector<Field *> &indexed,
+                           const std::string &columns, bool retain_history,
+                           const std::vector<std::string> &pk_names) {
+  const std::string full = db + "." + name;
+  auto done = [&](const std::string &text) {
+    return report(std::string(kCheckReport) + text);
+  };
+  TableState state;
+  if (!Registry::instance().snapshot(db, name, &state))
+    return done(full + ": no DuckDB copy");
+  if (!state.usable())
+    return done(full + ": the copy is not in use (" +
+                (state.stale ? std::string("stale") : std::string("refresh pending")) +
+                "): nothing to compare");
+
+  // Everything committed before the write block, applied to the copy.
+  Log_info binlog_info;
+  if (mysql_bin_log.get_current_log(&binlog_info) != 0)
+    return done(full + ": cannot read the current binary log position");
+  const BinlogPos at{binlog_base_name(binlog_info.log_file_name),
+                     binlog_info.pos};
+  const WaitResult w = wait_for_applier(thd, at, 600000,
+                                        "the consistency check", nullptr,
+                                        nullptr, nullptr);
+  if (w != WaitResult::APPLIED)
+    return done(full + ": the binlog applier did not reach " + at.file + ":" +
+                std::to_string(at.pos) + " (" +
+                (w == WaitResult::TIMEOUT    ? "behind after 600 s"
+                 : w == WaitResult::KILLED   ? "interrupted"
+                                             : "not running") +
+                "): nothing compared");
+
+  std::string err;
+  auto con = Lake::instance().connect(thd, &err);
+  if (!con) return done(full + ": " + err);
+  std::vector<duckdb_logical_type> types;
+  for (Field *f : fields)
+    types.push_back(duckdb_create_logical_type(chunk_type(*f)));
+  if (retain_history)
+    types.push_back(duckdb_create_logical_type(DUCKDB_TYPE_TIMESTAMP));
+  for (size_t i = 0; i < weighted.size(); i++)
+    types.push_back(duckdb_create_logical_type(DUCKDB_TYPE_BLOB));
+  for (size_t i = 0; i < indexed.size(); i++)
+    types.push_back(duckdb_create_logical_type(DUCKDB_TYPE_UBIGINT));
+  auto free_types = create_scope_guard([&types] {
+    for (auto &type : types) duckdb_destroy_logical_type(&type);
+  });
+
+  // The columns compared: every stored column but __archived_at.
+  std::string cols;
+  for (Field *f : fields)
+    cols += (cols.empty() ? "" : ", ") + quote_ident(f->field_name);
+  for (Field *f : weighted)
+    cols += ", " + quote_ident(std::string(kWeightPrefix) + f->field_name);
+  for (Field *f : indexed)
+    cols += ", " + quote_ident(std::string(kIndexPrefix) + f->field_name);
+  std::string pk;
+  for (const std::string &p : pk_names)
+    pk += (pk.empty() ? "" : " || ', ' || ") + std::string("CAST(") +
+          quote_ident(p) + " AS VARCHAR)";
+  const std::string check_table = "__duckdb_check";
+  const std::string copy = lake_table(db, name) +
+                           (retain_history ? " WHERE \"__archived_at\" IS NULL"
+                                           : std::string());
+
+  duckdb_appender app = nullptr;
+  auto rollback = [&]() {
+    std::string ignored;
+    con->execute_cleanup(
+        [&](duckdb_connection c, std::string *e) {
+          if (app != nullptr) duckdb_appender_destroy(&app);
+          return run_sql(c, "ROLLBACK", e);
+        },
+        &ignored);
+  };
+  if (con->execute(
+          [&](duckdb_connection c, std::string *e) {
+            if (run_sql(c, "BEGIN TRANSACTION", e) ||
+                run_sql(c, "CREATE TEMPORARY TABLE " + quote_ident(check_table) +
+                               " (" + columns + ")",
+                        e))
+              return true;
+            if (duckdb_appender_create_ext(c, "temp", "main",
+                                           check_table.c_str(),
+                                           &app) == DuckDBError) {
+              *e = duckdb_appender_error(app);
+              return true;
+            }
+            return false;
+          },
+          &err)) {
+    rollback();
+    return done(full + ": " + err);
+  }
+  unsigned long long rows = 0;
+  append_innodb_rows(thd, table, fields, weighted, indexed, retain_history,
+                     types, *con, app, [](unsigned long long) {}, &rows, &err);
+  std::string copy_rows, archived, missing, extra, first_missing, first_extra;
+  if (err.empty() &&
+      con->execute(
+          [&](duckdb_connection c, std::string *e) {
+            if (duckdb_appender_close(app) == DuckDBError) {
+              *e = duckdb_appender_error(app);
+              return true;
+            }
+            duckdb_appender_destroy(&app);
+            app = nullptr;
+            const std::string innodb = "SELECT " + cols + " FROM temp.main." +
+                                       quote_ident(check_table);
+            const std::string live = "SELECT " + cols + " FROM " + copy;
+            return query_value_sql(c, "SELECT count(*) FROM " + copy,
+                                   &copy_rows, e) ||
+                   (retain_history &&
+                    query_value_sql(c,
+                                    "SELECT count(*) FROM " +
+                                        lake_table(db, name) +
+                                        " WHERE \"__archived_at\" IS NOT NULL",
+                                    &archived, e)) ||
+                   query_value_sql(c,
+                                   "SELECT count(*) FROM (" + innodb +
+                                       " EXCEPT ALL " + live + ")",
+                                   &missing, e) ||
+                   query_value_sql(c,
+                                   "SELECT count(*) FROM (" + live +
+                                       " EXCEPT ALL " + innodb + ")",
+                                   &extra, e) ||
+                   (missing != "0" &&
+                    query_value_sql(c,
+                                    "SELECT min(" + pk + ") FROM (" + innodb +
+                                        " EXCEPT ALL " + live + ")",
+                                    &first_missing, e)) ||
+                   (extra != "0" &&
+                    query_value_sql(c,
+                                    "SELECT min(" + pk + ") FROM (" + live +
+                                        " EXCEPT ALL " + innodb + ")",
+                                    &first_extra, e));
+          },
+          &err)) {
+  }
+  rollback();
+  if (!err.empty()) return done(full + ": " + err);
+  const std::string where = " at " + at.file + ":" + std::to_string(at.pos);
+  const std::string hist =
+      retain_history ? " (" + archived + " archived rows not compared)" : "";
+  if (missing == "0" && extra == "0")
+    return done(full + ": identical, " + std::to_string(rows) +
+                " rows in InnoDB and in the copy" + hist + where);
+  return done(full + ": DIFFERENT, " + std::to_string(rows) +
+              " rows in InnoDB, " + copy_rows + " live rows in the copy; " +
+              missing + " InnoDB rows missing or different in the copy" +
+              (first_missing.empty() ? "" : " (first key " + first_missing + ")") +
+              ", " + extra + " copy rows not in InnoDB" +
+              (first_extra.empty() ? "" : " (first key " + first_extra + ")") +
+              hist + where);
+}
+
+}  // namespace
 
 bool load_table_into_lake(THD *thd, const TABLE &table) {
   const auto start = std::chrono::steady_clock::now();
@@ -730,6 +1024,12 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   std::vector<std::string> weighted_names;
   for (Field *f : weighted) weighted_names.emplace_back(f->field_name);
   const std::string weight_names = join_names(weighted_names);
+
+  // A consistency check asked by duckdb_check_copy() (DWL#10 step 10c):
+  // compare, never load.
+  if (take_check(db, name))
+    return run_consistency_check(thd, table, db, name, fields, weighted,
+                                 indexed, columns, retain_history, pk_names);
 
   // Which existing copy this load replaces:
   // - a refresh after DDL, requested by the binlog reader (DWL#4 step 4d);
@@ -929,88 +1229,18 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
           &err))
     return rollback(err);
 
-  // We read InnoDB on this (session) thread and fill a chunk in memory; each
-  // full chunk is appended on an executor thread.
-  duckdb_data_chunk chunk =
-      duckdb_create_data_chunk(types.data(), types.size());
-  auto free_chunk =
-      create_scope_guard([&chunk] { duckdb_destroy_data_chunk(&chunk); });
-  const idx_t capacity = duckdb_vector_size();
-  idx_t row = 0;
-  auto flush = [&]() {
-    duckdb_data_chunk_set_size(chunk, row);
-    const bool failed = con->execute(
-        [&](duckdb_connection, std::string *e) {
-          if (duckdb_append_data_chunk(app, chunk) == DuckDBError) {
-            *e = duckdb_appender_error(app);
-            return true;
-          }
-          return false;
-        },
-        &err);
-    duckdb_data_chunk_reset(chunk);
-    row = 0;
-    return failed;
-  };
-
-  // Full scan of the primary (InnoDB) table, opened by the server.
+  // Full scan of the primary (InnoDB) table, opened by the server; each row
+  // converted as the copy stores it (append_innodb_rows()).
   handler *file = table.file;
   unsigned long long rows = 0;
   // Progress (SHOW PROCESSLIST, Performance Schema stage, error log; a DDL
   // waiting for this refresh shows it too), against InnoDB's estimate.
   file->info(HA_STATUS_VARIABLE | HA_STATUS_NO_LOCK);
   LoadTracker progress(thd, db, name, ddl_refresh, file->stats.records);
-  int rc = file->ha_rnd_init(true);
-  while (rc == 0 && err.empty()) {
-    rc = file->ha_rnd_next(table.record[0]);
-    if (rc != 0) break;
-    if (thd->is_killed()) {
-      err = "interrupted";
-      break;
-    }
-    for (size_t i = 0; i < fields.size() && err.empty(); i++)
-      store_field(duckdb_data_chunk_get_vector(chunk, i), row, *fields[i],
-                  &err);
-    if (!err.empty()) break;
-    if (retain_history)
-      store_null(duckdb_data_chunk_get_vector(chunk, fields.size()), row);
-    // Weights from the value in its own character set.
-    const size_t first_weight = fields.size() + (retain_history ? 1 : 0);
-    for (size_t j = 0; j < weighted.size(); j++) {
-      duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_weight + j);
-      Field *f = weighted[j];
-      if (f->is_null()) {
-        store_null(vec, row);
-        continue;
-      }
-      String buf;
-      const String *s = f->val_str(&buf);
-      const std::string w = collation_weight(f->charset(), s->ptr(), s->length());
-      duckdb_vector_assign_string_element_len(vec, row, w.data(), w.size());
-    }
-    // ENUM index / SET bitmask (Field_enum::val_int).
-    const size_t first_index = first_weight + weighted.size();
-    for (size_t j = 0; j < indexed.size(); j++) {
-      duckdb_vector vec = duckdb_data_chunk_get_vector(chunk, first_index + j);
-      Field *f = indexed[j];
-      if (f->is_null()) {
-        store_null(vec, row);
-        continue;
-      }
-      static_cast<uint64_t *>(duckdb_vector_get_data(vec))[row] =
-          static_cast<uint64_t>(f->val_int());
-    }
-    row++;
-    rows++;
-    if (row == capacity) {
-      if (flush()) break;
-      progress.rows(rows);
-    }
-  }
-  file->ha_rnd_end();
-  if (rc != 0 && rc != HA_ERR_END_OF_FILE && err.empty())
-    err = "error " + std::to_string(rc) + " while reading the InnoDB table";
-  if (err.empty() && row > 0) flush();
+  append_innodb_rows(thd, table, fields, weighted, indexed, retain_history,
+                     types, *con, app,
+                     [&](unsigned long long n) { progress.rows(n); }, &rows,
+                     &err);
   if (!err.empty()) return rollback(err);
 
   progress.rows(rows);
@@ -1032,10 +1262,30 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                    ", DuckDB " + count;
               return true;
             }
-            return run_sql(c, "COMMIT", e);
+            // MTR (DWL#10 10c): a copy that differs from InnoDB, for the
+            // consistency check to find: one value of the first non-key
+            // column of one row set to NULL.
+            DBUG_EXECUTE_IF("duckdb_load_plant_difference", {
+              for (Field *f : fields) {
+                if (std::find(pk_names.begin(), pk_names.end(),
+                              std::string(f->field_name)) != pk_names.end())
+                  continue;
+                if (run_sql(c,
+                            "UPDATE " + target + " SET " +
+                                quote_ident(f->field_name) +
+                                " = NULL WHERE rowid = (SELECT min(rowid) "
+                                "FROM " + target + ")",
+                            e))
+                  return true;
+                break;
+              }
+            });
+            return crash_point("duckdb_crash_load_t1") ||
+                   run_sql(c, "COMMIT", e);
           },
           &err))
     return rollback(err);
+  crash_point("duckdb_crash_load_between");
 
   // From here a failure rolls back T2 and drops the build table.
   auto fail_t2 = [&](const std::string &msg) {
@@ -1114,6 +1364,7 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                                quote_literal(weight_names) + ", " +
                                std::to_string(undo_days) + ")",
                            e) ||
+                   crash_point("duckdb_crash_load_t2") ||
                    run_sql(c, "COMMIT", e);
           },
           &err))

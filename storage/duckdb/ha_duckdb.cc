@@ -41,6 +41,7 @@
 #include "sql/sql_plugin.h"   // plugin_lock_by_name, plugin_ref_to_int
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
+#include "storage/duckdb/duckdb_check.h"
 #include "storage/duckdb/duckdb_executor.h"
 #include "storage/duckdb/duckdb_guard.h"
 #include "storage/duckdb/duckdb_history_requests.h"
@@ -1236,6 +1237,7 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
   install_json_decoder();
   auto fail = [] {
     unregister_history_functions(reg_srv);
+    unregister_check_function(reg_srv);
     release_privilege();
     unregister_offload_observer(plugin_handle);
     deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
@@ -1303,6 +1305,12 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
         "loaded.");
     return fail();
   }
+  // The consistency check (DWL#10 step 10c).
+  if (register_check_function(reg_srv)) {
+    DUCKDB_LOG_ERROR(
+        "cannot register the function duckdb_check_copy. Plugin not loaded.");
+    return fail();
+  }
   if (srv_encryption) {
     DUCKDB_LOG_ERROR(
         "duckdb_encryption=ON is not supported in this version. Plugin not "
@@ -1356,6 +1364,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   }
   unregister_offload_observer(plugin_handle);
   unregister_history_functions(reg_srv);
+  unregister_check_function(reg_srv);
   release_privilege();
   deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
   return 0;
@@ -1370,7 +1379,10 @@ void cleanup_failed_init() {
   } catch (...) {
   }
   unregister_offload_observer(plugin_handle);
-  if (reg_srv != nullptr) unregister_history_functions(reg_srv);
+  if (reg_srv != nullptr) {
+    unregister_history_functions(reg_srv);
+    unregister_check_function(reg_srv);
+  }
   release_privilege();
   if (log_bi != nullptr)
     deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);

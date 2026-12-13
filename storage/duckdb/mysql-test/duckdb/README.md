@@ -35,6 +35,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `include/tables_*.inc` | test tables (as `project_duckdb/offload_queries/duckdb_offload_setup.sql`) |
 | `include/cleanup.inc` | drops the test tables, discards stale history copies |
 | `include/duckdb_plan_shape.inc` | the shape of the DuckDB statement for `$query` (EXPLAIN notes): cross product, DISTINCT derived table, NOT EXISTS, LATERAL |
+| `include/crash_cycle.inc` | debug build, one crash cycle: records the applied position, arms `$crash_point`, runs `$crash_statement`, restarts mysqld, waits for the applier, checks the position did not go back (the `crash_*` tests) |
 
 ## Tests
 
@@ -73,6 +74,12 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_case_enum` | DWL-09 7b: simple CASE on ENUM / SET against InnoDB (string WHEN values under the collation, integer ones on the index / bitmask), dependent `_ci` columns after GROUP BY; mixed WHEN types and an ENUM result refused (2026-12-09) |
 | `offload_temp_expr` | DWL-09 7c: expressions MySQL computes into its temporary tables (aggregates of cross-table expressions in a ROLLUP over a join, a window's expression argument over a join, a window function twice in one expression) against InnoDB (2026-12-10) |
 | `offload_time_zone` | DWL-09 item 4: date functions on TIMESTAMP columns under zones with daylight saving (MET, Europe/Moscow, leap/Europe/Moscow), Japan and a fixed offset, against InnoDB, values around the transitions (2026-12-10) |
+| `crash_applier` | DWL-10 10a (debug build): mysqld killed at each step of an applier batch (read, written, position, committed) and between the pieces of a large transaction; after each restart the copy equals InnoDB and the applied position never goes back (2026-12-12) |
+| `crash_load` | DWL-10 10a (debug build): a SECONDARY_LOAD killed in its first transaction, between its two transactions and in the second: no copy, the build table dropped at the restart, the load runs again; a DDL refresh killed and completed after the restart (2026-12-12) |
+| `crash_history` | DWL-10 10a (debug build): a tagged purge and a history request killed before their commit: archived rows and requests applied once (2026-12-12) |
+| `applier_lag` | DWL-10 10b (debug build), applier held: `duckdb_offload_wait_applied` with a timeout runs on InnoDB, FORCED refuses (`applier_behind`), FULL waits; a connection's first query sees its earlier writes (2026-12-12) |
+| `applier_gap` | DWL-10 10b: a binary log purged before the applier read it: the applier stops and names the table, queries run on InnoDB, the documented recovery gives a copy equal to InnoDB (2026-12-12) |
+| `check_copy` | DWL-10 10c: `duckdb_check_copy()` identical (types, `_ai_ci`, ENUM, DECIMAL, NULLs), a history copy (archived rows counted), a planted difference found with its key (debug point), repair by reload, refusals (no copy, in a transaction, no SELECT privilege) (2026-12-12) |
 | `vector_table_applier` | Percona Server 9.7.4 merge check (DWL-25): a table with a VECTOR column and an HNSW index next to a loaded table, written in the same transactions; the copy stays equal to InnoDB, the applier goes on, loading the vector table is refused (2026-12-12) |
 | `offload_year` | DWL-09 7a: YEAR columns and YEAR() as numbers against InnoDB (arithmetic, CAST, CONCAT, set operations zero-filled), unsigned subtraction below 0: InnoDB's error 1690 under ON, refusal under FORCED, error 1690 under FULL (2026-12-09) |
 | `offload_yb` | YEAR and BIT: load, applier, results (YEAR columns zero-filled, BIT as bytes), unsigned arithmetic, refusals (36) |
@@ -103,7 +110,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `history_request_rpl` | DWL-08 phase 4, a source and a replica (`history_request_rpl.cnf`), each with its own lake: the replica applies the replicated requests with the same values and not the local one, records a request for a table it has no copy of as failed and goes on; undo on the replica leaves the source as it is (2026-11-29) |
 
 Not in MTR (manual-test-plan.md): restarts with special options and long
-runs: startup failures (11), binlog gaps (15), replica with a source (18), the applier
+runs: startup failures (11), replica with a source (18), the applier
 waiting for the InnoDB commit with semi-sync (24), lake relocation (31),
 performance (29).
 

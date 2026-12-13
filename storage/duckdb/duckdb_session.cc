@@ -134,6 +134,10 @@ void session_thread_end(bool attached) {
     my_thread_end();
 }
 
+bool internal_statements_available() {
+  return srv_session_server_is_available();
+}
+
 bool run_internal_statements(const std::vector<std::string> &statements,
                              std::string *err, unsigned *sql_errno,
                              bool log_bin) {
