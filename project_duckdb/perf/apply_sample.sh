@@ -91,7 +91,7 @@ if [ "${1:-}" = "--summary" ]; then
   exit 0
 fi
 : "${MYSQL:?set MYSQL to the mysql command with connection options}"
-trap 'echo; summary; exit 0' INT TERM
+trap 'echo >&2; summary; exit 0' INT TERM
 echo "time,lag_seconds,lag_bytes,transactions_read,rows_written,batches,time_read_us,time_write_us,time_commit_us,time_refresh_us,state_code,memory_used_bytes,last_batch_trx,last_batch_rows,last_batch_ms" > "$OUT"
 
 # On stderr: stdout carries only the summary (SUMMARY_FORMAT=csv: one row).

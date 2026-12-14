@@ -100,6 +100,13 @@ sysbench ./tpcc_duckdb.lua $O --threads=1 duckdb_check > $OUT/duckdb_check.out 2
 tail -2 $OUT/duckdb_check.out          # must say: duckdb_check PASSED
 ```
 
+`project_duckdb/perf/run_test.sh` runs R1-R6 in one go (Marco's version,
+2026-12-14): 400 s of load per run, sampling until the applier has caught
+up (at most 1500 s), `SUMMARY_FORMAT=csv` with one row per run in
+`summary.csv`, R6 on schema `sbth` (history tables), duckdb_check per
+schema at the end. It does not save `status_before.txt` /
+`status_after.txt`. Edit its paths and credentials before running it.
+
 If the applier has not caught up 300 s after the load (the summary's
 "last sample behind" is the end of the sampling), note the lag at the end
 (last line of `apply.csv`) and let duckdb_check wait: it waits for the
