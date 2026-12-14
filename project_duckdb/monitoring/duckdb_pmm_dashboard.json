@@ -1345,8 +1345,8 @@
     {
       "id": 21,
       "type": "timeseries",
-      "title": "Average wait per query",
-      "description": "Average wait of the queries that waited: for a query slot (duckdb_query_slot_wait_us / _waits) and for a free executor thread (duckdb_executor_queue_wait_us / _waits).",
+      "title": "Average wait of the queries that waited",
+      "description": "Averaged over the waits only, not over all queries. Query slot: queries that found every slot taken (duckdb_query_slot_wait_us / _waits). Executor thread: DuckDB tasks that waited over 1 ms for a free executor thread (duckdb_executor_queue_wait_us / _waits), so never below 1 ms; every DuckDB call is such a task, the binlog applier's included. The wait per offloaded query: apply_sample.sh (slot_wait_ms_per_query, queue_wait_ms_per_query).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

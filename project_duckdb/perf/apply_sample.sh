@@ -18,7 +18,9 @@
 # write load runs, writes one CSV line per sample, and at the end (DURATION
 # reached, or Ctrl-C) prints a summary: lag (max, p50, p95, p99), applied
 # transactions and rows per second, batches, and where the applier's time
-# went (reading and decoding, writing in DuckDB, COMMIT, refresh after DDL).
+# went (reading and decoding, writing in DuckDB, COMMIT, refresh after DDL),
+# and the waits of the queries offloaded meanwhile: for a query slot, for
+# an executor thread, for the applier (read your writes).
 #
 # usage: MYSQL="mysql -h host -P 3306 -u dba -pSECRET" \
 #        DURATION=600 INTERVAL=1 OUT=apply-run1.csv ./apply_sample.sh
@@ -34,7 +36,9 @@ OUT=${OUT:-apply-$(date +%Y%m%d-%H%M%S).csv}
 VARS="duckdb_apply_lag_seconds duckdb_apply_lag_bytes duckdb_apply_transactions_read
 duckdb_apply_rows_written duckdb_apply_batches duckdb_apply_time_read_us
 duckdb_apply_time_write_us duckdb_apply_time_commit_us duckdb_apply_time_refresh_us
-duckdb_apply_reader_state_code duckdb_memory_used_bytes duckdb_apply_last_batch"
+duckdb_apply_reader_state_code duckdb_memory_used_bytes duckdb_apply_last_batch
+duckdb_offload_queries duckdb_offload_waits duckdb_query_slot_waits
+duckdb_query_slot_wait_us duckdb_executor_queue_waits duckdb_executor_queue_wait_us"
 IN=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
 # One query per sample, the values in the order of VARS.
 ORDER=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
@@ -64,14 +68,23 @@ summary() {
              trx = b[4] - a[4]; rows = b[5] - a[5]; batches = b[6] - a[6]
              rd = b[7] - a[7]; wr = b[8] - a[8]; cm = b[9] - a[9]; rf = b[10] - a[10]
              busy = rd + wr + cm + rf; if (busy <= 0) busy = 1
+             # Queries offloaded and their waits (columns 16-21; a CSV of an
+             # older version has none: zeros). The slot wait belongs to the
+             # queries; the executor queue wait counts every DuckDB task that
+             # waited over 1 ms, applier tasks included, divided per query.
+             q = b[16] - a[16]; ryw = b[17] - a[17]
+             sw = b[18] - a[18]; swus = b[19] - a[19]
+             qw = b[20] - a[20]; qwus = b[21] - a[21]
+             qd = (q > 0 ? q : 1)
              if (fmt == "csv") {
-               print "run,samples,seconds,lag_max,lag_p50,lag_p95,lag_p99,trx_per_s,rows_per_s,batches,trx_per_batch,busy_pct,read_pct,write_pct,commit_pct,refresh_pct,write_ms_per_batch,commit_ms_per_batch,behind_until_s,memory_max_mb"
-               printf "%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.0f,%.0f,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%.0f\n",
+               print "run,samples,seconds,lag_max,lag_p50,lag_p95,lag_p99,trx_per_s,rows_per_s,batches,trx_per_batch,busy_pct,read_pct,write_pct,commit_pct,refresh_pct,write_ms_per_batch,commit_ms_per_batch,behind_until_s,memory_max_mb,queries_per_s,slot_waited_pct,slot_wait_ms_per_query,queue_waits,queue_wait_ms_per_query,ryw_waits"
+               printf "%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.0f,%.0f,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%.0f,%.1f,%.1f,%.2f,%d,%.2f,%d\n",
                       run, n, secs, max, p50, p95, p99, trx / secs, rows / secs, batches,
                       (batches > 0 ? trx / batches : 0), 100 * busy / (secs * 1e6),
                       100 * rd / busy, 100 * wr / busy, 100 * cm / busy, 100 * rf / busy,
                       (batches > 0 ? wr / batches / 1000 : 0), (batches > 0 ? cm / batches / 1000 : 0),
-                      behind, mem / 1048576
+                      behind, mem / 1048576, q / secs, 100 * sw / qd, swus / qd / 1000,
+                      qw, qwus / qd / 1000, ryw
                exit
              }
              printf "samples %d over %d s\n", n, secs
@@ -83,6 +96,8 @@ summary() {
              if (batches > 0)
                printf "per batch: write %.1f ms, commit %.1f ms\n", wr / batches / 1000, cm / batches / 1000
              printf "last sample behind (lag > 0): %d s after the start; DuckDB memory max %.0f MB\n", behind, mem / 1048576
+             printf "queries offloaded: %.1f/s; %.1f%% waited for a slot (%.2f ms per query); %d executor queue waits (%.2f ms per query, applier tasks included); %d read-your-writes waits\n",
+                    q / secs, 100 * sw / qd, swus / qd / 1000, qw, qwus / qd / 1000, ryw
            }' "$OUT"
 }
 if [ "${1:-}" = "--summary" ]; then
@@ -92,7 +107,7 @@ if [ "${1:-}" = "--summary" ]; then
 fi
 : "${MYSQL:?set MYSQL to the mysql command with connection options}"
 trap 'echo >&2; summary; exit 0' INT TERM
-echo "time,lag_seconds,lag_bytes,transactions_read,rows_written,batches,time_read_us,time_write_us,time_commit_us,time_refresh_us,state_code,memory_used_bytes,last_batch_trx,last_batch_rows,last_batch_ms" > "$OUT"
+echo "time,lag_seconds,lag_bytes,transactions_read,rows_written,batches,time_read_us,time_write_us,time_commit_us,time_refresh_us,state_code,memory_used_bytes,last_batch_trx,last_batch_rows,last_batch_ms,offload_queries,offload_waits,slot_waits,slot_wait_us,queue_waits,queue_wait_us" > "$OUT"
 
 # On stderr: stdout carries only the summary (SUMMARY_FORMAT=csv: one row).
 echo "sampling every ${INTERVAL}s into $OUT$( [ "$DURATION" -gt 0 ] && echo " for ${DURATION}s"), Ctrl-C to stop" >&2

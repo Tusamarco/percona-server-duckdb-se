@@ -2027,7 +2027,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_history_requests` / `duckdb_history_request_rows` / `duckdb_history_request_failures` | History requests done on this server (`duckdb_history_delete`, `duckdb_history_update`), the rows they changed, the requests refused or failed (since 2026-11-28, DWL-08). |
 | `duckdb_queries_running` | Offloaded queries holding a query slot now (computing in DuckDB or sending rows), since 2026-11-27. |
 | `duckdb_query_slot_waits` / `duckdb_query_slot_wait_us` | Queries that waited for a slot (`duckdb_max_concurrent_queries`) and their total wait in microseconds (since 2026-11-27). |
-| `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited for a free executor thread (more than 1 ms), and their total wait in microseconds (since 2026-11-26). |
+| `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited for a free executor thread (more than 1 ms), and their total wait in microseconds (since 2026-11-26). Every DuckDB call counts, the binlog applier's included; `project_duckdb/perf/apply_sample.sh` gives the wait per offloaded query. |
 | `duckdb_executor_threads_busy` / `duckdb_executor_queue_length` / `duckdb_executor_tasks` | Executor pool: busy threads, queued calls, calls run. |
 | `duckdb_apply_reader_state` | Applier state (section 10). |
 | `duckdb_apply_reader_file` / `duckdb_apply_reader_position` | Where the reader has read to: the end of the last transaction read, also in the middle of a reading pass (before 2026-12-07 the status showed the pass's start, which could lag behind the applied position while a long backlog was read). |

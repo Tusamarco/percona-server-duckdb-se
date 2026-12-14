@@ -107,6 +107,14 @@ up (at most 1500 s), `SUMMARY_FORMAT=csv` with one row per run in
 schema at the end. It does not save `status_before.txt` /
 `status_after.txt`. Edit its paths and credentials before running it.
 
+Since 2026-12-14 the sampler also records the queries offloaded during
+the run and their waits; summary columns `queries_per_s`,
+`slot_waited_pct`, `slot_wait_ms_per_query`, `queue_waits`,
+`queue_wait_ms_per_query` (every DuckDB call that waited over 1 ms for an
+executor thread, the applier's included, divided per offloaded query) and
+`ryw_waits` (read-your-writes waits, a count: they are not timed). A
+summary.csv of earlier runs has 20 columns, the new one 26.
+
 If the applier has not caught up 300 s after the load (the summary's
 "last sample behind" is the end of the sampling), note the lag at the end
 (last line of `apply.csv`) and let duckdb_check wait: it waits for the
