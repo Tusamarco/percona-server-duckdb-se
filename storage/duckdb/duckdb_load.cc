@@ -289,6 +289,19 @@ bool take_refresh(const std::string &db, const std::string &table,
   return true;
 }
 
+// Creates the lake schema of a database in a transaction of its own (no
+// transaction open on c). Inside a load's T1, loads running at once into a
+// database without a schema all created it: DuckDB commits one and fails
+// the others ("Catalog write-write conflict on create"). Here a loser of
+// that race tries again and finds the schema (IF NOT EXISTS).
+bool ensure_lake_schema(duckdb_connection c, const std::string &db,
+                        std::string *err) {
+  const std::string sql = "CREATE SCHEMA IF NOT EXISTS lake." + quote_ident(db);
+  for (int attempt = 0; attempt < 3; attempt++)
+    if (!run_sql(c, sql, err)) return false;
+  return true;
+}
+
 // Column names of a lake table.
 bool lake_columns(duckdb_connection c, const std::string &db,
                   const std::string &table, std::set<std::string> *names,
@@ -1619,9 +1632,8 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   const std::string target = lake_table(db, build_name);
   if (con->execute(
           [&](duckdb_connection c, std::string *e) {
-            if (run_sql(c, "BEGIN TRANSACTION", e) ||
-                run_sql(c, "CREATE SCHEMA IF NOT EXISTS lake." + quote_ident(db),
-                        e) ||
+            if (ensure_lake_schema(c, db, e) ||
+                run_sql(c, "BEGIN TRANSACTION", e) ||
                 // A leftover of a load interrupted between T1 and T2.
                 run_sql(c, "DROP TABLE IF EXISTS " + target, e) ||
                 run_sql(c, "CREATE TABLE " + target + " (" + columns + ")", e))
@@ -1988,7 +2000,8 @@ bool rename_in_lake(Lake::Connection &con, const std::string &db,
   }
   const bool failed = con.execute(
       [&](duckdb_connection c, std::string *e) {
-        bool f = run_sql(c, "BEGIN TRANSACTION", e);
+        bool f = (db != new_db && ensure_lake_schema(c, new_db, e)) ||
+                 run_sql(c, "BEGIN TRANSACTION", e);
         if (!f && db == new_db) {
           f = run_sql(c,
                       "ALTER TABLE " + lake_table(db, table) + " RENAME TO " +
@@ -1997,10 +2010,7 @@ bool rename_in_lake(Lake::Connection &con, const std::string &db,
         } else if (!f) {
           // DuckDB renames within a schema only: we copy the table (all its
           // rows, archived ones included) and drop the old one.
-          f = run_sql(c, "CREATE SCHEMA IF NOT EXISTS lake." +
-                             quote_ident(new_db),
-                      e) ||
-              run_sql(c,
+          f = run_sql(c,
                       "CREATE TABLE " + lake_table(new_db, new_table) +
                           " AS SELECT * FROM " + lake_table(db, table),
                       e) ||

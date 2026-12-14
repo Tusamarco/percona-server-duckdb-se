@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-78 tests (about 1.5 hours with a debug build); see
+79 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -2099,7 +2099,7 @@ such a CHAR value then misses them).
 - A refresh after DDL reloads the whole table and pauses the applier for all
   tables while it runs; column changes that keep the other columns as they
   are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 78 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 79 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

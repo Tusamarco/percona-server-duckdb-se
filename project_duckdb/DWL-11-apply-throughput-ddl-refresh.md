@@ -262,6 +262,14 @@ Tests: MTR `history_refresh_purge`; unit test
 run waits for the applier while holding the table's metadata lock, which
 the refresh needs: both wait, and the applier stops for every table.
 
+Fixed 2026-12-14 (Marco, `duckdb_load --threads=10` in sysbench-tpcc):
+loads running at once into a database without a lake schema failed with
+"Catalog write-write conflict on create": each created the schema inside
+its load transaction and DuckDB commits only the first. The schema is now
+created in a statement of its own before the load transaction (a loser of
+the race tries again and finds it); a RENAME TABLE into another database
+does the same. MTR `parallel_load`.
+
 ### 11a (2026-12-13, branch `duckdb-beta-dwl11`)
 
 Fixed 2026-12-14 (Marco saw `duckdb_apply_batches` 0 with
