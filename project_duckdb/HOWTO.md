@@ -2047,7 +2047,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). |
 | `duckdb_apply_lag_bytes` | Binary log between the applied position and its end, across files. |
 | `duckdb_apply_time_read_us`, `duckdb_apply_time_write_us`, `duckdb_apply_time_commit_us`, `duckdb_apply_time_refresh_us` | Where the applier's time goes since it started, in microseconds (DWL-11): reading and decoding binary log events, writing batches in DuckDB (deletes, archive marks, appends), the applied position and COMMIT, refreshes after DDL. Compare their growth over a run: `project_duckdb/perf/apply_sample.sh` does it. |
-| `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). |
+| `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). Like `duckdb_apply_batches`, only commits with changes count: the commit of the applied position alone (transactions on tables without a copy) is not a batch. Empty until the first batch. |
 | `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped (for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
 | `duckdb_apply_purge_transactions` / `duckdb_apply_archived_rows` | Tagged purge transactions on loaded tables; rows kept as archived rows. |

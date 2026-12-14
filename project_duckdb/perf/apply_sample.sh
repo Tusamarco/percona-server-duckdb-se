@@ -35,7 +35,10 @@ duckdb_apply_reader_state_code duckdb_memory_used_bytes duckdb_apply_last_batch"
 IN=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
 # One query per sample, the values in the order of VARS.
 ORDER=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
-QUERY="SELECT GROUP_CONCAT(VARIABLE_VALUE ORDER BY FIELD(VARIABLE_NAME, $ORDER) SEPARATOR '|')
+# duckdb_apply_last_batch is empty until the first batch: three empty
+# columns, so that every CSV row has the same columns.
+QUERY="SELECT GROUP_CONCAT(IF(VARIABLE_NAME = 'duckdb_apply_last_batch' AND VARIABLE_VALUE = '', ',,', VARIABLE_VALUE)
+         ORDER BY FIELD(VARIABLE_NAME, $ORDER) SEPARATOR '|')
        FROM performance_schema.global_status WHERE VARIABLE_NAME IN ($IN)"
 
 

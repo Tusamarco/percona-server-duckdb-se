@@ -1886,10 +1886,16 @@ bool BinlogReader::commit_pending(std::string *err) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_time_write_us += stats.write_us;
     m_time_commit_us += stats.commit_us;
-    m_last_batch = std::to_string(m_batch.transactions) + "," +
-                   std::to_string(m_batch.rows) + "," +
-                   std::to_string((stats.write_us + stats.commit_us) / 1000);
-    if (m_batch.transactions > 0) m_batches++;
+    // A commit of the applied position alone (transactions on tables
+    // without a copy, at most once a minute or when a query asks for it)
+    // is not a batch: neither counted nor shown as the last one. Its time
+    // stays in time_commit_us.
+    if (m_batch.transactions > 0) {
+      m_last_batch = std::to_string(m_batch.transactions) + "," +
+                     std::to_string(m_batch.rows) + "," +
+                     std::to_string((stats.write_us + stats.commit_us) / 1000);
+      m_batches++;
+    }
     m_rows_written += stats.deleted + stats.archived + stats.inserted;
     m_archived_rows += stats.archived_rows;
     m_applied = m_batch.end;

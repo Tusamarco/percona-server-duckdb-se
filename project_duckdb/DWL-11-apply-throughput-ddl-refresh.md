@@ -264,6 +264,12 @@ the refresh needs: both wait, and the applier stops for every table.
 
 ### 11a (2026-12-13, branch `duckdb-beta-dwl11`)
 
+Fixed 2026-12-14 (Marco saw `duckdb_apply_batches` 0 with
+`duckdb_apply_last_batch` `0,0,19` on thebeast): the commit of the
+applied position alone updated `duckdb_apply_last_batch` but not the
+batch count. It is not a batch: neither is updated now (its time stays in
+`_commit_us`). MTR `apply_timings`.
+
 Status variables: `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`,
 `_refresh_us` (microseconds since the applier started; reading excludes
 the writes, commits and refreshes that happen inside a reading pass; the
