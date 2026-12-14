@@ -91,6 +91,46 @@ SELECT duckdb_check_copy('ccdb.open_t') AS result;
 DROP USER nocheck@localhost;
 DROP DATABASE ccdb;
 
+--echo # The applier reaches a DDL on the table while a check or a resync of it
+--echo # waits (DWL-11, a bug fix): its refresh needs the metadata lock they hold,
+--echo # so they stop at once and the refresh goes on (before: both waited, the
+--echo # applier stopped for every table, up to 600 s)
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+--connect (con_rel, localhost, root,,test)
+--connection default
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO cc VALUES (6, 60, 6.000, 'x', 'low', NULL, NULL);
+ALTER TABLE cp MODIFY v BIGINT;
+--send SELECT duckdb_check_copy('test.cp') AS result
+--connection con_rel
+--sleep 2
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--connection default
+--reap
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.cp') AS result;
+
+--echo # The same for a resync of a history copy
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO cc VALUES (7, 70, 7.000, 'y', 'low', NULL, NULL);
+ALTER TABLE ch MODIFY v VARCHAR(20);
+--send ALTER TABLE ch SECONDARY_LOAD
+--connection con_rel
+--sleep 2
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--connection default
+--error ER_SECONDARY_ENGINE_PLUGIN
+--reap
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ch') AS result;
+--disconnect con_rel
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+
 SET SESSION duckdb_unload_history_confirm = ON;
 ALTER TABLE ch SECONDARY_UNLOAD;
 SET SESSION duckdb_unload_history_confirm = OFF;

@@ -1728,6 +1728,7 @@ are not stopped.
 | `identical, N rows in InnoDB and in the copy at <file>:<pos>` | nothing to do |
 | `... (M archived rows not compared)` | a history copy: only live rows have an InnoDB counterpart |
 | `DIFFERENT, ...; X InnoDB rows missing or different in the copy (first key K), Y copy rows not in InnoDB (first key K)` | the copy is wrong; the error log has the same line |
+| `the binlog applier is refreshing the copy after a DDL: nothing compared ...` | the applier reached a DDL on the table while the check waited; its refresh needs the table, so the check stops: run it again when the refresh is done |
 
 Refused inside a transaction, without the SELECT privilege on the table, on
 a table without a copy, and while the lake is closed. Repair a `DIFFERENT`

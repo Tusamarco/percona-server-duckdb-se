@@ -21,10 +21,10 @@
 # come after the DDL and before the load: a refresh, a refresh deferred to a
 # RENAME TABLE (the purges under both names), a purge from before a later
 # ADD COLUMN (NULL in the new column, as a refresh gives archived rows), a
-# table turned into a history table by its attribute. wait_applier.inc
-# before each check: the refresh must end before duckdb_check_copy() takes
-# the table's metadata lock (a check and a refresh of the same table wait
-# for each other: fixed in a next step).
+# table turned into a history table by its attribute. Each case waits for
+# its refresh (the counter), then duckdb_check_copy() waits for the rest;
+# wait_applier.inc would wait up to 60 s for the commit of a position
+# without changes.
 --source include/have_debug.inc
 --source ../include/have_duckdb.inc
 --let $pos_regex= / at [^ ]+:[0-9]+/ at <binlog position>/
@@ -42,6 +42,7 @@ ALTER TABLE hp SECONDARY_LOAD;
 --source ../include/wait_applier.inc
 
 --echo # A refresh (type change); an update and purges after the DDL
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
 SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
 INSERT INTO hold_t VALUES (1);
 ALTER TABLE hp MODIFY v BIGINT;
@@ -50,7 +51,8 @@ SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM hp WHERE id IN (1, 2);
 SET gtid_next = 'AUTOMATIC';
 SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
---source ../include/wait_applier.inc
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
 --replace_regex $pos_regex
 SELECT duckdb_check_copy('test.hp') AS result;
 SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
@@ -60,6 +62,7 @@ SELECT id FROM hp WHERE s = 'be';
 SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
 
 --echo # A purge before a later ADD COLUMN: NULL in the new column
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
 SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
 INSERT INTO hold_t VALUES (2);
 ALTER TABLE hp MODIFY v INT;
@@ -68,7 +71,8 @@ DELETE FROM hp WHERE id = 3;
 SET gtid_next = 'AUTOMATIC';
 ALTER TABLE hp ADD COLUMN c INT DEFAULT 5;
 SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
---source ../include/wait_applier.inc
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
 --replace_regex $pos_regex
 SELECT duckdb_check_copy('test.hp') AS result;
 SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
@@ -76,6 +80,7 @@ SELECT id, v, c FROM hp ORDER BY id;
 SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
 
 --echo # A refresh deferred to a RENAME TABLE: purges under both names
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
 SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
 INSERT INTO hold_t VALUES (3);
 ALTER TABLE hp MODIFY v BIGINT;
@@ -88,7 +93,8 @@ DELETE FROM hp2 WHERE id = 5;
 SET gtid_next = 'AUTOMATIC';
 INSERT INTO hp2 VALUES (6, 6, 'f', 6);
 SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
---source ../include/wait_applier.inc
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
 --replace_regex $pos_regex
 SELECT duckdb_check_copy('test.hp2') AS result;
 SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;

@@ -327,7 +327,8 @@ bool load_progress(const std::string &db, const std::string &table,
 WaitResult wait_for_applier(THD *thd, const BinlogPos &target,
                             unsigned long long timeout_ms, const char *why,
                             double *waited_seconds, std::string *refreshed,
-                            unsigned long long *rows) {
+                            unsigned long long *rows,
+                            const std::string *own_table) {
   const auto start = Clock::now();
   ThreadDisplay display(thd, &stage_wait_applier);
   display.show(std::string("Waiting for the DuckDB binlog applier: ") + why,
@@ -363,6 +364,10 @@ WaitResult wait_for_applier(THD *thd, const BinlogPos &target,
     static const std::string kRefreshing = "refreshing ";
     LoadProgress p;
     bool shown = false;
+    if (own_table != nullptr && state == kRefreshing + *own_table) {
+      result = WaitResult::REFRESHING;
+      break;
+    }
     if (state.compare(0, kRefreshing.size(), kRefreshing) == 0) {
       const std::string name = state.substr(kRefreshing.size());
       const size_t dot = name.find('.');

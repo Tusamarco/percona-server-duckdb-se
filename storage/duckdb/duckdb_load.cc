@@ -851,9 +851,15 @@ bool run_consistency_check(THD *thd, const TABLE &table, const std::string &db,
     return done(full + ": cannot read the current binary log position");
   const BinlogPos at{binlog_base_name(binlog_info.log_file_name),
                      binlog_info.pos};
+  // The applier may reach a DDL on this table while we wait: its refresh
+  // needs the metadata lock we hold, so we stop (own_table) and release it.
   const WaitResult w = wait_for_applier(thd, at, 600000,
                                         "the consistency check", nullptr,
-                                        nullptr, nullptr);
+                                        nullptr, nullptr, &full);
+  if (w == WaitResult::REFRESHING)
+    return done(full + ": the binlog applier is refreshing the copy after a "
+                       "DDL: nothing compared; run the check again when the "
+                       "refresh is done");
   if (w != WaitResult::APPLIED)
     return done(full + ": the binlog applier did not reach " + at.file + ":" +
                 std::to_string(at.pos) + " (" +
@@ -1731,14 +1737,29 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   // must be committed there first (later it would be skipped as a change of
   // the old copy). Writes on the table are blocked during the load, so
   // nothing after the load position concerns it.
+  // A DDL on the table before the load position: the applier's refresh
+  // needs the metadata lock we hold, so we stop instead of both waiting.
   if (resync) {
-    bool not_running = false;
-    if (BinlogReader::instance().wait_applied(load_position, thd,
-                                              &not_running, &err))
-      return fail_t2(err);
-    if (not_running)
-      warn(thd, "the binlog applier is not running: changes of " + full +
-                    " it has not applied are not in the archived rows");
+    switch (wait_for_applier(thd, load_position, 60000, "the resync", nullptr,
+                             nullptr, nullptr, &full)) {
+      case WaitResult::APPLIED:
+        break;
+      case WaitResult::NOT_RUNNING:
+        warn(thd, "the binlog applier is not running: changes of " + full +
+                      " it has not applied are not in the archived rows");
+        break;
+      case WaitResult::REFRESHING:
+        return fail_t2("the binlog applier is refreshing the copy after a "
+                       "DDL on the table; run the statement again when the "
+                       "refresh is done");
+      case WaitResult::KILLED:
+        return fail_t2("interrupted while waiting for the binlog applier");
+      case WaitResult::TIMEOUT:
+        return fail_t2("the binlog applier has not reached the load position " +
+                       load_position.file + ":" +
+                       std::to_string(load_position.pos) +
+                       " within 60 s; try again");
+    }
   }
 
   progress.phase(retain_history || takeover ? "copying archived rows, swapping"

@@ -214,6 +214,23 @@ the tests that mention what it changes; the full suite at the end.
 
 ## As implemented
 
+### Bug fix: a check or a resync and a refresh waiting for each other (2026-12-14)
+
+Found while testing 11c-1. `duckdb_check_copy()` (DWL-10 10c) and the
+resync of a history copy (DWL-3 3b) wait for the applier while they hold
+the table's metadata lock (the load's). When the applier reached a DDL on
+that table, its refresh waited for that lock: both waited, the applier
+stopped for every table, until the check's 600 s or the resync's 60 s
+ran out. `wait_for_applier()` now takes the caller's table
+(`own_table`) and returns `REFRESHING` as soon as the reader's state is
+"refreshing" that table (set before the refresh asks for the lock): the
+check answers "the binlog applier is refreshing the copy after a DDL:
+nothing compared ...", the resync fails with the same reason, the lock
+is released and the refresh goes on. Tests: MTR `check_copy` (both cases,
+applier held by a debug point); `history_refresh_purge` now waits for
+its refreshes (counter) and the check instead of `wait_applier.inc`
+(360 s to 180 s).
+
 ### 11c-1, bug fix (2026-12-13, branch `duckdb-beta-dwl11`)
 
 Found while designing 11c: a refresh after DDL of a history copy lost the
