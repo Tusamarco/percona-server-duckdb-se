@@ -18,6 +18,7 @@
 #include <strings.h>
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
@@ -1239,20 +1240,20 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
     // The rename a deferred refresh was waiting for: the table exists again,
     // under its new name. (Its new load position then skips any refresh of
     // the same name later in this statement.)
-    if (before.refresh_pending) refresh_copy(to, ColumnRenames());
+    if (before.refresh_pending) refresh_copy(to, ColumnRenames(), at);
   }
   for (const TableName &t : ddl.refresh) {
     // After a rename the target name is in the registry, with the old load
     // position: it is refreshed too.
     if (to_refresh(t))
-      refresh_copy(t, ddl.column_renames, false,
+      refresh_copy(t, ddl.column_renames, at, false,
                    ddl.in_place_candidate ? &ddl.column_ops : nullptr);
   }
   // SECONDARY_ENGINE_ATTRIBUTE alone (DWL#8): the load applies a
   // history_undo_days change as metadata, a retain_history change as a
   // refresh.
   for (const TableName &t : ddl.attribute_only)
-    if (to_refresh(t)) refresh_copy(t, ColumnRenames(), true);
+    if (to_refresh(t)) refresh_copy(t, ColumnRenames(), at, true);
   std::lock_guard<std::mutex> lk(m_mutex);
   m_state = "reading";
   return false;
@@ -1265,7 +1266,7 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
 // is later in the binary log (a DROP has already unloaded the copy).
 void BinlogReader::refresh_copy(const TableName &t,
                                 const ColumnRenames &ddl_renames,
-                                bool attribute_only,
+                                const BinlogPos &at, bool attribute_only,
                                 const ColumnOps *in_place_ops) {
   TableState state;
   if (!Registry::instance().snapshot(t.db, t.table, &state)) return;
@@ -1274,6 +1275,16 @@ void BinlogReader::refresh_copy(const TableName &t,
       state.refresh_pending
           ? compose_renames(decode_renames(state.pending_renames), ddl_renames)
           : ddl_renames;
+  // Where the copy stopped being applied (DWL#11 11c-1): this statement, or
+  // the first DDL of a refresh that waited for a RENAME (with the names the
+  // table had since). A history copy keeps the rows purged after it.
+  RefreshFrom from;
+  if (state.refresh_pending) from = decode_refresh_from(state.pending_from);
+  if (from.empty()) {
+    from.file = at.file;
+    from.pos = at.pos;
+    from.names = {t};
+  }
   {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_state = "refreshing " + t.db + "." + t.table;
@@ -1292,18 +1303,19 @@ void BinlogReader::refresh_copy(const TableName &t,
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   if (m_stop) {
     std::string pe;
-    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, &pe))
+    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, from,
+                                     &pe))
       ddl_failed(t, "cannot record the deferred refresh: " + pe);
     return;
   }
   if (attribute_only)
-    request_attribute_update(t.db, t.table);
+    request_attribute_update(t.db, t.table, from);
   else if (in_place_ops != nullptr && !state.refresh_pending)
     // DWL#11 11d: the load changes the copy in place if it can. A refresh
     // that waited for a RENAME composes several statements: a rebuild.
-    request_refresh(t.db, t.table, renames, *in_place_ops);
+    request_refresh(t.db, t.table, renames, from, *in_place_ops);
   else
-    request_refresh(t.db, t.table, renames);
+    request_refresh(t.db, t.table, renames, from);
   std::string e;
   unsigned sql_errno = 0;
   const auto refresh_started = std::chrono::steady_clock::now();
@@ -1335,7 +1347,8 @@ void BinlogReader::refresh_copy(const TableName &t,
   }
   if (sql_errno == ER_NO_SUCH_TABLE) {
     std::string pe;
-    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, &pe)) {
+    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, from,
+                                     &pe)) {
       ddl_failed(t, "cannot record the deferred refresh: " + pe);
       return;
     }
@@ -1388,6 +1401,175 @@ bool BinlogReader::handle_payload(const char *buf,
            ":" + std::to_string(at.pos) + ": " + istream.get_error_str();
     return true;
   }
+  return false;
+}
+
+bool BinlogReader::purged_rows(const BinlogPos &from, const BinlogPos &to,
+                               const std::vector<TableName> &names,
+                               std::vector<PurgedRows> *out, std::string *err) {
+  if (from.empty() || !(from < to)) return false;
+  const auto start = std::chrono::steady_clock::now();
+  bool purge = false;
+  uint64_t commit_time = 0;
+  std::map<unsigned long long, TableInfo> tables;  // Table_map id -> info
+  const TableInfo *grouped = nullptr;  // the info of out->back()
+  auto wanted = [&names](const std::string &db, const std::string &table) {
+    return std::any_of(names.begin(), names.end(), [&](const TableName &t) {
+      return t.db == db && t.table == table;
+    });
+  };
+  // One event; a compressed transaction payload calls it for its events.
+  std::function<bool(const unsigned char *, const BinlogPos &,
+                     const bev::Format_description_event &)>
+      event = [&](const unsigned char *data, const BinlogPos &at,
+                  const bev::Format_description_event &fde) -> bool {
+    const char *buf = reinterpret_cast<const char *>(data);
+    if (fde.footer()->checksum_alg == bev::BINLOG_CHECKSUM_ALG_UNDEF) {
+      *err = "format description of " + at.file + " not read before its events";
+      return true;
+    }
+    switch (static_cast<bev::Log_event_type>(data[EVENT_TYPE_OFFSET])) {
+      case bev::GTID_LOG_EVENT:
+      case bev::GTID_TAGGED_LOG_EVENT: {
+        bev::Gtid_event ev(buf, &fde);
+        if (!ev.header()->get_is_valid()) return invalid_event("GTID", at, err);
+        purge = ev.get_tsid().get_tag().to_string() == kAvoidPurgeTag;
+        // As the reader: 0 is never an archive time.
+        commit_time = ev.original_commit_timestamp != 0
+                          ? ev.original_commit_timestamp
+                          : now_micros();
+        tables.clear();
+        grouped = nullptr;
+        return false;
+      }
+      case bev::TABLE_MAP_EVENT: {
+        if (!purge) return false;
+        bev::Table_map_event ev(buf, &fde);
+        if (!ev.header()->get_is_valid())
+          return invalid_event("Table_map", at, err);
+        if (!wanted(ev.m_dbnam, ev.m_tblnam)) return false;
+        TableInfo info;
+        if (table_info(ev, &info, err)) {
+          *err = ev.m_dbnam + "." + ev.m_tblnam + ": " + *err;
+          return true;
+        }
+        tables[ev.m_table_id.id()] = std::move(info);
+        grouped = nullptr;
+        return false;
+      }
+      case bev::DELETE_ROWS_EVENT: {
+        if (!purge || tables.empty()) return false;
+        RowsEventHeader ev(buf, &fde);
+        if (!ev.header()->get_is_valid())
+          return invalid_event("Delete_rows", at, err);
+        auto it = tables.find(ev.table_id());
+        if (it == tables.end()) return false;
+        const TableInfo &info = it->second;
+        const std::vector<uint8_t> &bits = ev.before_columns();
+        for (size_t i = 0; i < info.columns.size(); i++)
+          if (i / 8 >= bits.size() || ((bits[i / 8] >> (i % 8)) & 1) == 0) {
+            *err = "partial row image in a purge of " + info.db + "." +
+                   info.table + " before " + at.file + ":" +
+                   std::to_string(at.pos);
+            return true;
+          }
+        if (grouped != &info) {
+          out->push_back(PurgedRows{info, {}});
+          grouped = &info;
+        }
+        const std::vector<uint8_t> &rows = ev.rows();
+        const unsigned char *pos = rows.data();
+        // The event library appends one zero byte after the row data.
+        const unsigned char *end = pos + (rows.empty() ? 0 : rows.size() - 1);
+        while (pos < end) {
+          Row before;
+          if (decode_row(info, bits, &pos, end, &before, err)) return true;
+          out->back().rows.push_back(ArchivedRow{std::move(before), commit_time});
+        }
+        return false;
+      }
+      case bev::TRANSACTION_PAYLOAD_EVENT: {
+        bev::Transaction_payload_event tpe(buf, &fde);
+        if (!tpe.header()->get_is_valid())
+          return invalid_event("Transaction_payload", at, err);
+        bev::Format_description_event inner_fde(fde);
+        inner_fde.footer()->checksum_alg = bev::BINLOG_CHECKSUM_ALG_OFF;
+        bev::compression::Payload_event_buffer_istream istream(tpe);
+        bev::compression::Payload_event_buffer_istream::Buffer_ptr_t inner;
+        while (istream >> inner)
+          if (event(inner->data(), at, inner_fde)) return true;
+        if (istream.has_error()) {
+          *err = "cannot decompress the transaction payload before " +
+                 at.file + ":" + std::to_string(at.pos) + ": " +
+                 istream.get_error_str();
+          return true;
+        }
+        return false;
+      }
+      default:
+        return false;
+    }
+  };
+
+  // The files from `from` to `to`, as the reader walks them (read_file()).
+  BinlogPos at = from;
+  while (true) {
+    Binlog_file_reader reader(true /* verify checksums */);
+    if (reader.open(binlog_full_path(at.file).c_str(), at.pos)) {
+      *err = "cannot open binary log " + at.file + ": " +
+             reader.get_error_str();
+      return true;
+    }
+    const bool last = at.file == to.file;
+    while (!(last && reader.position() >= to.pos)) {
+      unsigned char *data = nullptr;
+      unsigned int length = 0;
+      if (reader.read_event_data(&data, &length)) {
+        if (!last && reader.get_error_type() == Binlog_read_error::READ_EOF)
+          break;
+        *err = "cannot read binary log " + at.file + ": " +
+               reader.get_error_str();
+        return true;
+      }
+      const BinlogPos here{at.file, reader.position()};
+      if (data[EVENT_TYPE_OFFSET] == bev::FORMAT_DESCRIPTION_EVENT) {
+        bev::Format_description_event fde(reinterpret_cast<const char *>(data),
+                                          &reader.format_description_event());
+        const bool valid = fde.header()->get_is_valid();
+        if (valid) reader.set_format_description_event(fde);
+        reader.allocator()->deallocate(data);
+        if (!valid) return invalid_event("Format_description", here, err);
+        continue;
+      }
+      const bool failed = event(data, here, reader.format_description_event());
+      reader.allocator()->deallocate(data);
+      if (failed) return true;
+    }
+    if (last) break;
+    const std::vector<std::string> files = binlog_files();
+    std::string next;
+    if (!file_after(files, at.file, &next)) {
+      *err = "no binary log after " + at.file + " in the binary log index";
+      return true;
+    }
+    if (binlog_sequence(next) != binlog_sequence(at.file) + 1) {
+      *err = "binary logs after " + at.file + " were purged";
+      return true;
+    }
+    at = BinlogPos{next, 0};
+  }
+  size_t rows = 0;
+  for (const PurgedRows &p : *out) rows += p.rows.size();
+  if (rows > 0)
+    DUCKDB_LOG_INFO(
+      "binlog applier: %zu rows purged from %s.%s while its copy waited for "
+      "its refresh, read back from %s:%llu to %s:%llu in %.1f s",
+      rows, names.empty() ? "" : names.back().db.c_str(),
+      names.empty() ? "" : names.back().table.c_str(), from.file.c_str(),
+      static_cast<unsigned long long>(from.pos), to.file.c_str(),
+      static_cast<unsigned long long>(to.pos),
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count());
   return false;
 }
 

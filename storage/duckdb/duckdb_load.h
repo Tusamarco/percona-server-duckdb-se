@@ -35,17 +35,19 @@ namespace duckdb_se {
   column types, renamed columns followed), and the registry gets the new load
   position. Set by the binlog reader before it runs the internal
   SECONDARY_LOAD; the load consumes it.
-*/
-void request_refresh(const std::string &db, const std::string &table,
-                     const ColumnRenames &renames);
-/**
-  DWL#11 11d: the refresh may change the copy in place (ops: the
+
+  from (DWL#11 11c-1): where the copy stopped being applied (the DDL, or the
+  first DDL of a refresh that waited for a RENAME) and the table's names
+  since; a history copy keeps the rows purged after it as archived rows.
+
+  ops (DWL#11 11d): the refresh may change the copy in place (the
   statement's column clauses). The load applies them only if the copy with
   them equals the table now (else it rebuilds); took_in_place() then tells
   the reader that nothing was rebuilt.
 */
 void request_refresh(const std::string &db, const std::string &table,
-                     const ColumnRenames &renames, const ColumnOps &ops);
+                     const ColumnRenames &renames, const RefreshFrom &from,
+                     const ColumnOps &ops = ColumnOps());
 bool took_in_place(const std::string &db, const std::string &table);
 /** Drops a request the load did not consume (the load failed early). */
 void cancel_refresh(const std::string &db, const std::string &table);
@@ -62,7 +64,8 @@ void cancel_check(const std::string &db, const std::string &table);
 /** An ALTER TABLE ... SECONDARY_ENGINE_ATTRIBUTE alone (DWL#8): the next
     SECONDARY_LOAD of the table applies a history_undo_days change without
     rebuilding the copy (a retain_history change still rebuilds it). */
-void request_attribute_update(const std::string &db, const std::string &table);
+void request_attribute_update(const std::string &db, const std::string &table,
+                              const RefreshFrom &from);
 void cancel_attribute_update(const std::string &db, const std::string &table);
 
 /**
@@ -86,7 +89,7 @@ bool mark_stale_in_lake(Lake::Connection &con, const std::string &db,
 bool mark_refresh_pending_in_lake(Lake::Connection &con, const std::string &db,
                                   const std::string &table,
                                   const ColumnRenames &renames,
-                                  std::string *err);
+                                  const RefreshFrom &from, std::string *err);
 
 /** duckdb_history_check_only and duckdb_unload_history_confirm of the
     session (ha_duckdb.cc, DWL#3 step 3b). */

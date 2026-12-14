@@ -171,6 +171,24 @@ class BinlogReader {
   /** A warning when binlog expiry may purge logs the reader needs, or "". */
   static std::string expiry_warning();
 
+  /** The rows of purge transactions on one table, as of one Table_map. */
+  struct PurgedRows {
+    TableInfo info;
+    std::vector<ArchivedRow> rows;
+  };
+  /**
+    Reads the binary log after `from` up to `to` for the purge transactions
+    (DWL#5) on the table, under any of `names`, and returns their deleted
+    rows with the purge's commit time (DWL#11 11c-1). A refresh after DDL
+    of a history copy keeps them as archived rows: those rows are no longer
+    in InnoDB, and the old copy never received the purges. Called by the
+    load, outside the reader thread. true on error (a file purged, a partial
+    row image), with *err.
+  */
+  static bool purged_rows(const BinlogPos &from, const BinlogPos &to,
+                          const std::vector<TableName> &names,
+                          std::vector<PurgedRows> *out, std::string *err);
+
  private:
   struct Trx {
     bool relevant{false};
@@ -219,8 +237,8 @@ class BinlogReader {
   bool handle_event(const unsigned char *data, const BinlogPos &at,
                     const mysql::binlog::event::Format_description_event &fde,
                     std::string *err);
-  bool table_info(const mysql::binlog::event::Table_map_event &ev,
-                  TableInfo *info, std::string *err);
+  static bool table_info(const mysql::binlog::event::Table_map_event &ev,
+                         TableInfo *info, std::string *err);
   bool handle_rows(const char *buf,
                    const mysql::binlog::event::Format_description_event &fde,
                    const BinlogPos &at, std::string *err);
@@ -229,7 +247,7 @@ class BinlogReader {
                   std::string *err);
   /** Refreshes one copy after DDL; deferred if the table was renamed. */
   void refresh_copy(const TableName &t, const ColumnRenames &ddl_renames,
-                    bool attribute_only = false,
+                    const BinlogPos &at, bool attribute_only = false,
                     const ColumnOps *in_place_ops = nullptr);
   /** A copy that could not follow a DDL: stale, error log, counter. */
   void ddl_failed(const TableName &t, const std::string &why);
@@ -237,7 +255,8 @@ class BinlogReader {
   bool handle_payload(const char *buf,
                       const mysql::binlog::event::Format_description_event &fde,
                       const BinlogPos &at, std::string *err);
-  bool invalid_event(const char *what, const BinlogPos &at, std::string *err);
+  static bool invalid_event(const char *what, const BinlogPos &at,
+                            std::string *err);
   /** A row written to __duckdb.history_requests (DWL#8 phase 4). */
   bool request_row(const TableInfo &info, const Row &row, std::string *err);
   /** Ends a transaction that carries history requests: applies them. */

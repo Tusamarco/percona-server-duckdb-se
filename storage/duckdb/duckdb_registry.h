@@ -60,6 +60,10 @@ struct LoadedTable {
   bool refresh_pending{false};
   /** Column renames for that refresh (encode_renames()). */
   std::string pending_renames;
+  /** Where the copy stopped being applied and the names the table had since
+      (encode_refresh_from()), for the purges the refresh must keep (DWL#11
+      11c-1). */
+  std::string pending_from;
   /**
     duckdb_history_delete with force changed live rows (DWL#8): the copy is
     applied but differs from InnoDB, so it is not offloaded until a reload.
@@ -111,6 +115,7 @@ struct TableState {
   unsigned undo_days{0};
   bool has_marks{false};
   std::string pending_renames;
+  std::string pending_from;
   std::string pk_columns;
   std::string weight_columns;
   BinlogPos load_position;
@@ -188,7 +193,8 @@ class Registry {
                      unsigned days);
   void set_marks(const std::string &db, const std::string &table, bool marks);
   void mark_refresh_pending(const std::string &db, const std::string &table,
-                            const std::string &pending_renames);
+                            const std::string &pending_renames,
+                            const std::string &pending_from);
   /**
     Moves the entry to a new name (RENAME TABLE, DWL#4 step 4d). The server
     renamed the table under an exclusive metadata lock, so no handler holds

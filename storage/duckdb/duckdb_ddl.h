@@ -107,6 +107,22 @@ ColumnRenames compose_renames(const ColumnRenames &first,
 std::string encode_renames(const ColumnRenames &renames);
 ColumnRenames decode_renames(std::string_view text);
 
+/**
+  Where a copy stopped being applied before its refresh (a binary log
+  position) and the names its table had since then (DWL#11 11c-1): the
+  refresh reads that range for the table's purges, whose rows are no longer
+  in InnoDB and must become archived rows of the new copy.
+*/
+struct RefreshFrom {
+  std::string file;
+  unsigned long long pos{0};
+  std::vector<TableName> names;
+  bool empty() const { return file.empty(); }
+};
+/** For lake.__mysql.tables.pending_from, and back (empty if invalid). */
+std::string encode_refresh_from(const RefreshFrom &from);
+RefreshFrom decode_refresh_from(std::string_view text);
+
 }  // namespace duckdb_se
 
 #endif  // STORAGE_DUCKDB_DUCKDB_DDL_H_

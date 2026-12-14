@@ -556,6 +556,42 @@ ColumnRenames decode_renames(std::string_view text) {
   return out;
 }
 
+// "file\x1fpos", then "\x1edb\x1ftable" for each name. Database and table
+// names cannot contain these characters either.
+std::string encode_refresh_from(const RefreshFrom &from) {
+  if (from.empty()) return "";
+  std::string out = from.file + kNameSep + std::to_string(from.pos);
+  for (const TableName &t : from.names)
+    out += kPairSep + t.db + kNameSep + t.table;
+  return out;
+}
+
+RefreshFrom decode_refresh_from(std::string_view text) {
+  RefreshFrom out;
+  size_t start = 0;
+  bool first = true;
+  while (start < text.size()) {
+    size_t end = text.find(kPairSep, start);
+    if (end == std::string_view::npos) end = text.size();
+    const std::string_view part = text.substr(start, end - start);
+    const size_t sep = part.find(kNameSep);
+    if (sep == std::string_view::npos) return RefreshFrom();
+    const std::string a(part.substr(0, sep)), b(part.substr(sep + 1));
+    if (first) {
+      if (a.empty() || b.empty() ||
+          b.find_first_not_of("0123456789") != std::string::npos)
+        return RefreshFrom();
+      out.file = a;
+      out.pos = std::stoull(b);
+      first = false;
+    } else {
+      out.names.push_back(TableName{a, b});
+    }
+    start = end + 1;
+  }
+  return out;
+}
+
 DdlStatement parse_ddl(std::string_view query, const std::string &default_db,
                        bool lower_case_names) {
   return Parser(tokenize(query), default_db, lower_case_names).parse();

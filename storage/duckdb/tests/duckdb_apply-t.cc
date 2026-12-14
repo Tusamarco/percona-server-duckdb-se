@@ -877,6 +877,21 @@ TEST(DuckdbDdl, EncodeDecodeRenames) {
   EXPECT_TRUE(encode_renames({}).empty());
 }
 
+TEST(DuckdbDdl, EncodeDecodeRefreshFrom) {
+  RefreshFrom f;
+  f.file = "binlog.000012";
+  f.pos = 4711;
+  f.names = {{"shop", "orders"}, {"arch ive", "orders.old"}};
+  const RefreshFrom d = decode_refresh_from(encode_refresh_from(f));
+  EXPECT_EQ(d.file, f.file);
+  EXPECT_EQ(d.pos, f.pos);
+  EXPECT_EQ(d.names, f.names);
+  EXPECT_TRUE(encode_refresh_from(RefreshFrom()).empty());
+  EXPECT_TRUE(decode_refresh_from("").empty());
+  EXPECT_TRUE(decode_refresh_from("binlog.000012").empty());
+  EXPECT_TRUE(decode_refresh_from("binlog.000012\x1fx12").empty());
+}
+
 
 // DWL#6 step A1: weight strings follow the MySQL collation.
 TEST(DuckdbCollation, Weights) {

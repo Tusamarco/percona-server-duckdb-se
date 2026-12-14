@@ -152,6 +152,17 @@ class OpenTransaction {
 bool commit_batch(Lake::Connection &con, const Batch &batch, bool debug_log,
                   CommitStats *stats, std::string *err);
 
+/**
+  Appends rows as archived rows (with their archive time) to the lake table
+  db.table, inside the caller's open DuckDB transaction: the purges a
+  refresh after DDL reads back from the binary log (DWL#11 11c-1). Columns are
+  mapped by name; a lake column the rows do not have is NULL.
+*/
+bool append_archived_rows(duckdb_connection c, const TableInfo &info,
+                          const std::string &db, const std::string &table,
+                          const std::vector<ArchivedRow> &rows,
+                          std::string *err);
+
 /** Writes the applied position inside the caller's open DuckDB transaction
     (a replicated history request commits it with its change, DWL#8). */
 bool write_applied_position(duckdb_connection c, const BinlogPos &pos,

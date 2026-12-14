@@ -214,6 +214,37 @@ the tests that mention what it changes; the full suite at the end.
 
 ## As implemented
 
+### 11c-1, bug fix (2026-12-13, branch `duckdb-beta-dwl11`)
+
+Found while designing 11c: a refresh after DDL of a history copy lost the
+rows purged between the DDL and the refresh's load. They were no longer
+in InnoDB, the old copy never received the purges, and the applier
+skipped them afterwards (before the load position). The window is short
+when the applier keeps up, the whole lag when it is behind, and the
+refresh's whole wait when it waits for a `RENAME TABLE`. Reproduced on
+the debug build (rows 1 and 2 purged after a `MODIFY`, gone from FULL
+scope).
+
+Fix: the load of the refresh reads the binary log from the DDL to its own
+position (`BinlogReader::purged_rows()`) for the table's purge
+transactions, under every name the table had since, and appends their
+row images (the full last version, weights and ENUM indexes from the
+decoder) as archived rows to the build table in T1
+(`append_archived_rows()`, the applier's own append, NULL for a column a
+later DDL added). Writes on the table are blocked during the load, so
+nothing after its position concerns it. Where the copy stopped being
+applied travels with the refresh request (`RefreshFrom`); a refresh that
+waits for a RENAME keeps it in the registry (`pending_from`, new by
+migration), and each RENAME of the waiting table adds its new name. A
+binary log already purged fails the refresh (the copy becomes stale, its
+archived rows kept), never a silent loss.
+
+Tests: MTR `history_refresh_purge`; unit test
+`DuckdbDdl.EncodeDecodeRefreshFrom`. Found on the way, for a next step:
+`duckdb_check_copy()` on a table whose refresh the applier is about to
+run waits for the applier while holding the table's metadata lock, which
+the refresh needs: both wait, and the applier stops for every table.
+
 ### 11a (2026-12-13, branch `duckdb-beta-dwl11`)
 
 Status variables: `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`,

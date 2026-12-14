@@ -245,7 +245,8 @@ constexpr const char *kBuildSuffix = "__duckdb_build";
 std::mutex g_refresh_mutex;
 struct RefreshRequest {
   ColumnRenames renames;
-  ColumnOps ops;  // DWL#11 11d: empty, a rebuild
+  RefreshFrom from;  // DWL#11 11c-1
+  ColumnOps ops;     // DWL#11 11d: empty, a rebuild
 };
 std::map<std::pair<std::string, std::string>, RefreshRequest> g_refresh;
 // Refreshes done in place (DWL#11 11d), until the reader asks.
@@ -255,7 +256,7 @@ std::set<std::pair<std::string, std::string>> g_in_place_done;
 // alone, read by the binlog reader; applied without a refresh when
 // retain_history does not change.
 std::mutex g_attribute_mutex;
-std::set<std::pair<std::string, std::string>> g_attribute_only;
+std::map<std::pair<std::string, std::string>, RefreshFrom> g_attribute_only;
 
 // Consistency check requests (DWL#10 step 10c, duckdb_check_copy()).
 std::mutex g_check_mutex;
@@ -266,17 +267,23 @@ bool take_check(const std::string &db, const std::string &table) {
   return g_check.erase({db, table}) > 0;
 }
 
-bool take_attribute_update(const std::string &db, const std::string &table) {
+bool take_attribute_update(const std::string &db, const std::string &table,
+                           RefreshFrom *from) {
   std::lock_guard<std::mutex> guard(g_attribute_mutex);
-  return g_attribute_only.erase({db, table}) > 0;
+  auto it = g_attribute_only.find({db, table});
+  if (it == g_attribute_only.end()) return false;
+  *from = std::move(it->second);
+  g_attribute_only.erase(it);
+  return true;
 }
 
 bool take_refresh(const std::string &db, const std::string &table,
-                  ColumnRenames *renames, ColumnOps *ops) {
+                  ColumnRenames *renames, RefreshFrom *from, ColumnOps *ops) {
   std::lock_guard<std::mutex> guard(g_refresh_mutex);
   auto it = g_refresh.find({db, table});
   if (it == g_refresh.end()) return false;
   *renames = std::move(it->second.renames);
+  *from = std::move(it->second.from);
   *ops = std::move(it->second.ops);
   g_refresh.erase(it);
   return true;
@@ -628,15 +635,10 @@ bool compare_history_structure(
 }  // namespace
 
 void request_refresh(const std::string &db, const std::string &table,
-                     const ColumnRenames &renames) {
+                     const ColumnRenames &renames, const RefreshFrom &from,
+                     const ColumnOps &ops) {
   std::lock_guard<std::mutex> guard(g_refresh_mutex);
-  g_refresh[{db, table}] = RefreshRequest{renames, {}};
-}
-
-void request_refresh(const std::string &db, const std::string &table,
-                     const ColumnRenames &renames, const ColumnOps &ops) {
-  std::lock_guard<std::mutex> guard(g_refresh_mutex);
-  g_refresh[{db, table}] = RefreshRequest{renames, ops};
+  g_refresh[{db, table}] = RefreshRequest{renames, from, ops};
 }
 
 bool took_in_place(const std::string &db, const std::string &table) {
@@ -659,9 +661,10 @@ void cancel_check(const std::string &db, const std::string &table) {
   g_check.erase({db, table});
 }
 
-void request_attribute_update(const std::string &db, const std::string &table) {
+void request_attribute_update(const std::string &db, const std::string &table,
+                              const RefreshFrom &from) {
   std::lock_guard<std::mutex> guard(g_attribute_mutex);
-  g_attribute_only.insert({db, table});
+  g_attribute_only[{db, table}] = from;
 }
 
 void cancel_attribute_update(const std::string &db, const std::string &table) {
@@ -1422,8 +1425,9 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   ColumnRenames column_renames;
   // An attribute-only change that keeps retain_history: metadata only
   // (DWL#8: history_undo_days), the copy is not rebuilt.
+  RefreshFrom refresh_from;  // DWL#11 11c-1
   const bool attribute_only =
-      existing != nullptr && take_attribute_update(db, name);
+      existing != nullptr && take_attribute_update(db, name, &refresh_from);
   // Above the global maximum: an explicit SECONDARY_LOAD is refused; through
   // DDL (the applier) the value is capped, never a stale copy for a setting.
   if (undo_days > history_undo_max_days()) {
@@ -1445,7 +1449,8 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   ColumnOps column_ops;  // DWL#11 11d
   const bool ddl_refresh =
       existing != nullptr &&
-      (take_refresh(db, name, &column_renames, &column_ops) || attribute_only);
+      (take_refresh(db, name, &column_renames, &refresh_from, &column_ops) ||
+       attribute_only);
   std::string src_db = db, src_table = name;  // the copy replaced
   bool takeover = false;  // reattach, resync or adopt: structure must match
   bool resync = false;
@@ -1640,6 +1645,28 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                      &err);
   if (!err.empty()) return rollback(err);
 
+  // DWL#11 11c-1: a refresh after DDL of a history copy. Rows purged after
+  // the copy stopped being applied (the DDL) and before this load are no
+  // longer in InnoDB, and the old copy never received the purges: we read
+  // them back from the binary log and keep them as archived rows, with their
+  // last values (the full row image of the purge). Writes on the table are
+  // blocked during the load, so nothing after load_position concerns it.
+  std::vector<BinlogReader::PurgedRows> purged;
+  size_t purged_count = 0;
+  if (ddl_refresh && retain_history && !refresh_from.empty()) {
+    progress.phase("reading purges from the binary log");
+    std::vector<TableName> names = refresh_from.names;
+    if (names.empty()) names.push_back(TableName{db, name});
+    if (BinlogReader::purged_rows(
+            BinlogPos{refresh_from.file, refresh_from.pos}, load_position,
+            names, &purged, &err))
+      return rollback("cannot read the purges of the table since the DDL "
+                      "from the binary log (their rows would be lost from "
+                      "the history): " +
+                      err);
+    for (const auto &p : purged) purged_count += p.rows.size();
+  }
+
   progress.rows(rows);
   progress.phase("committing");
   // T1: close the appender, check the count, commit the build table.
@@ -1659,6 +1686,9 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                    ", DuckDB " + count;
               return true;
             }
+            for (const auto &p : purged)
+              if (append_archived_rows(c, p.info, db, build_name, p.rows, e))
+                return true;
             // MTR (DWL#10 10c): a copy that differs from InnoDB, for the
             // consistency check to find: one value of the first non-key
             // column of one row set to NULL.
@@ -1797,9 +1827,14 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                                 ")"
                           : resync ? "resynced" : takeover ? "reattached"
                                                            : "loaded";
-  DUCKDB_LOG_INFO("%s %s %s the lake: %llu rows in %.1f s%s", action.c_str(),
-                  full.c_str(), replace ? "in" : "into", rows, secs,
-                  retain_history ? " (retain_history)" : "");
+  DUCKDB_LOG_INFO("%s %s %s the lake: %llu rows in %.1f s%s%s",
+                  action.c_str(), full.c_str(), replace ? "in" : "into", rows,
+                  secs, retain_history ? " (retain_history)" : "",
+                  purged_count > 0
+                      ? (", " + std::to_string(purged_count) +
+                         " rows purged since the DDL kept as archived rows")
+                            .c_str()
+                      : "");
   return false;
 }
 
@@ -1920,6 +1955,16 @@ bool rename_in_lake(Lake::Connection &con, const std::string &db,
     *err = "the lake already has a copy named " + new_db + "." + new_table;
     return true;
   }
+  // A refresh waiting for this RENAME reads the purges since its DDL under
+  // every name the table had (DWL#11 11c-1).
+  std::string pending_from = state.pending_from;
+  if (state.refresh_pending) {
+    RefreshFrom from = decode_refresh_from(state.pending_from);
+    if (!from.empty()) {
+      from.names.push_back(TableName{new_db, new_table});
+      pending_from = encode_refresh_from(from);
+    }
+  }
   const bool failed = con.execute(
       [&](duckdb_connection c, std::string *e) {
         bool f = run_sql(c, "BEGIN TRANSACTION", e);
@@ -1944,7 +1989,9 @@ bool rename_in_lake(Lake::Connection &con, const std::string &db,
             run_sql(c,
                     "UPDATE lake.__mysql.tables SET db = " +
                         quote_literal(new_db) + ", tbl = " +
-                        quote_literal(new_table) + registry_where(db, table),
+                        quote_literal(new_table) + ", pending_from = " +
+                        quote_literal(pending_from) +
+                        registry_where(db, table),
                     e) ||
             run_sql(c, "COMMIT", e);
         if (f) {
@@ -1956,19 +2003,26 @@ bool rename_in_lake(Lake::Connection &con, const std::string &db,
       err);
   if (failed) return true;
   Registry::instance().rename(db, table, new_db, new_table);
+  if (state.refresh_pending)
+    Registry::instance().mark_refresh_pending(new_db, new_table,
+                                              state.pending_renames,
+                                              pending_from);
   return false;
 }
 
 bool mark_refresh_pending_in_lake(Lake::Connection &con, const std::string &db,
                                   const std::string &table,
                                   const ColumnRenames &renames,
-                                  std::string *err) {
+                                  const RefreshFrom &from, std::string *err) {
   std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
   const std::string encoded = encode_renames(renames);
-  Registry::instance().mark_refresh_pending(db, table, encoded);
+  const std::string encoded_from = encode_refresh_from(from);
+  Registry::instance().mark_refresh_pending(db, table, encoded, encoded_from);
   return con.run("UPDATE lake.__mysql.tables SET state = 'refresh_pending', "
                  "pending_renames = " +
-                     quote_literal(encoded) + registry_where(db, table),
+                     quote_literal(encoded) +
+                     ", pending_from = " + quote_literal(encoded_from) +
+                     registry_where(db, table),
                  err);
 }
 

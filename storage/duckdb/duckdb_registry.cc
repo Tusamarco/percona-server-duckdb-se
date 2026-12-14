@@ -61,6 +61,9 @@ const char *const *Registry::migration_sql() {
       // DWL#8 undo (2026-11-29): the table's "history_undo_days".
       "ALTER TABLE lake.__mysql.tables ADD COLUMN IF NOT EXISTS "
       "undo_days UINTEGER",
+      // DWL#11 11c-1 (2026-12-13): start of a pending refresh's purge scan.
+      "ALTER TABLE lake.__mysql.tables ADD COLUMN IF NOT EXISTS "
+      "pending_from VARCHAR",
       // DWL#11 11d (2026-12-13): the definition of each column at the load,
       // for column changes made in place (duckdb_load.cc,
       // column_signature()).
@@ -75,8 +78,8 @@ bool Registry::reload(duckdb_connection con, std::string *err) {
   if (duckdb_query(con,
                    "SELECT db, tbl, retain_history, state, load_gtid_set, "
                    "load_binlog_file, load_binlog_pos, pending_renames, "
-                   "pk_columns, weight_columns, coalesce(undo_days, 0) "
-                   "FROM lake.__mysql.tables",
+                   "pk_columns, weight_columns, coalesce(undo_days, 0), "
+                   "pending_from FROM lake.__mysql.tables",
                    &res) == DuckDBError) {
     const char *msg = duckdb_result_error(&res);
     *err = msg != nullptr ? msg : "cannot read lake.__mysql.tables";
@@ -104,6 +107,9 @@ bool Registry::reload(duckdb_connection con, std::string *err) {
     char *renames = duckdb_value_varchar(&res, 7, r);
     t.pending_renames = renames != nullptr ? renames : "";
     duckdb_free(renames);
+    char *from = duckdb_value_varchar(&res, 11, r);
+    t.pending_from = from != nullptr ? from : "";
+    duckdb_free(from);
     char *pk = duckdb_value_varchar(&res, 8, r);
     t.pk_columns = pk != nullptr ? pk : "";
     duckdb_free(pk);
@@ -160,6 +166,7 @@ void Registry::add(const std::string &db, const std::string &table,
   t.undo_days = undo_days;
   t.has_marks = false;  // a load makes pending requests final first
   t.pending_renames.clear();
+  t.pending_from.clear();
   t.pk_columns = pk_columns;
   t.weight_columns = weight_columns;
   t.load_gtid_set = load_gtid_set;
@@ -178,6 +185,7 @@ bool Registry::snapshot(const std::string &db, const std::string &table,
   state->undo_days = t->undo_days;
   state->has_marks = t->has_marks;
   state->pending_renames = t->pending_renames;
+  state->pending_from = t->pending_from;
   state->pk_columns = t->pk_columns;
   state->weight_columns = t->weight_columns;
   state->load_position = t->load_position;
@@ -200,6 +208,7 @@ std::vector<Registry::Listed> Registry::list() {
     l.state.undo_days = t.undo_days;
     l.state.has_marks = t.has_marks;
     l.state.pending_renames = t.pending_renames;
+    l.state.pending_from = t.pending_from;
     l.state.pk_columns = t.pk_columns;
     l.state.weight_columns = t.weight_columns;
     l.state.load_position = t.load_position;
@@ -286,6 +295,7 @@ bool Registry::rename(const std::string &db, const std::string &table,
   to.undo_days = from->undo_days;
   to.has_marks = from->has_marks;
   to.pending_renames = from->pending_renames;
+  to.pending_from = from->pending_from;
   to.pk_columns = from->pk_columns;
   to.weight_columns = from->weight_columns;
   to.load_gtid_set = from->load_gtid_set;
@@ -296,12 +306,14 @@ bool Registry::rename(const std::string &db, const std::string &table,
 
 void Registry::mark_refresh_pending(const std::string &db,
                                     const std::string &table,
-                                    const std::string &pending_renames) {
+                                    const std::string &pending_renames,
+                                    const std::string &pending_from) {
   std::lock_guard<std::mutex> guard(m_mutex);
   LoadedTable *t = live(Key(db, table));
   if (t == nullptr) return;
   t->refresh_pending = true;
   t->pending_renames = pending_renames;
+  t->pending_from = pending_from;
 }
 
 void Registry::set_pk_columns(const std::string &db, const std::string &table,
