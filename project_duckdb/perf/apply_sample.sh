@@ -23,6 +23,9 @@
 # usage: MYSQL="mysql -h host -P 3306 -u dba -pSECRET" \
 #        DURATION=600 INTERVAL=1 OUT=apply-run1.csv ./apply_sample.sh
 #        ./apply_sample.sh --summary apply-run1.csv   (the summary again)
+# SUMMARY_FORMAT=csv prints the summary as a CSV header and one row (RUN,
+# if set, fills its first column), to collect several runs in one file;
+# the default is text.
 # The user needs to read performance_schema.global_status.
 INTERVAL=${INTERVAL:-1}
 DURATION=${DURATION:-0}   # 0: until Ctrl-C
@@ -43,7 +46,7 @@ QUERY="SELECT GROUP_CONCAT(IF(VARIABLE_NAME = 'duckdb_apply_last_batch' AND VARI
 
 
 summary() {
-  awk -F, 'NR == 2 { first = $0 }
+  awk -F, -v fmt="${SUMMARY_FORMAT:-text}" -v run="${RUN:-}" 'NR == 2 { first = $0 }
            NR > 1  { n++; lag[n] = $2; if ($2 > max) max = $2; last = $0
                      if (n == 1) t0 = $1
                      if ($2 > 0 || $3 > 0) behind = $1 - t0
@@ -61,6 +64,16 @@ summary() {
              trx = b[4] - a[4]; rows = b[5] - a[5]; batches = b[6] - a[6]
              rd = b[7] - a[7]; wr = b[8] - a[8]; cm = b[9] - a[9]; rf = b[10] - a[10]
              busy = rd + wr + cm + rf; if (busy <= 0) busy = 1
+             if (fmt == "csv") {
+               print "run,samples,seconds,lag_max,lag_p50,lag_p95,lag_p99,trx_per_s,rows_per_s,batches,trx_per_batch,busy_pct,read_pct,write_pct,commit_pct,refresh_pct,write_ms_per_batch,commit_ms_per_batch,behind_until_s,memory_max_mb"
+               printf "%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.0f,%.0f,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%.0f\n",
+                      run, n, secs, max, p50, p95, p99, trx / secs, rows / secs, batches,
+                      (batches > 0 ? trx / batches : 0), 100 * busy / (secs * 1e6),
+                      100 * rd / busy, 100 * wr / busy, 100 * cm / busy, 100 * rf / busy,
+                      (batches > 0 ? wr / batches / 1000 : 0), (batches > 0 ? cm / batches / 1000 : 0),
+                      behind, mem / 1048576
+               exit
+             }
              printf "samples %d over %d s\n", n, secs
              printf "lag seconds: max %.3f  p50 %.3f  p95 %.3f  p99 %.3f\n", max, p50, p95, p99
              printf "applied: %.0f transactions/s, %.0f rows/s, %d batches (%.1f transactions per batch)\n",
@@ -81,7 +94,8 @@ fi
 trap 'echo; summary; exit 0' INT TERM
 echo "time,lag_seconds,lag_bytes,transactions_read,rows_written,batches,time_read_us,time_write_us,time_commit_us,time_refresh_us,state_code,memory_used_bytes,last_batch_trx,last_batch_rows,last_batch_ms" > "$OUT"
 
-echo "sampling every ${INTERVAL}s into $OUT$( [ "$DURATION" -gt 0 ] && echo " for ${DURATION}s"), Ctrl-C to stop"
+# On stderr: stdout carries only the summary (SUMMARY_FORMAT=csv: one row).
+echo "sampling every ${INTERVAL}s into $OUT$( [ "$DURATION" -gt 0 ] && echo " for ${DURATION}s"), Ctrl-C to stop" >&2
 start=$(date +%s)
 while :; do
   now=$(date +%s)
