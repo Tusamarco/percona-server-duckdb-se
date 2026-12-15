@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-82 tests (about 1.5 hours with a debug build); see
+83 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -120,6 +120,8 @@ binlog_encryption         = OFF      # encrypted binary logs are not supported
 # recommended
 binlog_expire_logs_seconds = 604800  # at least one day: the applier must be able
                                      # to read every binary log it has not applied
+                                     # (while it runs the server keeps them anyway;
+                                     # this covers the applier off, the server down)
 log_error_verbosity        = 3       # the plugin's progress messages are notes
 ```
 
@@ -1889,8 +1891,20 @@ SHOW GLOBAL STATUS LIKE 'duckdb%';
   `duckdb_applied_gtid` (what DuckDB contains) against the reader position
   `duckdb_apply_reader_file` / `duckdb_apply_reader_position`.
 
-Binary logs purged before the applier read them (the server was down too long,
-or `binlog_expire_logs_seconds` is short): the error log names the tables that
+While the applier runs, also in `error:` state, the server does not purge
+the binary log of the applied position nor any later one (the applier is
+registered as reading it, as a replica's dump thread is; since 2026-12-15).
+`PURGE BINARY LOGS` stops there with warning 1867 ("file ... was not purged
+because it was being read by 1 thread(s)") and the error log notes "being
+read by thread number 0"; binary log expiry stops there too. So a lagging
+or stopped-in-error applier keeps its binary logs, like a connected
+replica: we check `duckdb_apply_reader_state` and the applied position, fix
+the cause, and the files are freed as the applier moves on. To free them
+anyway, `SET GLOBAL duckdb_enable = OFF`; purging them then makes a gap.
+
+Binary logs purged before the applier read them (purged while
+`duckdb_enable = OFF`, the server was down too long, or
+`binlog_expire_logs_seconds` is short): the error log names the tables that
 may miss changes. With `duckdb_apply_gap_action = STOP` (default) the applier
 stops in `error:` state. Then:
 
@@ -2129,7 +2143,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 82 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 83 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

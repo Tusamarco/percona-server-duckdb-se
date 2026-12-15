@@ -247,6 +247,27 @@ the tests that mention what it changes; the full suite at the end.
 
 ## As implemented
 
+### Bug fix: the applier keeps the binary logs it needs (2026-12-15, branch `duckdb-beta-dwl11`)
+
+Found while measuring 11g: `FLUSH BINARY LOGS; PURGE BINARY LOGS BEFORE
+NOW()` while the applier was caught up stopped it on a "gap" (binlog.000002
+"purged before it was read", although it had read the whole file; only the
+Rotate event was left) and asked to reload all 18 tables. The same purge
+while the applier was behind, or a binary log expiry on a quiet server,
+lost what it had not read; after a crash it resumes from the applied
+position, whose file could be gone.
+
+The reader now registers the binary log of the applied position with the
+server (`MYSQL_BIN_LOG::register_log_info()`, as dump threads and SHOW
+BINLOG EVENTS do): PURGE and expiry stop at that file (warning 1867, error
+log "being read by thread number 0"). It follows the applied position at
+each commit (the new file registered before the old one is released) and
+is released when the reader stops (`duckdb_enable = OFF`, shutdown). In
+error state the files stay (Marco: until the data is verified and the
+applier is OK; freeing them is the DBA's call). MTR `applier_purge` (fails
+on the old code: applier_not_running); `applier_gap` makes its gap with the
+applier off.
+
 ### Reader profile and bug fix: an exact collapse key (2026-12-15, branch `duckdb-beta-dwl11`)
 
 Profile of a catch-up on the local release build (9.7.4, throwaway

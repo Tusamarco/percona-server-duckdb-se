@@ -1476,8 +1476,9 @@ SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;     -- fresher, more commits
 ```
 
 **`duckdb_apply_gap_action`** (global, dynamic, default STOP). When binary
-logs the applier still needed were purged (server down too long, short
-`binlog_expire_logs_seconds`): STOP stops the applier in error state;
+logs the applier still needed were purged (purged while the applier was off,
+server down too long, short `binlog_expire_logs_seconds`; a running applier
+keeps the server from purging them): STOP stops the applier in error state;
 FIRST_AVAILABLE warns and continues at the first available binary log (the
 tables named in the error log then miss changes: reload them).
 
@@ -1761,8 +1762,14 @@ SHOW GLOBAL STATUS LIKE 'duckdb_apply_reader_state';
 - `refreshing db.t` for long: a refresh after DDL on a large table; wait.
 - `error: <reason>`: look at the error log
   (`grep -i "binlog applier" "$BASE/error.log" | tail`).
-- Binary logs purged before the applier read them: the error log names the
-  tables that miss changes. Reload them and restart the applier:
+- Binary logs the applier still needs are not purged while it runs (also
+  in `error:` state): `PURGE BINARY LOGS` stops at its file with warning
+  1867. Fix the cause and the files are freed as it moves on;
+  `SET GLOBAL duckdb_enable = OFF` frees them at once (purging them then
+  makes a gap).
+- Binary logs purged before the applier read them (while it was off, or
+  the server was down too long): the error log names the tables that miss
+  changes. Reload them and restart the applier:
 
 ```sql
 -- ALTER TABLE <each named classic table> SECONDARY_UNLOAD;

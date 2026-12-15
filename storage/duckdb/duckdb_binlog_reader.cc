@@ -350,6 +350,8 @@ void *BinlogReader::thread_main(void *) {
     reader.fail_and_wait("internal error");
   }
   reader.abandon_large("reader stopped");
+  // Stopped (duckdb_enable = OFF, shutdown): the server may purge again.
+  reader.release_binlog();
   if (reader.m_refresh_thread_started) {
     {
       std::lock_guard<std::mutex> lk(reader.m_mutex);
@@ -644,6 +646,7 @@ void BinlogReader::loop() {
     }
   }
 
+  if (!failed_start) protect_binlog(start.file);
   std::unique_lock<std::mutex> lk(m_mutex);
   if (failed_start) {
     m_state = "error: " + err;
@@ -1882,6 +1885,7 @@ bool BinlogReader::commit_large(const BinlogPos &at, std::string *err) {
   DUCKDB_LOG_INFO("binlog applier: transaction %s applied in pieces, %llu rows "
                   "written",
                   m_trx.gtid.c_str(), written);
+  protect_binlog(at.file);
   // The batch was committed before the first piece: it starts again here.
   m_batch.end = at;
   m_batch.last_gtid = gtid;
@@ -1997,6 +2001,7 @@ bool BinlogReader::apply_requests(const BinlogPos &at, std::string *err) {
     m_pending_since = 0;
     m_behind_since = 0;
   }
+  protect_binlog(at.file);
   m_last_commit = std::chrono::steady_clock::now();
   m_trx = Trx();
   return false;
@@ -2163,10 +2168,45 @@ bool BinlogReader::commit_pending(std::string *err) {
     m_pending_since = 0;
     m_behind_since = 0;
   }
+  protect_binlog(m_batch.end.file);
   m_batch.clear();
   m_last_commit = std::chrono::steady_clock::now();
   sample_memory();
   return false;
+}
+
+void BinlogReader::protect_binlog(const std::string &file) {
+  if (file.empty() || file == m_purge_guard_file) return;
+  char name[FN_REFLEN];
+  mysql_bin_log.make_log_name(name, file.c_str());
+  auto *guard = new Log_info();
+  // The name as the index holds it, which is what purge compares.
+  if (mysql_bin_log.find_log_pos(guard, name, /*need_lock_index=*/true) !=
+      0) {
+    // Already purged: the reader reports the gap when it gets there. The
+    // earlier file stays protected meanwhile.
+    delete guard;
+    return;
+  }
+  // No THD: the purge warning names thread 0.
+  guard->thread_id = 0;
+  // The new file first, then the old one released: never a moment without.
+  mysql_bin_log.register_log_info(guard);
+  Log_info *old = m_purge_guard;
+  m_purge_guard = guard;
+  m_purge_guard_file = file;
+  if (old != nullptr) {
+    mysql_bin_log.unregister_log_info(old);
+    delete old;
+  }
+}
+
+void BinlogReader::release_binlog() {
+  if (m_purge_guard == nullptr) return;
+  mysql_bin_log.unregister_log_info(m_purge_guard);
+  delete m_purge_guard;
+  m_purge_guard = nullptr;
+  m_purge_guard_file.clear();
 }
 
 void BinlogReader::sample_memory() {

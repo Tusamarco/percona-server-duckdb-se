@@ -39,6 +39,7 @@
 #include "storage/duckdb/duckdb_row_decoder.h"
 
 class THD;
+struct Log_info;
 
 namespace mysql::binlog::event {
 class Format_description_event;
@@ -313,6 +314,17 @@ class BinlogReader {
   bool commit_large(const BinlogPos &at, std::string *err);
   /** Rolls back an open large transaction (error, gap, stop). */
   void abandon_large(const char *why);
+  /**
+    The server never purges the binary log of the applied position nor a
+    later one while the applier runs (or waits in error state): we register
+    it as being read, as a dump thread does (2026-12-15: a PURGE after the
+    reader had read a whole file made it stop on a gap). PURGE BINARY LOGS
+    then stops there with a warning; the DBA frees the files with
+    duckdb_enable = OFF. Reader thread only.
+  */
+  void protect_binlog(const std::string &file);
+  /** Lets the server purge every binary log again (the reader stops). */
+  void release_binlog();
   /** Commits the batch when a limit is reached (or `force`). */
   bool maybe_commit(bool force, std::string *err);
   bool commit_pending(std::string *err);
@@ -402,6 +414,9 @@ class BinlogReader {
       outside m_mutex). */
   void sample_memory();
   // Used only by the reader thread.
+  /** Registered with mysql_bin_log while set (protect_binlog()). */
+  Log_info *m_purge_guard{nullptr};
+  std::string m_purge_guard_file;
   std::map<unsigned long long, std::pair<std::string, std::string>>
       m_table_map;
   /** Decoded Table_map of loaded tables, by table id. */

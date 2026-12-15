@@ -14,13 +14,16 @@
 # Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 #
 # DWL#10 step 10b (2026-12-12): binary logs purged while the applier is
-# behind (held): the gap is detected and the applier stops in error state
+# off: the gap is detected and the applier stops in error state
 # (duckdb_apply_gap_action = STOP); what queries do then; the documented
 # recovery (reload, duckdb_apply_start_position = 'FIRST') restores a copy
-# equal to InnoDB.
+# equal to InnoDB. Since 2026-12-15 a running applier keeps the server from
+# purging the binary logs it still needs (applier_purge), so the gap is made
+# with the applier off (until then: held behind).
 --source include/have_debug.inc
 --source ../include/have_duckdb.inc
 call mtr.add_suppression("Plugin duckdb reported: 'binlog reader stopped: binary log .* was purged before it was read");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader: binary log .* was purged before it was read");
 call mtr.add_suppression("Plugin duckdb reported: 'binlog applier repointed to .* \\(duckdb_apply_start_position\\)");
 CREATE TABLE gp (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
 INSERT INTO gp VALUES (1, 1), (2, 2);
@@ -29,16 +32,19 @@ ALTER TABLE gp SECONDARY_LOAD;
 SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
 SET GLOBAL duckdb_apply_batch_max_trx = 1;
 
---echo # The applier held; changes in a binary log that is then purged
-SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+--echo # The applier off; changes in a binary log that is then purged
+SET GLOBAL duckdb_enable = OFF;
 INSERT INTO gp VALUES (3, 3);
 INSERT INTO gp VALUES (4, 4);
 UPDATE gp SET v = 20 WHERE id = 2;
 FLUSH BINARY LOGS;
 INSERT INTO gp VALUES (5, 5);
 --let $current= query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--echo PURGE BINARY LOGS TO <current>;
+--disable_query_log
 --eval PURGE BINARY LOGS TO '$current'
-SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--enable_query_log
+SET GLOBAL duckdb_enable = ON;
 --let $wait_condition= SELECT VARIABLE_VALUE LIKE 'error%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
 --source include/wait_condition.inc
 --echo # the applier stopped on the gap
