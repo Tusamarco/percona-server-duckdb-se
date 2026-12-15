@@ -99,8 +99,10 @@ bool Registry::reload(duckdb_connection con, std::string *err) {
     t.present = true;
     t.retain_history = duckdb_value_boolean(&res, 2, r);
     t.stale = state != nullptr && std::string(state) == "stale";
+    t.refreshing = state != nullptr && std::string(state) == "refreshing";
     t.refresh_pending =
-        state != nullptr && std::string(state) == "refresh_pending";
+        t.refreshing ||
+        (state != nullptr && std::string(state) == "refresh_pending");
     t.diverged = state != nullptr && std::string(state) == "diverged";
     t.undo_days = duckdb_value_uint32(&res, 10, r);
     t.has_marks = false;  // set by the history module after the reload
@@ -162,6 +164,7 @@ void Registry::add(const std::string &db, const std::string &table,
   t.retain_history = retain_history;
   t.stale = false;
   t.refresh_pending = false;
+  t.refreshing = false;
   t.diverged = false;
   t.undo_days = undo_days;
   t.has_marks = false;  // a load makes pending requests final first
@@ -181,6 +184,7 @@ bool Registry::snapshot(const std::string &db, const std::string &table,
   state->retain_history = t->retain_history;
   state->stale = t->stale;
   state->refresh_pending = t->refresh_pending;
+  state->refreshing = t->refreshing;
   state->diverged = t->diverged;
   state->undo_days = t->undo_days;
   state->has_marks = t->has_marks;
@@ -204,6 +208,7 @@ std::vector<Registry::Listed> Registry::list() {
     l.state.retain_history = t.retain_history;
     l.state.stale = t.stale;
     l.state.refresh_pending = t.refresh_pending;
+    l.state.refreshing = t.refreshing;
     l.state.diverged = t.diverged;
     l.state.undo_days = t.undo_days;
     l.state.has_marks = t.has_marks;
@@ -261,7 +266,10 @@ std::vector<std::string> Registry::forget_old_log_positions(
 
 void Registry::mark_stale(const std::string &db, const std::string &table) {
   std::lock_guard<std::mutex> guard(m_mutex);
-  if (LoadedTable *t = live(Key(db, table)); t != nullptr) t->stale = true;
+  if (LoadedTable *t = live(Key(db, table)); t != nullptr) {
+    t->stale = true;
+    t->refreshing = false;
+  }
 }
 
 void Registry::mark_diverged(const std::string &db, const std::string &table) {
@@ -291,6 +299,7 @@ bool Registry::rename(const std::string &db, const std::string &table,
   to.retain_history = from->retain_history;
   to.stale = from->stale;
   to.refresh_pending = from->refresh_pending;
+  to.refreshing = from->refreshing;
   to.diverged = from->diverged;
   to.undo_days = from->undo_days;
   to.has_marks = from->has_marks;
@@ -307,13 +316,25 @@ bool Registry::rename(const std::string &db, const std::string &table,
 void Registry::mark_refresh_pending(const std::string &db,
                                     const std::string &table,
                                     const std::string &pending_renames,
-                                    const std::string &pending_from) {
+                                    const std::string &pending_from,
+                                    bool refreshing) {
   std::lock_guard<std::mutex> guard(m_mutex);
   LoadedTable *t = live(Key(db, table));
   if (t == nullptr) return;
   t->refresh_pending = true;
+  t->refreshing = refreshing;
   t->pending_renames = pending_renames;
   t->pending_from = pending_from;
+}
+
+std::vector<std::pair<std::string, std::string>>
+Registry::refreshing_tables() {
+  std::vector<std::pair<std::string, std::string>> out;
+  std::lock_guard<std::mutex> guard(m_mutex);
+  for (const auto &entry : m_tables)
+    if (entry.second.present && entry.second.refreshing && !entry.second.stale)
+      out.push_back(entry.first);
+  return out;
 }
 
 void Registry::set_pk_columns(const std::string &db, const std::string &table,

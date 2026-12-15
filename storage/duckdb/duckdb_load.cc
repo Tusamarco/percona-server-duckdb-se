@@ -247,10 +247,16 @@ struct RefreshRequest {
   ColumnRenames renames;
   RefreshFrom from;  // DWL#11 11c-1
   ColumnOps ops;     // DWL#11 11d: empty, a rebuild
+  // DWL#11 11c-2: the reader asks for the change in place only; a rebuild
+  // goes to the refresh worker (rebuild_needed()).
+  bool in_place_only{false};
 };
 std::map<std::pair<std::string, std::string>, RefreshRequest> g_refresh;
 // Refreshes done in place (DWL#11 11d), until the reader asks.
 std::set<std::pair<std::string, std::string>> g_in_place_done;
+// In-place-only requests that need a rebuild (DWL#11 11c-2), until the
+// reader asks.
+std::set<std::pair<std::string, std::string>> g_rebuild_needed;
 
 // Attribute-only changes (DWL#8): ALTER TABLE ... SECONDARY_ENGINE_ATTRIBUTE
 // alone, read by the binlog reader; applied without a refresh when
@@ -278,13 +284,15 @@ bool take_attribute_update(const std::string &db, const std::string &table,
 }
 
 bool take_refresh(const std::string &db, const std::string &table,
-                  ColumnRenames *renames, RefreshFrom *from, ColumnOps *ops) {
+                  ColumnRenames *renames, RefreshFrom *from, ColumnOps *ops,
+                  bool *in_place_only = nullptr) {
   std::lock_guard<std::mutex> guard(g_refresh_mutex);
   auto it = g_refresh.find({db, table});
   if (it == g_refresh.end()) return false;
   *renames = std::move(it->second.renames);
   *from = std::move(it->second.from);
   *ops = std::move(it->second.ops);
+  if (in_place_only != nullptr) *in_place_only = it->second.in_place_only;
   g_refresh.erase(it);
   return true;
 }
@@ -649,9 +657,14 @@ bool compare_history_structure(
 
 void request_refresh(const std::string &db, const std::string &table,
                      const ColumnRenames &renames, const RefreshFrom &from,
-                     const ColumnOps &ops) {
+                     const ColumnOps &ops, bool in_place_only) {
   std::lock_guard<std::mutex> guard(g_refresh_mutex);
-  g_refresh[{db, table}] = RefreshRequest{renames, from, ops};
+  g_refresh[{db, table}] = RefreshRequest{renames, from, ops, in_place_only};
+}
+
+bool rebuild_needed(const std::string &db, const std::string &table) {
+  std::lock_guard<std::mutex> guard(g_refresh_mutex);
+  return g_rebuild_needed.erase({db, table}) > 0;
 }
 
 bool took_in_place(const std::string &db, const std::string &table) {
@@ -855,7 +868,9 @@ bool run_consistency_check(THD *thd, const TABLE &table, const std::string &db,
     return done(full + ": no DuckDB copy");
   if (!state.usable())
     return done(full + ": the copy is not in use (" +
-                (state.stale ? std::string("stale") : std::string("refresh pending")) +
+                (state.stale        ? std::string("stale")
+                 : state.refreshing ? std::string("being refreshed after a DDL")
+                                    : std::string("refresh pending")) +
                 "): nothing to compare");
 
   // Everything committed before the write block, applied to the copy.
@@ -1466,9 +1481,18 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
     return apply_undo_attribute(thd, db, name, existing->undo_days,
                                 undo_days);
   ColumnOps column_ops;  // DWL#11 11d
+  bool in_place_only = false;  // DWL#11 11c-2
+  // DWL#11 11c-2: a refresh queued on the applier's worker for a copy that
+  // was unloaded (or dropped) meanwhile must not load the table again.
+  if (existing == nullptr &&
+      take_refresh(db, name, &column_renames, &refresh_from, &column_ops))
+    return report("table " + full +
+                  ": its DuckDB copy was unloaded while its refresh after "
+                  "DDL was queued; nothing loaded");
   const bool ddl_refresh =
       existing != nullptr &&
-      (take_refresh(db, name, &column_renames, &refresh_from, &column_ops) ||
+      (take_refresh(db, name, &column_renames, &refresh_from, &column_ops,
+                    &in_place_only) ||
        attribute_only);
   std::string src_db = db, src_table = name;  // the copy replaced
   bool takeover = false;  // reattach, resync or adopt: structure must match
@@ -1492,6 +1516,13 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
         case InPlace::REBUILD:
           break;
       }
+    }
+    // The reader asked for the change in place only (DWL#11 11c-2): a
+    // rebuild goes to its refresh worker, nothing is changed here.
+    if (in_place_only) {
+      std::lock_guard<std::mutex> guard(g_refresh_mutex);
+      g_rebuild_needed.insert({db, name});
+      return false;
     }
   } else if (existing != nullptr) {
     // A table with its own copy: adopt_history_from no longer applies.
@@ -2044,13 +2075,16 @@ bool rename_in_lake(Lake::Connection &con, const std::string &db,
 bool mark_refresh_pending_in_lake(Lake::Connection &con, const std::string &db,
                                   const std::string &table,
                                   const ColumnRenames &renames,
-                                  const RefreshFrom &from, std::string *err) {
+                                  const RefreshFrom &from, std::string *err,
+                                  bool refreshing) {
   std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
   const std::string encoded = encode_renames(renames);
   const std::string encoded_from = encode_refresh_from(from);
-  Registry::instance().mark_refresh_pending(db, table, encoded, encoded_from);
-  return con.run("UPDATE lake.__mysql.tables SET state = 'refresh_pending', "
-                 "pending_renames = " +
+  Registry::instance().mark_refresh_pending(db, table, encoded, encoded_from,
+                                            refreshing);
+  return con.run(std::string("UPDATE lake.__mysql.tables SET state = ") +
+                     (refreshing ? "'refreshing'" : "'refresh_pending'") +
+                     ", pending_renames = " +
                      quote_literal(encoded) +
                      ", pending_from = " + quote_literal(encoded_from) +
                      registry_where(db, table),

@@ -105,8 +105,9 @@ int fill_rows(THD *thd, TABLE *table) {
     store(table, TABLE_SCHEMA, l.db);
     store(table, TABLE_NAME, l.table);
     LoadProgress p;
+    // Queued on the refresh worker (DWL#11 11c-2) or being refreshed.
     const bool refreshing =
-        load_progress(l.db, l.table, &p) && p.refresh;
+        l.state.refreshing || (load_progress(l.db, l.table, &p) && p.refresh);
     store(table, STATE,
           l.state.stale             ? "STALE"
           : refreshing              ? "REFRESHING"

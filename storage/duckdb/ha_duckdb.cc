@@ -874,6 +874,14 @@ int show_batch_scale(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().batch_scale);
 }
 
+int show_refresh_queue(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().refresh_queue);
+}
+
+int show_time_refresh_worker(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_refresh_worker_us);
+}
+
 int show_lag_bytes(THD *, SHOW_VAR *var, char *buff) {
   unsigned long long bytes = 0;
   try {
@@ -1205,6 +1213,12 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_batch_scale", reinterpret_cast<char *>(&show_batch_scale),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_refresh_queue",
+     reinterpret_cast<char *>(&show_refresh_queue), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_refresh_worker_us",
+     reinterpret_cast<char *>(&show_time_refresh_worker), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_memory_used_bytes", reinterpret_cast<char *>(&show_memory_used),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_temp_spill_bytes", reinterpret_cast<char *>(&show_temp_spill),
@@ -1531,7 +1545,9 @@ int ha_duckdb::open(const char *, int, unsigned int, const dd::Table *) {
                                                table_share->table_name.str);
     if (!srv_enable || t == nullptr || t->stale || t->refresh_pending) {
       my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0),
-               "Table has not been loaded");
+               t != nullptr && t->refreshing && !t->stale
+                   ? "The DuckDB copy is being refreshed after a DDL"
+                   : "Table has not been loaded");
       return HA_ERR_GENERIC;
     }
     thr_lock_data_init(&t->lock, &m_lock, nullptr);

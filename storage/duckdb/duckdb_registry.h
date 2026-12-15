@@ -58,6 +58,12 @@ struct LoadedTable {
     Not usable until then.
   */
   bool refresh_pending{false};
+  /**
+    With refresh_pending: the table exists and its refresh after DDL is
+    queued or running on the applier's refresh worker (state 'refreshing',
+    DWL#11 11c-2), not waiting for a RENAME. Run again after a restart.
+  */
+  bool refreshing{false};
   /** Column renames for that refresh (encode_renames()). */
   std::string pending_renames;
   /** Where the copy stopped being applied and the names the table had since
@@ -110,6 +116,8 @@ struct TableState {
   bool retain_history{false};
   bool stale{false};
   bool refresh_pending{false};
+  /** Its refresh after DDL is queued or running (DWL#11 11c-2). */
+  bool refreshing{false};
   /** Live rows changed by a history request (DWL#8): no offload. */
   bool diverged{false};
   unsigned undo_days{0};
@@ -192,9 +200,15 @@ class Registry {
   void set_undo_days(const std::string &db, const std::string &table,
                      unsigned days);
   void set_marks(const std::string &db, const std::string &table, bool marks);
+  /** refreshing: queued on the refresh worker rather than waiting for a
+      RENAME (DWL#11 11c-2). */
   void mark_refresh_pending(const std::string &db, const std::string &table,
                             const std::string &pending_renames,
-                            const std::string &pending_from);
+                            const std::string &pending_from,
+                            bool refreshing = false);
+  /** The copies whose refresh was queued or running when the applier
+      stopped (state 'refreshing'), as (db, table). */
+  std::vector<std::pair<std::string, std::string>> refreshing_tables();
   /**
     Moves the entry to a new name (RENAME TABLE, DWL#4 step 4d). The server
     renamed the table under an exclusive metadata lock, so no handler holds

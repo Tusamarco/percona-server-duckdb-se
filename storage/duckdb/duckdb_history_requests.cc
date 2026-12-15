@@ -1087,6 +1087,27 @@ bool run_request(THD *thd, const Request &rq, Outcome *out,
     return true;
   }
   TableState state;
+  // Being rebuilt after a DDL (DWL#11 11c-2): the request waits for it,
+  // at most duckdb_history_request_wait_timeout.
+  if (Registry::instance().snapshot(tr.db, tr.table, &state) &&
+      state.refreshing) {
+    const unsigned long seconds = history_request_wait_seconds(thd);
+    const WaitResult w = wait_for_refresh(
+        thd, tr.db, tr.table, static_cast<unsigned long long>(seconds) * 1000,
+        "a history request waits for the copy");
+    if (w == WaitResult::KILLED) {
+      *err = "interrupted while waiting for the refresh of " + tr.db + "." +
+             tr.table;
+      return true;
+    }
+    if (w == WaitResult::TIMEOUT) {
+      *err = "the DuckDB copy of " + tr.db + "." + tr.table +
+             " is still being refreshed after a DDL "
+             "(duckdb_history_request_wait_timeout, " +
+             std::to_string(seconds) + " s)";
+      return true;
+    }
+  }
   if (!Registry::instance().snapshot(tr.db, tr.table, &state) ||
       !state.usable()) {
     *err = tr.db + "." + tr.table + " has no loaded DuckDB copy";

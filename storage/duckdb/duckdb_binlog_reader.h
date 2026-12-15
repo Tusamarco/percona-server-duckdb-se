@@ -20,6 +20,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -103,6 +104,12 @@ class BinlogReader {
     /** DWL#11 11b: the factor of the batch size limits now (1 caught up, up
         to kMaxBatchScale while behind). */
     unsigned batch_scale{1};
+    /** DWL#11 11c-2: refreshes after DDL queued or running on the refresh
+        worker, the one running ("db.table", empty when none), and the
+        worker's time in microseconds. */
+    unsigned long long refresh_queue{0};
+    std::string refreshing;
+    unsigned long long time_refresh_worker_us{0};
   };
 
   /** DWL#11 11b: behind, the batch size limits double after each batch up
@@ -252,12 +259,33 @@ class BinlogReader {
   /** DDL on loaded tables: rename and refresh the copies (step 4d). */
   bool handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
                   std::string *err);
-  /** Refreshes one copy after DDL; deferred if the table was renamed. */
+  /** Refreshes one copy after DDL: in place or attributes on the reader, a
+      rebuild queued on the refresh worker (DWL#11 11c-2); deferred if the
+      table was renamed. */
   void refresh_copy(const TableName &t, const ColumnRenames &ddl_renames,
                     const BinlogPos &at, bool attribute_only = false,
                     const ColumnOps *in_place_ops = nullptr);
+  /** Runs the internal SECONDARY_LOAD of a refresh, on con (the reader's or
+      the worker's) and its outcome. With in_place_ops on the reader, the
+      change is made in place only: true when the copy needs a rebuild
+      instead (nothing changed; the caller queues it). */
+  bool run_refresh(Lake::Connection &con, bool attached, const TableName &t,
+                   const ColumnRenames &renames, const RefreshFrom &from,
+                   bool attribute_only, const ColumnOps *in_place_ops,
+                   bool on_worker);
   /** A copy that could not follow a DDL: stale, error log, counter. */
-  void ddl_failed(const TableName &t, const std::string &why);
+  void ddl_failed(Lake::Connection &con, const TableName &t,
+                  const std::string &why);
+  /** DWL#11 11c-2: the refresh worker thread. */
+  static void *refresh_worker_main(void *arg);
+  /** A refresh of t queued or running (m_mutex held). */
+  bool refresh_busy_locked(const TableName &t) const;
+  /** Waits until no refresh of these tables is queued or running. */
+  void wait_refreshes(const std::vector<TableName> &tables);
+  /** Waits until the refresh worker has nothing queued or running. */
+  void wait_all_refreshes();
+  /** Queues the refreshes left 'refreshing' by the last stop. */
+  void queue_left_refreshes();
   /** A compressed transaction: its inner events, decompressed. */
   bool handle_payload(const char *buf,
                       const mysql::binlog::event::Format_description_event &fde,
@@ -380,6 +408,20 @@ class BinlogReader {
   bool m_session_attached{false};
   /** The reader's DuckDB connection, open while the thread runs. */
   std::unique_ptr<Lake::Connection> m_con;
+  /** DWL#11 11c-2: rebuilds after DDL waiting for the refresh worker, and
+      the one it runs (under m_mutex; m_refresh_cv signals changes). */
+  struct RefreshJob {
+    TableName table;
+    ColumnRenames renames;
+    RefreshFrom from;
+  };
+  std::deque<RefreshJob> m_refresh_queue;
+  TableName m_refresh_active;
+  std::condition_variable m_refresh_cv;
+  my_thread_handle m_refresh_thread;
+  bool m_refresh_thread_started{false};
+  /** Time of the refresh worker's loads, microseconds (m_mutex). */
+  unsigned long long m_time_refresh_worker_us{0};
   /** Last batch commit, for position-only commits. */
   std::chrono::steady_clock::time_point m_last_commit;
 };

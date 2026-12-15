@@ -1241,7 +1241,8 @@ ALTER TABLE sales DROP PARTITION p2023;
 
 `DELETE ... PARTITION (p)` deletes only that partition, without scanning the
 others. Once the refresh is done (under FULL a query cannot fall back to
-InnoDB: during the refresh it fails with `applier_behind`):
+InnoDB: during the refresh it waits up to `duckdb_offload_wait_timeout_ms`,
+then fails because the copy is being refreshed):
 
 ```sql
 SET SESSION use_secondary_engine = OFF;
@@ -1293,8 +1294,9 @@ Notes:
 
 - Each partition DDL (DROP, ADD, REORGANIZE) refreshes the copy: the live
   rows are loaded again from InnoDB and the archived rows are kept. On a
-  large table this takes as long as a SECONDARY_LOAD, and the applier waits
-  for it (changes of all tables are applied after the refresh).
+  large table this takes as long as a SECONDARY_LOAD; it runs on the
+  applier's refresh worker, so the changes of the other tables keep being
+  applied meanwhile.
 - For a very large partition, purge it in chunks (several tagged DELETE
   transactions with `LIMIT`) to keep transactions small; the applier applies
   a transaction larger than `duckdb_apply_batch_max_rows` in pieces anyway.

@@ -319,6 +319,24 @@ void *BinlogReader::thread_main(void *) {
   // which reads current_thd (duckdb_json.cc).
   THD *json_thd = create_internal_thd();
   set_json_thd(json_thd);
+  // DWL#11 11c-2: the refresh worker, for the rebuilds after DDL.
+  {
+    my_thread_attr_t attr;
+    if (my_thread_attr_init(&attr) == 0) {
+      reader.m_refresh_thread_started =
+          my_thread_attr_setstacksize(&attr, reader.m_stack_size) == 0 &&
+          my_thread_attr_setdetachstate(&attr, MY_THREAD_CREATE_JOINABLE) ==
+              0 &&
+          mysql_thread_create(key_thread_duckdb_reader,
+                              &reader.m_refresh_thread, &attr,
+                              refresh_worker_main, nullptr) == 0;
+      my_thread_attr_destroy(&attr);
+    }
+    if (!reader.m_refresh_thread_started)
+      DUCKDB_LOG_WARNING(
+          "binlog reader: cannot start the refresh worker; copies changed by "
+          "DDL stay 'refreshing' until the next start");
+  }
   // An exception must not leave the thread: std::terminate would stop mysqld.
   // An open large transaction holds apply_mutex: we roll it back before
   // waiting in error state, or every unload would wait until the stop.
@@ -332,6 +350,19 @@ void *BinlogReader::thread_main(void *) {
     reader.fail_and_wait("internal error");
   }
   reader.abandon_large("reader stopped");
+  if (reader.m_refresh_thread_started) {
+    {
+      std::lock_guard<std::mutex> lk(reader.m_mutex);
+      reader.m_refresh_cv.notify_all();
+    }
+    my_thread_join(&reader.m_refresh_thread, nullptr);
+    reader.m_refresh_thread_started = false;
+  }
+  {
+    // What the worker did not run stays 'refreshing' in the lake.
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_refresh_queue.clear();
+  }
   // The lake cannot close while our connection is open.
   try {
     reader.m_con.reset();
@@ -397,6 +428,7 @@ void BinlogReader::stop() {
     if (!m_running) return;
     m_stop = true;
     m_cv.notify_all();
+    m_refresh_cv.notify_all();
   }
   my_thread_join(&m_thread, nullptr);
   std::lock_guard<std::mutex> lk(m_mutex);
@@ -513,6 +545,11 @@ BinlogReader::Status BinlogReader::status() {
   s.time_refresh_us = m_time_refresh_us;
   s.last_batch = m_last_batch;
   s.batch_scale = m_batch_scale;
+  s.refresh_queue =
+      m_refresh_queue.size() + (m_refresh_active.table.empty() ? 0 : 1);
+  if (!m_refresh_active.table.empty())
+    s.refreshing = m_refresh_active.db + "." + m_refresh_active.table;
+  s.time_refresh_worker_us = m_time_refresh_worker_us;
   auto starts = [this](const char *p) {
     return m_state.compare(0, strlen(p), p) == 0;
   };
@@ -566,6 +603,7 @@ void BinlogReader::loop() {
   // We resume after the last committed batch; committed transactions are
   // never applied twice and uncommitted ones are read again.
   m_con = Lake::instance().connect(nullptr, &err);
+  if (m_con) queue_left_refreshes();
   bool failed_start =
       !m_con || read_applied_position(*m_con, &applied, &applied_gtid, &err) ||
       current_end(&end, &err);
@@ -938,7 +976,7 @@ bool BinlogReader::handle_event(const unsigned char *data, const BinlogPos &at,
             for (const TableName &t : targets) {
               TableState state;
               if (Registry::instance().snapshot(t.db, t.table, &state))
-                ddl_failed(t,
+                ddl_failed(*m_con, t,
                            "a change logged as a statement (binlog_format = "
                            "STATEMENT or MIXED in the writing session, GTID " +
                                m_trx.gtid +
@@ -1093,7 +1131,7 @@ bool BinlogReader::handle_rows(const char *buf,
     // PARTIAL_JSON in the writing session): the copy cannot rebuild the
     // value. That copy becomes stale (as after a failed refresh); the
     // applier goes on with the other tables.
-    ddl_failed(TableName{info.db, info.table},
+    ddl_failed(*m_con, TableName{info.db, info.table},
                "partial JSON update in the binary log "
                "(binlog_row_value_options = PARTIAL_JSON); keep "
                "binlog_row_value_options empty for tables with a DuckDB copy");
@@ -1115,7 +1153,7 @@ bool BinlogReader::handle_rows(const char *buf,
     const bool needs_after = ev.type() != bev::DELETE_ROWS_EVENT;
     if ((needs_before && !complete(ev.before_columns())) ||
         (needs_after && !complete(ev.after_columns()))) {
-      ddl_failed(TableName{info.db, info.table},
+      ddl_failed(*m_con, TableName{info.db, info.table},
                  "partial row image in the binary log (binlog_row_image = "
                  "MINIMAL or NOBLOB in the writing session, GTID " +
                      m_trx.gtid +
@@ -1203,6 +1241,18 @@ std::string mysql_ident(const std::string &name) {
 // stale and the reader goes on: a DDL never stops the applier.
 bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
                               std::string *err) {
+  // A refresh of one of these tables still queued or running (DWL#11
+  // 11c-2) ends first: the statement applies to the copy it builds.
+  {
+    std::vector<TableName> tables;
+    for (const auto &[from, to] : ddl.renames) {
+      tables.push_back(from);
+      tables.push_back(to);
+    }
+    for (const TableName &t : ddl.refresh) tables.push_back(t);
+    for (const TableName &t : ddl.attribute_only) tables.push_back(t);
+    wait_refreshes(tables);
+  }
   // A copy loaded (or refreshed) after this statement already has its effect.
   auto concerned = [&at](const TableName &t) {
     TableState state;
@@ -1231,7 +1281,7 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
     Registry::instance().snapshot(from.db, from.table, &before);
     std::string e;
     if (rename_in_lake(*m_con, from.db, from.table, to.db, to.table, &e)) {
-      ddl_failed(from, "rename to " + to.db + "." + to.table + " failed: " + e);
+      ddl_failed(*m_con, from, "rename to " + to.db + "." + to.table + " failed: " + e);
       continue;
     }
     DUCKDB_LOG_INFO("binlog applier: DuckDB copy of %s.%s renamed to %s.%s",
@@ -1263,61 +1313,107 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
   return false;
 }
 
-// Rebuilds the copy of t from InnoDB through an internal SECONDARY_LOAD. The
-// load finds the table by its current name. When the reader is behind, the
-// table may have been renamed (or dropped) since the statement: then it does
-// not exist (ER_NO_SUCH_TABLE), and the refresh waits for that RENAME, which
-// is later in the binary log (a DROP has already unloaded the copy).
+// Brings the copy of t in line with a DDL. Changes in place (DWL#11 11d) and
+// attribute updates run here, on the reader: they are short. A rebuild from
+// InnoDB goes to the refresh worker (DWL#11 11c-2) and the reader goes on with
+// the other tables: the table is marked 'refreshing' first (durable, so a
+// restart runs the refresh again), which makes the reader skip its row
+// events. That loses nothing: the internal SECONDARY_LOAD holds
+// MDL_SHARED_NO_WRITE from before its position P until its registry write,
+// so every change to the table is either before P (in the load) or after the
+// registry knows P (applied as usual).
 void BinlogReader::refresh_copy(const TableName &t,
                                 const ColumnRenames &ddl_renames,
                                 const BinlogPos &at, bool attribute_only,
                                 const ColumnOps *in_place_ops) {
   TableState state;
   if (!Registry::instance().snapshot(t.db, t.table, &state)) return;
-  // A refresh still waiting adds this statement's renames to its own.
-  const ColumnRenames renames =
-      state.refresh_pending
-          ? compose_renames(decode_renames(state.pending_renames), ddl_renames)
-          : ddl_renames;
   // Where the copy stopped being applied (DWL#11 11c-1): this statement, or
   // the first DDL of a refresh that waited for a RENAME (with the names the
   // table had since). A history copy keeps the rows purged after it.
   RefreshFrom from;
   if (state.refresh_pending) from = decode_refresh_from(state.pending_from);
+  // The same statement again (read again after a restart, its refresh
+  // recorded before the crash): its renames are already in the pending ones.
+  const bool same_statement = state.refresh_pending && !from.empty() &&
+                              from.file == at.file && from.pos == at.pos;
+  // A refresh still waiting adds this statement's renames to its own.
+  const ColumnRenames renames =
+      !state.refresh_pending ? ddl_renames
+      : same_statement
+          ? decode_renames(state.pending_renames)
+          : compose_renames(decode_renames(state.pending_renames), ddl_renames);
   if (from.empty()) {
     from.file = at.file;
     from.pos = at.pos;
     from.names = {t};
   }
-  {
+  const bool in_place = in_place_ops != nullptr && !state.refresh_pending;
+  if (attribute_only) {
+    run_refresh(*m_con, m_session_attached, t, renames, from, true, nullptr,
+                false);
+    return;
+  }
+  // A change in place, if the copy allows it; otherwise a rebuild, queued.
+  if (in_place && !run_refresh(*m_con, m_session_attached, t, renames, from,
+                               false, in_place_ops, false))
+    return;
+  std::string e;
+  if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, from, &e,
+                                   true)) {
+    ddl_failed(*m_con, t, "cannot record the refresh after DDL: " + e);
+    return;
+  }
+  // Killed here, the refresh is recorded but not queued: the next start
+  // queues it (queue_left_refreshes()).
+  crash_point("duckdb_crash_refresh_queued");
+  std::lock_guard<std::mutex> lk(m_mutex);
+  m_refresh_queue.push_back(RefreshJob{t, renames, from});
+  m_refresh_cv.notify_all();
+}
+
+// Rebuilds (or changes in place, or updates the attributes of) the copy of t
+// through an internal SECONDARY_LOAD. The load finds the table by its current
+// name. When the reader is behind, the table may have been renamed (or
+// dropped) since the statement: then it does not exist (ER_NO_SUCH_TABLE),
+// and the refresh waits for that RENAME, which is later in the binary log (a
+// DROP has already unloaded the copy).
+bool BinlogReader::run_refresh(Lake::Connection &con, bool attached,
+                               const TableName &t,
+                               const ColumnRenames &renames,
+                               const RefreshFrom &from, bool attribute_only,
+                               const ColumnOps *in_place_ops, bool on_worker) {
+  if (!on_worker) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_state = "refreshing " + t.db + "." + t.table;
   }
-  if (!m_session_attached) {
-    ddl_failed(t, "refresh after DDL failed: the reader cannot run internal "
-                  "statements (not attached to the session service)");
-    return;
+  if (!attached) {
+    ddl_failed(con, t,
+               "refresh after DDL failed: the applier cannot run internal "
+               "statements (not attached to the session service)");
+    return false;
   }
   // After a restart the applier may meet a DDL again whose refresh a crash
   // interrupted, before the server accepts internal sessions (it is still
   // starting): we wait for it instead of failing, which marked the copy
   // stale (found by DWL#10 10a, crash_load). Stopped while waiting, the
-  // refresh is recorded as pending, as a deferred one.
+  // refresh is recorded as pending (on the worker it already is: state
+  // 'refreshing', run again at the next start).
   while (!m_stop && !internal_statements_available())
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   if (m_stop) {
     std::string pe;
-    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, from,
-                                     &pe))
-      ddl_failed(t, "cannot record the deferred refresh: " + pe);
-    return;
+    if (!on_worker &&
+        mark_refresh_pending_in_lake(con, t.db, t.table, renames, from, &pe))
+      ddl_failed(con, t, "cannot record the deferred refresh: " + pe);
+    return false;
   }
   if (attribute_only)
     request_attribute_update(t.db, t.table, from);
-  else if (in_place_ops != nullptr && !state.refresh_pending)
-    // DWL#11 11d: the load changes the copy in place if it can. A refresh
-    // that waited for a RENAME composes several statements: a rebuild.
-    request_refresh(t.db, t.table, renames, from, *in_place_ops);
+  else if (in_place_ops != nullptr)
+    // DWL#11 11d: the load changes the copy in place if it can; on the
+    // reader only in place (DWL#11 11c-2: a rebuild goes to the worker).
+    request_refresh(t.db, t.table, renames, from, *in_place_ops, !on_worker);
   else
     request_refresh(t.db, t.table, renames, from);
   std::string e;
@@ -1328,33 +1424,45 @@ void BinlogReader::refresh_copy(const TableName &t,
        " SECONDARY_LOAD"},
       &e, &sql_errno);
   {
+    // The worker's time is apart: the reader's reading time is its pass
+    // minus the writes, commits and refreshes made inside it.
     std::lock_guard<std::mutex> lk(m_mutex);
-    m_time_refresh_us += elapsed_micros(refresh_started);
+    (on_worker ? m_time_refresh_worker_us : m_time_refresh_us) +=
+        elapsed_micros(refresh_started);
   }
   cancel_refresh(t.db, t.table);  // if the load did not consume it
   cancel_attribute_update(t.db, t.table);
+  if (!failed && rebuild_needed(t.db, t.table)) return true;
   if (!failed) {
-    const bool in_place = took_in_place(t.db, t.table);
+    const bool changed_in_place = took_in_place(t.db, t.table);
     DUCKDB_LOG_INFO("binlog applier: DuckDB copy of %s.%s %s after DDL",
                     t.db.c_str(), t.table.c_str(),
-                    attribute_only ? "updated (attributes)"
-                    : in_place     ? "changed in place"
-                                   : "refreshed");
+                    attribute_only     ? "updated (attributes)"
+                    : changed_in_place ? "changed in place"
+                                       : "refreshed");
     // An attribute-only update is not a refresh (nothing was rebuilt when
     // only history_undo_days changed), nor is a change in place.
     std::lock_guard<std::mutex> lk(m_mutex);
-    if (in_place)
+    if (changed_in_place)
       m_ddl_in_place++;
     else if (!attribute_only)
       m_ddl_refreshes++;
-    return;
+    return false;
+  }
+  // Unloaded (or dropped) while its refresh was queued: nothing to do.
+  TableState now;
+  if (!Registry::instance().snapshot(t.db, t.table, &now)) {
+    DUCKDB_LOG_INFO(
+        "binlog applier: the DuckDB copy of %s.%s was unloaded before its "
+        "refresh after DDL ran",
+        t.db.c_str(), t.table.c_str());
+    return false;
   }
   if (sql_errno == ER_NO_SUCH_TABLE) {
     std::string pe;
-    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, from,
-                                     &pe)) {
-      ddl_failed(t, "cannot record the deferred refresh: " + pe);
-      return;
+    if (mark_refresh_pending_in_lake(con, t.db, t.table, renames, from, &pe)) {
+      ddl_failed(con, t, "cannot record the deferred refresh: " + pe);
+      return false;
     }
     DUCKDB_LOG_INFO(
         "binlog applier: %s.%s was renamed or dropped after the statement: "
@@ -1362,14 +1470,117 @@ void BinlogReader::refresh_copy(const TableName &t,
         t.db.c_str(), t.table.c_str());
     std::lock_guard<std::mutex> lk(m_mutex);
     m_ddl_deferred++;
-    return;
+    return false;
   }
-  ddl_failed(t, "refresh after DDL failed: " + e);
+  ddl_failed(con, t, "refresh after DDL failed: " + e);
+  return false;
 }
 
-void BinlogReader::ddl_failed(const TableName &t, const std::string &why) {
+// DWL#11 11c-2: the refresh worker runs the queued rebuilds one at a time,
+// with its own DuckDB connection and session-service attachment. Started and
+// stopped with the reader thread; a refresh not run when it stops stays
+// 'refreshing' in the lake and is queued again at the next start.
+void *BinlogReader::refresh_worker_main(void *) {
+  my_thread_init();
+  BinlogReader &reader = BinlogReader::instance();
+  const bool attached = !session_thread_attach();
+  std::string err;
+  std::unique_ptr<Lake::Connection> con =
+      Lake::instance().connect(nullptr, &err);
+  try {
+    std::unique_lock<std::mutex> lk(reader.m_mutex);
+    for (;;) {
+      reader.m_refresh_cv.wait(lk, [&reader] {
+        return reader.m_stop || !reader.m_refresh_queue.empty();
+      });
+      if (reader.m_stop) break;
+      RefreshJob job = reader.m_refresh_queue.front();
+      reader.m_refresh_queue.pop_front();
+      reader.m_refresh_active = job.table;
+      lk.unlock();
+      TableState state;
+      // Unloaded, dropped or marked stale meanwhile: nothing to refresh.
+      if (Registry::instance().snapshot(job.table.db, job.table.table,
+                                        &state) &&
+          state.refreshing) {
+        DBUG_EXECUTE_IF("duckdb_hold_refresh_worker", {
+          while (!reader.m_stop &&
+                 DBUG_EVALUATE_IF("duckdb_hold_refresh_worker", true, false))
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        });
+        if (!con)
+          reader.ddl_failed(*reader.m_con, job.table,
+                            "refresh after DDL failed: " + err);
+        else
+          reader.run_refresh(*con, attached, job.table, job.renames, job.from,
+                             false, nullptr, true);
+      }
+      lk.lock();
+      reader.m_refresh_active = TableName();
+      reader.m_refresh_cv.notify_all();
+    }
+  } catch (...) {
+    DUCKDB_LOG_ERROR("binlog applier: the refresh worker stopped on an error");
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_refresh_active = TableName();
+    reader.m_refresh_cv.notify_all();
+  }
+  try {
+    con.reset();
+  } catch (...) {
+  }
+  session_thread_end(attached);
+  my_thread_exit(nullptr);
+  return nullptr;
+}
+
+bool BinlogReader::refresh_busy_locked(const TableName &t) const {
+  if (m_refresh_active.db == t.db && m_refresh_active.table == t.table)
+    return true;
+  for (const RefreshJob &j : m_refresh_queue)
+    if (j.table.db == t.db && j.table.table == t.table) return true;
+  return false;
+}
+
+void BinlogReader::wait_refreshes(const std::vector<TableName> &tables) {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  m_refresh_cv.wait(lk, [&] {
+    if (m_stop) return true;
+    for (const TableName &t : tables)
+      if (refresh_busy_locked(t)) return false;
+    return true;
+  });
+}
+
+void BinlogReader::queue_left_refreshes() {
+  std::lock_guard<std::mutex> lk(m_mutex);
+  for (const auto &[db, table] : Registry::instance().refreshing_tables()) {
+    TableState state;
+    if (!Registry::instance().snapshot(db, table, &state)) continue;
+    const TableName t{db, table};
+    if (refresh_busy_locked(t)) continue;
+    DUCKDB_LOG_INFO(
+        "binlog applier: the refresh after DDL of %s.%s was not finished at "
+        "the last stop: queued again",
+        db.c_str(), table.c_str());
+    m_refresh_queue.push_back(
+        RefreshJob{t, decode_renames(state.pending_renames),
+                   decode_refresh_from(state.pending_from)});
+  }
+  m_refresh_cv.notify_all();
+}
+
+void BinlogReader::wait_all_refreshes() {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  m_refresh_cv.wait(lk, [&] {
+    return m_stop || (m_refresh_queue.empty() && m_refresh_active.table.empty());
+  });
+}
+
+void BinlogReader::ddl_failed(Lake::Connection &con, const TableName &t,
+                              const std::string &why) {
   std::string e;
-  if (mark_stale_in_lake(*m_con, t.db, t.table, &e))
+  if (mark_stale_in_lake(con, t.db, t.table, &e))
     DUCKDB_LOG_WARNING("binlog applier: cannot record %s.%s as stale: %s",
                        t.db.c_str(), t.table.c_str(), e.c_str());
   DUCKDB_LOG_ERROR(
@@ -1749,6 +1960,9 @@ bool BinlogReader::apply_requests(const BinlogPos &at, std::string *err) {
     return true;
   }
   if (commit_pending(err)) return true;
+  // A request on a copy being refreshed would find it not usable (DWL#11
+  // 11c-2): requests are rare, we wait for every refresh to end.
+  wait_all_refreshes();
   // MTR: holds the applier before a replicated request (the function's
   // wait timeout).
   DBUG_EXECUTE_IF("duckdb_hold_history_request", {

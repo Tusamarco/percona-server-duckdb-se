@@ -21,12 +21,15 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <thread>
+#include <memory>
 #include <utility>
 
 #include "mysql/psi/mysql_stage.h"
 #include "sql/sql_class.h"
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_session.h"  // is_internal_session
 
 namespace duckdb_se {
@@ -324,12 +327,67 @@ bool load_progress(const std::string &db, const std::string &table,
   return true;
 }
 
+namespace {
+// "db.table" queued or being rebuilt by the refresh worker (DWL#11 11c-2).
+bool table_refreshing(const std::string &full) {
+  const size_t dot = full.find('.');
+  if (dot == std::string::npos) return false;
+  TableState state;
+  return Registry::instance().snapshot(full.substr(0, dot),
+                                       full.substr(dot + 1), &state) &&
+         state.refreshing;
+}
+}  // namespace
+
+WaitResult wait_for_refresh(THD *thd, const std::string &db,
+                            const std::string &table,
+                            unsigned long long timeout_ms, const char *why,
+                            double *waited_seconds) {
+  const auto start = Clock::now();
+  WaitResult result = WaitResult::APPLIED;
+  std::unique_ptr<ThreadDisplay> display;
+  for (;;) {
+    TableState state;
+    if (!Registry::instance().snapshot(db, table, &state) || !state.refreshing)
+      break;
+    if (thd_killed(thd)) {
+      result = WaitResult::KILLED;
+      break;
+    }
+    const double s = seconds_since(start);
+    if (timeout_ms > 0 && s * 1000 >= static_cast<double>(timeout_ms)) {
+      result = WaitResult::TIMEOUT;
+      break;
+    }
+    if (!display) display = std::make_unique<ThreadDisplay>(thd, &stage_wait_refresh);
+    LoadProgress p;
+    const std::string full = db + "." + table;
+    if (load_progress(db, table, &p))
+      display->show("Waiting for DuckDB copy refresh of " + full + ": " +
+                        rows_text(p.rows_done, p.rows_total) + ", " +
+                        seconds_text(s),
+                    p.rows_done, p.rows_total);
+    else
+      display->show("Waiting for DuckDB copy refresh of " + full +
+                        " (queued): " + why + ", " + seconds_text(s),
+                    0, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (waited_seconds != nullptr) *waited_seconds = seconds_since(start);
+  return result;
+}
+
 WaitResult wait_for_applier(THD *thd, const BinlogPos &target,
                             unsigned long long timeout_ms, const char *why,
                             double *waited_seconds, std::string *refreshed,
                             unsigned long long *rows,
                             const std::string *own_table) {
   const auto start = Clock::now();
+  // Our own table on the refresh worker: its load needs the lock we hold.
+  if (own_table != nullptr && table_refreshing(*own_table)) {
+    if (waited_seconds != nullptr) *waited_seconds = 0;
+    return WaitResult::REFRESHING;
+  }
   ThreadDisplay display(thd, &stage_wait_applier);
   display.show(std::string("Waiting for the DuckDB binlog applier: ") + why,
                0, 0);
@@ -352,24 +410,35 @@ WaitResult wait_for_applier(THD *thd, const BinlogPos &target,
     if (!BinlogReader::instance().wait_applied(target, thd, &not_running, &err,
                                                slice)) {
       result = not_running ? WaitResult::NOT_RUNNING : WaitResult::APPLIED;
+      // The applier passed the statement while the worker took our table.
+      if (result == WaitResult::APPLIED && own_table != nullptr &&
+          table_refreshing(*own_table))
+        result = WaitResult::REFRESHING;
       break;
     }
     if (thd_killed(thd)) {
       result = WaitResult::KILLED;
       break;
     }
-    // Still waiting: what is the applier doing?
-    const std::string state = BinlogReader::instance().status().state;
+    // Still waiting: what is the applier doing? A refresh runs on the reader
+    // (in place, attributes: state "refreshing db.table") or on the refresh
+    // worker (DWL#11 11c-2).
+    const BinlogReader::Status status = BinlogReader::instance().status();
+    const std::string &state = status.state;
     const double s = seconds_since(start);
     static const std::string kRefreshing = "refreshing ";
     LoadProgress p;
     bool shown = false;
-    if (own_table != nullptr && state == kRefreshing + *own_table) {
+    if (own_table != nullptr && (state == kRefreshing + *own_table ||
+                                 table_refreshing(*own_table))) {
       result = WaitResult::REFRESHING;
       break;
     }
-    if (state.compare(0, kRefreshing.size(), kRefreshing) == 0) {
-      const std::string name = state.substr(kRefreshing.size());
+    const std::string name =
+        state.compare(0, kRefreshing.size(), kRefreshing) == 0
+            ? state.substr(kRefreshing.size())
+            : status.refreshing;
+    if (!name.empty()) {
       const size_t dot = name.find('.');
       if (dot != std::string::npos &&
           load_progress(name.substr(0, dot), name.substr(dot + 1), &p)) {

@@ -247,6 +247,47 @@ the tests that mention what it changes; the full suite at the end.
 
 ## As implemented
 
+### 11c-2 (2026-12-15, branch `duckdb-beta-dwl11`)
+
+A rebuild after DDL runs on the applier's refresh worker (one thread, a
+FIFO queue, its own DuckDB connection and session-service attachment);
+the reader goes on with the other tables.
+
+- The reader records the table as `refreshing` in `lake.__mysql.tables`
+  (durable, with the column renames and the purge range of 11c-1) after
+  committing the batch before the DDL, then queues it. In memory the
+  table is `refresh_pending` + `refreshing`: not usable, so the reader
+  skips its row events. Nothing is lost: the internal SECONDARY_LOAD holds
+  MDL_SHARED_NO_WRITE from before its position P until its registry write,
+  so each change of the table is before P (in the load) or after the
+  registry knows P (applied by the load-position rule). No events are
+  kept in memory (the design note's buffer is not needed).
+- Changes in place (11d) and attribute updates stay on the reader. A
+  change in place is now asked "in place only": if the copy needs a
+  rebuild, the load changes nothing (`rebuild_needed()`) and the reader
+  queues the rebuild.
+- A later DDL or RENAME on a table with a refresh queued or running
+  waits for it (the server cannot run it before the load ends anyway; the
+  wait covers the worker's bookkeeping). A replicated history request
+  waits for every refresh; a local one waits up to
+  `duckdb_history_request_wait_timeout`.
+- Queries: refusal `table_refreshing:<table>` (LIVE: InnoDB answers;
+  FORCED: "The DuckDB copy is being refreshed after a DDL"); FULL waits up
+  to `duckdb_offload_wait_timeout_ms`, then fails. `duckdb_ddl_wait_refresh`
+  waits for the worker too. `duckdb_check_copy()` and resyncs answer at
+  once (`wait_for_applier(..., own_table)` reads the registry).
+- A copy unloaded or dropped while queued is not loaded again (the load
+  refuses a refresh request without a copy).
+- Restart: tables left `refreshing` are queued again when the reader
+  starts; a refresh the reader meets again (same DDL position) keeps its
+  recorded renames instead of composing them twice.
+- Status: `duckdb_apply_refresh_queue`, `duckdb_apply_time_refresh_worker_us`
+  (apart from `_time_refresh_us`, which the reader's read time is computed
+  from). I_S `STATE` is `REFRESHING` while queued or running.
+- MTR `refresh_async` (worker held by `duckdb_hold_refresh_worker`, crash
+  point `duckdb_crash_refresh_queued`); `crash_load` covers a kill inside
+  the worker's load.
+
 ### 11b (2026-12-14, branch `duckdb-beta-dwl11`)
 
 While the applier is behind (more committed binary log than read), a

@@ -110,6 +110,24 @@ int on_table_access(THD *thd, const mysql_event_table_access *ev) {
     return stop(thd, "duckdb_history_scope=FULL: the DuckDB repository is not "
                      "open (duckdb_enable=OFF?): " +
                          full + " cannot be read with its archived rows");
+  // Being rebuilt after a DDL (DWL#11 11c-2): FULL waits for it, up to
+  // duckdb_offload_wait_timeout_ms (InnoDB has no archived rows to offer).
+  if (state.refreshing) {
+    const size_t dot = full.find('.');
+    wait_for_refresh(thd, full.substr(0, dot), full.substr(dot + 1),
+                     offload_wait_timeout_ms(thd),
+                     "duckdb_history_scope=FULL reads the copy");
+    if (!Registry::instance().snapshot(full.substr(0, dot),
+                                       full.substr(dot + 1), &state))
+      return stop(thd, "duckdb_history_scope=FULL: " + full +
+                           " has no DuckDB copy any more");
+    if (state.refreshing)
+      return stop(thd, "duckdb_history_scope=FULL: the DuckDB copy of " +
+                           full +
+                           " is being refreshed after a DDL "
+                           "(duckdb_offload_wait_timeout_ms reached): its "
+                           "archived rows cannot be read until it is done");
+  }
   if (!state.usable())
     return stop(thd, "duckdb_history_scope=FULL: the DuckDB copy of " + full +
                          " is not usable (" +
@@ -200,7 +218,25 @@ void wait_for_ddl_refresh(THD *thd) {
       ("refresh of the DuckDB copy of " + p.copy + " after the last DDL")
           .c_str(),
       &waited, &refreshed, &rows);
+  WaitResult r2 = r;
   if (r == WaitResult::APPLIED) {
+    // The applier passed the DDL; a rebuild runs on the refresh worker
+    // (DWL#11 11c-2): we wait for its end too, within the same timeout.
+    const unsigned long long limit = ddl_wait_refresh_timeout(thd) * 1000;
+    const unsigned long long spent =
+        static_cast<unsigned long long>(waited * 1000);
+    const size_t dot = p.copy.find('.');
+    double waited_refresh = 0;
+    if (dot != std::string::npos) {
+      r2 = wait_for_refresh(
+          thd, p.copy.substr(0, dot), p.copy.substr(dot + 1),
+          limit == 0 ? 0 : (limit > spent ? limit - spent : 1),
+          "the statement after a DDL waits (duckdb_ddl_wait_refresh)",
+          &waited_refresh);
+      waited += waited_refresh;
+    }
+  }
+  if (r2 == WaitResult::APPLIED) {
     if (waited >= 1)
       DUCKDB_LOG_INFO(
           "connection %u waited %.1f s for the DuckDB copy of %s to be "
@@ -213,8 +249,8 @@ void wait_for_ddl_refresh(THD *thd) {
       "after %.1f s (%s): until it is done, queries on it run on InnoDB "
       "(duckdb_history_scope=FULL: they wait)",
       thd->thread_id(), p.copy.c_str(), waited,
-      r == WaitResult::KILLED    ? "KILL QUERY"
-      : r == WaitResult::TIMEOUT ? "duckdb_ddl_wait_refresh_timeout"
+      r2 == WaitResult::KILLED    ? "KILL QUERY"
+      : r2 == WaitResult::TIMEOUT ? "duckdb_ddl_wait_refresh_timeout"
                                  : "the binlog applier is not running");
 }
 
