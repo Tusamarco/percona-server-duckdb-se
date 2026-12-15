@@ -15,6 +15,8 @@
 
 #include "storage/duckdb/duckdb_changes.h"
 
+#include <cstdint>
+#include <cstring>
 #include <utility>
 
 namespace duckdb_se {
@@ -51,7 +53,61 @@ std::string KeyChange::to_string() const {
   return out;
 }
 
+namespace {
+
+void append_bytes(std::string *key, const void *p, size_t n) {
+  key->append(static_cast<const char *>(p), n);
+}
+
+// One key value, exactly: the kind, then the value. Strings carry their
+// length, so two values never run into each other in a composite key.
+void append_key_value(std::string *key, const Value &v) {
+  key->push_back(static_cast<char>(v.kind));
+  switch (v.kind) {
+    case Value::Kind::NUL:
+      break;
+    case Value::Kind::INT:
+    case Value::Kind::DATE:
+    case Value::Kind::TIMESTAMP:
+      append_bytes(key, &v.i, sizeof(v.i));
+      break;
+    case Value::Kind::UINT:
+      append_bytes(key, &v.u, sizeof(v.u));
+      break;
+    case Value::Kind::DOUBLE: {
+      // InnoDB compares numerically: -0 and 0 are the same key.
+      const double d = v.d == 0 ? 0.0 : v.d;
+      append_bytes(key, &d, sizeof(d));
+      break;
+    }
+    case Value::Kind::TEXT:
+    case Value::Kind::BLOB: {
+      // TEXT: the bytes the row image holds, as before (the images carry the
+      // stored value, so one row always shows the same bytes).
+      const uint64_t n = v.s.size();
+      append_bytes(key, &n, sizeof(n));
+      key->append(v.s);
+      break;
+    }
+  }
+}
+
+}  // namespace
+
 std::string TableChanges::key_of(const Row &row) const {
+  std::string key;
+  for (const unsigned int column : m_pk) {
+    // A missing column (never in a FULL row image) still makes a key of its
+    // own: a type byte no value has.
+    if (column < row.size())
+      append_key_value(&key, row[column]);
+    else
+      key.push_back('?');
+  }
+  return key;
+}
+
+std::string TableChanges::readable_key(const Row &row) const {
   std::string key = "(";
   for (size_t i = 0; i < m_pk.size(); i++) {
     if (i > 0) key += ", ";
@@ -81,7 +137,8 @@ bool TableChanges::insert_row(const Row &row, std::string *err) {
   const std::string key = key_of(row);
   KeyChange &c = m_changes[key];
   if (c.has_live_row) {
-    *err = "duplicate insert of key " + key + " in one change set";
+    *err = "duplicate insert of key " + readable_key(row) +
+           " in one change set";
     return true;
   }
   if (c.key_row.empty()) c.key_row = row;
@@ -124,7 +181,8 @@ bool TableChanges::merge(const TableChanges &later, std::string *err) {
     for (const ArchivedRow &a : c.archived_rows) b.archived_rows.push_back(a);
     if (c.has_live_row) {
       if (b.has_live_row) {
-        *err = "duplicate insert of key " + key + " in one batch";
+        *err = "duplicate insert of key " + readable_key(c.key_row) +
+               " in one batch";
         return true;
       }
       b.has_live_row = true;

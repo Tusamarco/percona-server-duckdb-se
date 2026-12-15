@@ -481,8 +481,8 @@ TEST(DuckdbChanges, KeyChangeByUpdate) {
   std::string err;
   ASSERT_FALSE(t.update(row(1, 10), row(2, 10), &err));
   EXPECT_EQ(t.changes().size(), 2u);
-  EXPECT_EQ(t.changes().at("(1)").original, KeyChange::Original::DELETE);
-  EXPECT_TRUE(t.changes().at("(2)").has_live_row);
+  EXPECT_EQ(t.changes().at(t.key_of(row(1, 0))).original, KeyChange::Original::DELETE);
+  EXPECT_TRUE(t.changes().at(t.key_of(row(2, 0))).has_live_row);
 }
 
 TEST(DuckdbChanges, PurgeOnHistoryTableArchives) {
@@ -552,6 +552,74 @@ TEST(DuckdbChanges, NetChanges) {
 
 // Merging transactions into a batch (DWL#4 step 4c-1): the result is what
 // applying both transactions in order does.
+// The collapse key is exact (2026-12-15): before, BINARY / VARBINARY keys
+// of one length, DOUBLE keys equal to 6 decimals and composite text keys
+// holding "', '" made one key, which stopped the applier or lost deletes.
+Value blob_value(const std::string &bytes) {
+  Value v;
+  v.kind = Value::Kind::BLOB;
+  v.s = bytes;
+  return v;
+}
+
+Value text_value(const std::string &text) {
+  Value v;
+  v.kind = Value::Kind::TEXT;
+  v.s = text;
+  return v;
+}
+
+Value double_value(double d) {
+  Value v;
+  v.kind = Value::Kind::DOUBLE;
+  v.d = d;
+  return v;
+}
+
+TEST(DuckdbChangesKey, BinaryKeysOfOneLength) {
+  TableChanges t({0}, false);
+  std::string err;
+  ASSERT_FALSE(t.insert({blob_value("\x01\x01")}, &err)) << err;
+  ASSERT_FALSE(t.insert({blob_value("\x02\x02")}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 2u);
+  TableChanges d({0}, false);
+  d.remove({blob_value("\x01\x01")}, false, 0);
+  d.remove({blob_value("\x02\x02")}, false, 0);
+  ASSERT_EQ(d.changes().size(), 2u);
+  for (const auto &entry : d.changes())
+    EXPECT_EQ(entry.second.original, KeyChange::Original::DELETE);
+}
+
+TEST(DuckdbChangesKey, DoubleKeys) {
+  TableChanges t({0}, false);
+  std::string err;
+  ASSERT_FALSE(t.insert({double_value(1e-7)}, &err)) << err;
+  ASSERT_FALSE(t.insert({double_value(2e-7)}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 2u);
+  // -0 and 0 are one key, as in InnoDB.
+  EXPECT_EQ(t.key_of({double_value(0.0)}), t.key_of({double_value(-0.0)}));
+}
+
+TEST(DuckdbChangesKey, CompositeTextKeys) {
+  TableChanges t({0, 1}, false);
+  std::string err;
+  ASSERT_FALSE(t.insert({text_value("x', 'y"), text_value("z")}, &err)) << err;
+  ASSERT_FALSE(t.insert({text_value("x"), text_value("y', 'z")}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 2u);
+  ASSERT_FALSE(t.insert({text_value("a"), text_value("")}, &err)) << err;
+  ASSERT_FALSE(t.insert({text_value(""), text_value("a")}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 4u);
+}
+
+TEST(DuckdbChangesKey, ReadableKey) {
+  TableChanges t({0}, false);
+  EXPECT_EQ(t.readable_key(row(1, 10)), "(1)");
+  std::string err;
+  ASSERT_FALSE(t.insert(row(1, 10), &err));
+  EXPECT_TRUE(t.insert(row(1, 20), &err));
+  EXPECT_EQ(err, "duplicate insert of key (1) in one change set");
+}
+
 TEST(DuckdbChangesMerge, InsertThenUpdate) {
   TableChanges batch({0}, false), t2({0}, false);
   std::string err;
@@ -597,7 +665,7 @@ TEST(DuckdbChangesMerge, PurgeOfOriginalInLaterTransaction) {
   ASSERT_FALSE(batch.insert(row(2, 20), &err));  // another key
   t2.remove(row(1, 10), true, 3000);
   ASSERT_FALSE(batch.merge(t2, &err)) << err;
-  const KeyChange &c = batch.changes().at("(1)");
+  const KeyChange &c = batch.changes().at(batch.key_of(row(1, 0)));
   EXPECT_EQ(c.original, KeyChange::Original::ARCHIVE);
   EXPECT_EQ(c.original_archived_at, 3000u);
   EXPECT_EQ(c.key_row, row(1, 10));

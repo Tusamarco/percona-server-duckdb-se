@@ -740,21 +740,19 @@ void BinlogReader::loop() {
     std::string next;
     BinlogPos resume;
     // Reading time: the pass minus what it spent writing, committing and
-    // refreshing (commits and refreshes run inside the pass).
-    const auto pass_started = std::chrono::steady_clock::now();
-    unsigned long long inner_before;
+    // refreshing (commits and refreshes run inside the pass); each batch
+    // commit inside the pass adds what was read up to it.
     {
       std::lock_guard<std::mutex> g(m_mutex);
-      inner_before = m_time_write_us + m_time_commit_us + m_time_refresh_us;
+      m_in_pass = true;
+      m_read_mark = std::chrono::steady_clock::now();
+      m_inner_mark = m_time_write_us + m_time_commit_us + m_time_refresh_us;
     }
     bool failed = read_file(from, end, &reached, &eof, &err);
     {
-      const unsigned long long pass_us = elapsed_micros(pass_started);
       std::lock_guard<std::mutex> g(m_mutex);
-      const unsigned long long inner =
-          m_time_write_us + m_time_commit_us + m_time_refresh_us -
-          inner_before;
-      if (pass_us > inner) m_time_read_us += pass_us - inner;
+      fold_read_time_locked();
+      m_in_pass = false;
     }
     if (failed) {
       // Purged before (or while) we read it?
@@ -1806,7 +1804,9 @@ unsigned long long BinlogReader::count_changes(const TableBatches &changes) {
       lines++;
       DUCKDB_LOG_INFO("duckdb apply: %s %s.%s key=%s %s", m_trx.gtid.c_str(),
                       table.first.first.c_str(), table.first.second.c_str(),
-                      key.first.c_str(), key.second.to_string().c_str());
+                      table.second.changes.readable_key(key.second.key_row)
+                          .c_str(),
+                      key.second.to_string().c_str());
     }
   }
   return n;
@@ -2090,6 +2090,20 @@ bool BinlogReader::maybe_commit(bool force, std::string *err) {
   return false;
 }
 
+void BinlogReader::fold_read_time_locked() {
+  if (!m_in_pass) return;
+  const auto now = std::chrono::steady_clock::now();
+  const unsigned long long pass_us = static_cast<unsigned long long>(
+      std::chrono::duration_cast<std::chrono::microseconds>(now - m_read_mark)
+          .count());
+  const unsigned long long inner_now =
+      m_time_write_us + m_time_commit_us + m_time_refresh_us;
+  const unsigned long long inner = inner_now - m_inner_mark;
+  if (pass_us > inner) m_time_read_us += pass_us - inner;
+  m_read_mark = now;
+  m_inner_mark = inner_now;
+}
+
 bool BinlogReader::commit_pending(std::string *err) {
   if (!m_batch.pending) return false;
   // Settings SECONDARY_LOAD required that are dynamic: changed later, the
@@ -2130,6 +2144,7 @@ bool BinlogReader::commit_pending(std::string *err) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_time_write_us += stats.write_us;
     m_time_commit_us += stats.commit_us;
+    fold_read_time_locked();
     // A commit of the applied position alone (transactions on tables
     // without a copy, at most once a minute or when a query asks for it)
     // is not a batch: neither counted nor shown as the last one. Its time

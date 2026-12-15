@@ -316,6 +316,8 @@ class BinlogReader {
   /** Commits the batch when a limit is reached (or `force`). */
   bool maybe_commit(bool force, std::string *err);
   bool commit_pending(std::string *err);
+  /** Adds the reading time of the pass since m_read_mark (m_mutex held). */
+  void fold_read_time_locked();
   /** When the pending batch must be committed at the latest. */
   std::chrono::steady_clock::time_point batch_deadline() const;
   /** Commits what is pending when the reader stops (best effort). */
@@ -366,6 +368,13 @@ class BinlogReader {
   unsigned long long m_time_write_us{0};
   unsigned long long m_time_commit_us{0};
   unsigned long long m_time_refresh_us{0};
+  // Reading time of the pass in progress, counted up to m_read_mark: a pass
+  // can last a whole catch-up, so each batch commit adds what was read so
+  // far (fold_read_time_locked()). m_inner_mark: write + commit + refresh
+  // time at m_read_mark. Under m_mutex.
+  bool m_in_pass{false};
+  std::chrono::steady_clock::time_point m_read_mark;
+  unsigned long long m_inner_mark{0};
   std::string m_last_batch;
   // DWL#11 11b: factor of the batch size limits (reader thread; atomic for
   // the status).

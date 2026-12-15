@@ -247,6 +247,44 @@ the tests that mention what it changes; the full suite at the end.
 
 ## As implemented
 
+### Reader profile and bug fix: an exact collapse key (2026-12-15, branch `duckdb-beta-dwl11`)
+
+Profile of a catch-up on the local release build (9.7.4, throwaway
+instance, sysbench-tpcc 2 tables scale 2, 64 threads for 90 s with the
+applier off, then `duckdb_enable = ON`): 68,294 transactions in 45 s
+(about 1,520 trx/s); read 30.2 s, write 6.5 s, commit 8.0 s. `perf record
+-e cpu-clock:u` (no call graphs on this machine), self time: the reader
+thread holds 65% of the samples. Of all samples, malloc / free take about
+27 points (about 40% of the reader), the per-key `std::map<std::string,
+KeyChange>` about 10, collation weights computed at decode about 4.4, the
+Table_map parsed again for every transaction about 2.5, the event CRC
+about 1.9. The cause: each row is copied twice into a transaction's
+change set (`key_row`, `live_row`), copied again by `merge()` into the
+batch, and keyed by a text built with `to_string()`.
+
+The profile showed a bug, fixed first as its own step: the collapse key
+was a text different keys could share. BINARY / VARBINARY values gave
+only their length (`x(16 bytes)`), DOUBLE kept 6 decimals, composite
+text keys had no escaping. Two inserts of such keys in one change set
+stopped the applier ("duplicate insert of key"); two deletes lost the
+second one, leaving a row in DuckDB that InnoDB no longer had (reproduced:
+InnoDB 3, DuckDB 2, 3). `TableChanges::key_of()` now encodes each key
+value exactly (a kind byte, the value's bytes, strings with their length;
+DOUBLE -0 as 0, as InnoDB compares); `readable_key()` keeps the old text
+for messages and the debug log. Text keys keep their rule (the bytes of
+the row image). MTR `apply_collapse_key`, unit tests `DuckdbChangesKey`.
+
+`duckdb_apply_time_read_us` was added only when a read pass ended, and a
+pass can last a whole catch-up (it stayed flat for 45 s, then jumped):
+reading time is now added at each batch commit inside the pass too.
+
+Next, 11g (read path): rows moved instead of copied (decode to change
+set to batch), the binary key in a hash map, `TableInfo` cached per table
+id while the Table_map bytes are identical, weights computed only for rows
+that survive the collapse (540k changes became 254k rows written in the
+first run); then measured again before the overlap of reading with
+writing and 11e.
+
 ### 11c-2 (2026-12-15, branch `duckdb-beta-dwl11`)
 
 A rebuild after DDL runs on the applier's refresh worker (one thread, a

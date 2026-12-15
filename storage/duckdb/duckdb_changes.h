@@ -81,6 +81,7 @@ class TableChanges {
   */
   bool merge(const TableChanges &later, std::string *err);
 
+  /** Keyed by key_of(). */
   const std::map<std::string, KeyChange> &changes() const { return m_changes; }
   const std::vector<unsigned int> &primary_key() const { return m_pk; }
   bool retain_history() const { return m_history; }
@@ -89,8 +90,15 @@ class TableChanges {
   /** Keys with an effect after collapse. */
   unsigned long long net_changes() const;
 
-  /** The primary-key part of a row, as text. */
+  /**
+    The collapse key: the primary-key part of a row, encoded exactly (a type
+    byte, then the value's bytes; strings with their length). Two rows have
+    the same key exactly when their key columns hold the same values. Not
+    readable: messages use readable_key().
+  */
   std::string key_of(const Row &row) const;
+  /** The primary-key part of a row as text, for messages and the debug log. */
+  std::string readable_key(const Row &row) const;
 
  private:
   bool insert_row(const Row &row, std::string *err);
