@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-79 tests (about 1.5 hours with a debug build); see
+80 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -1948,9 +1948,9 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_tmp_path` | global | no | `""` | path | Directory of DuckDB's temporary data (spills). Empty: `<duckdb_data_path>/tmp`; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable. Leftover `duckdb_temp_*` files are removed at startup (since 2026-11-27). |
 | `duckdb_executor_stack_size` | global | no | 8 MiB | 2 .. 64 MiB | Stack size of the executor threads. Each thread reserves it as address space (40 threads x 64 MiB = 2.5 GiB), used memory only as needed: not part of `duckdb_memory_limit`. |
 | `duckdb_encryption` | global | no | OFF | ON, OFF | Not supported: ON prevents the plugin from loading. |
-| `duckdb_apply_batch_max_trx` | global | yes | 1000 | 1 .. 1,000,000 | The applier commits a batch after this many source transactions that change loaded tables. |
-| `duckdb_apply_batch_max_rows` | global | yes | 100000 | 1000 .. 100,000,000 | The applier commits a batch after this many changed rows. A larger transaction is applied in pieces of this size inside one DuckDB transaction. |
-| `duckdb_apply_batch_max_delay_ms` | global | yes | 1000 | 10 .. 60000 | A batch is committed at most this long after its first change (bounds the lag under light load). |
+| `duckdb_apply_batch_max_trx` | global | yes | 1000 | 1 .. 1,000,000 | The applier commits a batch after this many source transactions that change loaded tables. While the applier is behind, the limit doubles after each batch, up to 16 times this value (`duckdb_apply_batch_scale`, DWL-11 11b). |
+| `duckdb_apply_batch_max_rows` | global | yes | 100000 | 1000 .. 100,000,000 | The applier commits a batch after this many changed rows (behind: up to 16 times, as `duckdb_apply_batch_max_trx`). A larger transaction is applied in pieces of this size inside one DuckDB transaction. |
+| `duckdb_apply_batch_max_delay_ms` | global | yes | 1000 | 10 .. 60000 | A batch is committed at most this long after its first change (bounds the lag under light load). While the applier is behind, batches close on size and stay open up to 16 times this delay. |
 
 **Batch size under heavy writes.** Each batch costs a DuckDB transaction
 plus a search of the rows its keys change, which grows with the table's
@@ -1960,10 +1960,19 @@ are too small: measured 2026-12-07 (Marco, sysbench-tpcc, 64 cores, NVMe),
 64 TPC-C writers with `duckdb_apply_batch_max_trx = 1000` let the lag grow
 past 116 s; 498 writers with `duckdb_apply_batch_max_trx = 50000`,
 `duckdb_apply_batch_max_rows = 5000000`, `duckdb_apply_batch_max_delay_ms
-= 5000` kept it stable at about 6 s (watched in PMM). Raise the batch
-limits when `duckdb_apply_lag_bytes` keeps growing; `..._max_delay_ms` then
-sets the lag floor (about that delay plus one commit), lower it for
-fresher data while the lag stays stable.
+= 5000` kept it stable at about 6 s (watched in PMM). Measured again
+2026-12-14 (sysbench-tpcc, 400 s of load): the applier applied 445-464
+transactions/s with the defaults and 597-617 with the large limits, the
+gain coming from fewer DuckDB commits; with the large limits the batches
+still closed on the delay (about 4,800 transactions each). Since DWL-11
+11b the applier adapts: while it is behind, a batch closes on size only
+and the size limits double after each batch up to 16 times the configured
+ones (`duckdb_apply_batch_scale` shows the factor); caught up, the
+configured limits and delay apply again. The defaults therefore stay small
+(fresh data when caught up); raise the limits only when
+`duckdb_apply_lag_bytes` keeps growing although `duckdb_apply_batch_scale`
+stays at 16. `..._max_delay_ms` sets the lag floor when caught up (about
+that delay plus one commit).
 | `duckdb_apply_gap_action` | global | yes | STOP | STOP, FIRST_AVAILABLE | When binary logs the applier needs were purged and loaded tables miss changes: stop in error state, or warn and continue at the first available binary log. |
 | `duckdb_apply_start_position` | global | yes (command) | `""` | binary log name, FIRST, CURRENT | Setting it restarts the applier at the start of that binary log, which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, section 10). A command: the variable stays empty afterwards. Not persisted. |
 | `duckdb_discard_stale_copy` | global | yes (command) | `""` | `'db.table'` | Setting it drops a stale copy (after DROP TABLE or SECONDARY_ENGINE = NULL of a history table, or a failed refresh), whether the MySQL table exists or not. History copies need `duckdb_unload_history_confirm=ON`. A command: the variable stays empty afterwards. Not persisted. |
@@ -2047,6 +2056,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). |
 | `duckdb_apply_lag_bytes` | Binary log between the applied position and its end, across files. |
 | `duckdb_apply_time_read_us`, `duckdb_apply_time_write_us`, `duckdb_apply_time_commit_us`, `duckdb_apply_time_refresh_us` | Where the applier's time goes since it started, in microseconds (DWL-11): reading and decoding binary log events, writing batches in DuckDB (deletes, archive marks, appends), the applied position and COMMIT, refreshes after DDL. Compare their growth over a run: `project_duckdb/perf/apply_sample.sh` does it. |
+| `duckdb_apply_batch_scale` | The factor of the batch size limits now: 1 when the applier is caught up, doubling after each batch while it is behind, up to 16 (DWL-11 11b). |
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). Like `duckdb_apply_batches`, only commits with changes count: the commit of the applied position alone (transactions on tables without a copy) is not a batch. Empty until the first batch. |
 | `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped (for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
@@ -2099,7 +2109,7 @@ such a CHAR value then misses them).
 - A refresh after DDL reloads the whole table and pauses the applier for all
   tables while it runs; column changes that keep the other columns as they
   are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 79 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 80 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

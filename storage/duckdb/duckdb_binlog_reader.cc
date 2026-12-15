@@ -512,6 +512,7 @@ BinlogReader::Status BinlogReader::status() {
   s.time_commit_us = m_time_commit_us;
   s.time_refresh_us = m_time_refresh_us;
   s.last_batch = m_last_batch;
+  s.batch_scale = m_batch_scale;
   auto starts = [this](const char *p) {
     return m_state.compare(0, strlen(p), p) == 0;
   };
@@ -637,7 +638,10 @@ void BinlogReader::loop() {
 
   while (!m_stop) {
     if (!(m_position < m_committed)) {
-      // Nothing new to read: we commit the pending batch when it is due.
+      // Nothing new to read: caught up, the configured batch limits again
+      // (DWL#11 11b).
+      m_batch_scale = 1;
+      // We commit the pending batch when it is due.
       if (m_batch.pending) {
         const auto deadline = batch_deadline();
         // wait_applied() asks for the pending batch now.
@@ -1837,13 +1841,39 @@ std::chrono::steady_clock::time_point BinlogReader::batch_deadline() const {
   return m_last_commit + kPositionCommitInterval;
 }
 
+bool BinlogReader::behind() {
+  std::lock_guard<std::mutex> lk(m_mutex);
+  return m_read_at < m_committed;
+}
+
+// DWL#11 11b: caught up, a batch closes at duckdb_apply_batch_max_trx /
+// _rows or after _delay_ms, as configured. Behind (more committed binary log
+// than read), the delay would close batches long before their size (on
+// thebeast, 2026-12-14: 4,768 transactions against a limit of 50,000), and
+// every batch pays a DuckDB commit: we close on size only, and the size
+// limits double after each batch, up to kMaxBatchScale times the configured
+// ones. A batch stays open at most kMaxBatchScale times the delay, so DuckDB
+// still moves on when the backlog grows slowly. Caught up again, the
+// configured limits come back.
 bool BinlogReader::maybe_commit(bool force, std::string *err) {
   if (!m_batch.pending) return false;
-  if (!force && m_batch.transactions < m_batch_max_trx &&
-      m_batch.rows < m_batch_max_rows &&
-      std::chrono::steady_clock::now() < batch_deadline())
+  if (force) return commit_pending(err);
+  const unsigned scale = m_batch_scale;
+  const bool full = m_batch.transactions >= m_batch_max_trx * scale ||
+                    m_batch.rows >= m_batch_max_rows * scale;
+  const auto now = std::chrono::steady_clock::now();
+  if (!full && now < batch_deadline()) return false;
+  const bool is_behind = behind();
+  if (!full && is_behind && m_batch.transactions > 0 &&
+      now < m_batch.first + std::chrono::milliseconds(m_batch_max_delay_ms *
+                                                      kMaxBatchScale))
     return false;
-  return commit_pending(err);
+  if (commit_pending(err)) return true;
+  if (!is_behind)
+    m_batch_scale = 1;
+  else if (full && scale < kMaxBatchScale)
+    m_batch_scale = scale * 2;
+  return false;
 }
 
 bool BinlogReader::commit_pending(std::string *err) {

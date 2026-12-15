@@ -100,7 +100,14 @@ class BinlogReader {
     unsigned long long time_refresh_us{0};
     /** The last committed batch: "transactions,rows,milliseconds". */
     std::string last_batch;
+    /** DWL#11 11b: the factor of the batch size limits now (1 caught up, up
+        to kMaxBatchScale while behind). */
+    unsigned batch_scale{1};
   };
+
+  /** DWL#11 11b: behind, the batch size limits double after each batch up
+      to this factor of duckdb_apply_batch_max_trx / _rows. */
+  static constexpr unsigned kMaxBatchScale = 16;
 
   static BinlogReader &instance();
   static void register_psi();
@@ -332,6 +339,12 @@ class BinlogReader {
   unsigned long long m_time_commit_us{0};
   unsigned long long m_time_refresh_us{0};
   std::string m_last_batch;
+  // DWL#11 11b: factor of the batch size limits (reader thread; atomic for
+  // the status).
+  std::atomic<unsigned> m_batch_scale{1};
+  // More committed binary log than read: the reader is behind (m_mutex
+  // taken here).
+  bool behind();
   // The lag now (m_mutex held), as Status::lag_seconds.
   double lag_locked() const;
   BinlogPos m_applied;  // last committed (applied) position

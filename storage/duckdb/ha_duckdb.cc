@@ -870,6 +870,10 @@ int show_last_batch(THD *, SHOW_VAR *var, char *buff) {
   return show_text(var, buff, safe_status().last_batch.c_str());
 }
 
+int show_batch_scale(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().batch_scale);
+}
+
 int show_lag_bytes(THD *, SHOW_VAR *var, char *buff) {
   unsigned long long bytes = 0;
   try {
@@ -1198,6 +1202,8 @@ SHOW_VAR duckdb_status_variables[] = {
      reinterpret_cast<char *>(&show_time_refresh), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_last_batch", reinterpret_cast<char *>(&show_last_batch),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_batch_scale", reinterpret_cast<char *>(&show_batch_scale),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_memory_used_bytes", reinterpret_cast<char *>(&show_memory_used),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},

@@ -41,6 +41,39 @@ defaults (requirement 2), possibly a batch size that grows with the
 backlog. Found on the way: `duckdb_apply_reader_position` showed the start
 of a reading pass, behind the applied position (status only; fixed
 2026-12-07, MTR `apply_reader_position`).
+### Second measurement (2026-12-14, Marco, runs R1-R5 of the test plan)
+
+Same server and data size; 400 s of load per run, the applier sampled by
+`apply_sample.sh` until caught up (`/tmp/dwl11-results`, `summary.csv`).
+Batch limits as trx / rows / delay ms; time split of the applier's busy
+time:
+
+| Run | Writers | Limits | trx/s applied | rows/s | lag max | trx per batch | read / write / commit |
+|---|---|---|---|---|---|---|---|
+| R1 | 64 | 1000 / 100,000 / 1000 | 464 | 13,420 | 168 s | 955 | 42 / 42 / 16 % |
+| R2 | 64 | 50,000 / 5,000,000 / 5000 | 597 | 17,071 | 46 s | 4,462 | 71 / 20 / 9 % |
+| R3 | 512 | 1000 / 100,000 / 1000 | 445 | 12,892 | 247 s | 905 | 40 / 41 / 19 % |
+| R4 | 512 | 10,000 / 1,000,000 / 2000 | 564 | 16,227 | 172 s | 2,184 | 55 / 29 / 16 % |
+| R5 | 512 | 50,000 / 5,000,000 / 5000 | 617 | 17,559 | 125 s | 4,768 | 69 / 20 / 11 % |
+
+Reading:
+- The applier was busy about 99% of the time in every run: it is the
+  limit. The writers produced roughly 640 (64 threads) to 730 (512)
+  transactions/s (estimated from the catch-up time: sysbench's totals
+  were not in its output).
+- Larger batches applied 29% (64 writers) and 39% (512) more per second:
+  fewer DuckDB commits (400-860 ms each).
+- With the large limits the batches closed on the delay, not on size
+  (4,768 transactions against 50,000): the reason for 11b.
+- With large batches reading takes about 70% of the time: about 1.1 ms
+  per transaction, 39 us per row, against 11 us per row for writing.
+  To profile before 11e (perf on the reader): the cost per transaction
+  read grew with the batch size (0.9 to 1.1 ms).
+- Not comparable: the first measurement (2026-12-07) saw a stable lag at
+  512 writers with the large limits; the writer rate and the data size
+  of that day are not known. R6 ran on fresh data where the purges
+  deleted nothing (sysbench-tpcc's purge needs aged data): to run again.
+- duckdb_check on `sbt`: 520 identical, 0 different.
 
 ## Requirements
 
@@ -213,6 +246,25 @@ the tests that mention what it changes; the full suite at the end.
    the run procedure (11a), and reads the CSV results.
 
 ## As implemented
+
+### 11b (2026-12-14, branch `duckdb-beta-dwl11`)
+
+While the applier is behind (more committed binary log than read), a
+batch closes on size only, and the size limits double after each batch
+up to 16 times `duckdb_apply_batch_max_trx` / `_rows`
+(`BinlogReader::kMaxBatchScale`); a batch stays open at most 16 times
+`duckdb_apply_batch_max_delay_ms`, so DuckDB still moves on when the
+backlog grows slowly. Caught up (nothing more to read), the configured
+limits and delay apply again. New status variable
+`duckdb_apply_batch_scale` (1 to 16). The defaults stay as they are:
+caught up they give fresh data, behind they grow to 16,000 transactions
+/ 1,600,000 rows per batch, more than R5's 4,768 transactions. Pieces of
+a large transaction keep the configured `_max_rows`. MTR
+`apply_batch_scale`.
+
+Changed from the design note: no memory check of the batch (the cap of
+16 bounds it: at R5's 28 rows per transaction a full batch is about
+450,000 rows).
 
 ### Bug fix: a check or a resync and a refresh waiting for each other (2026-12-14)
 
