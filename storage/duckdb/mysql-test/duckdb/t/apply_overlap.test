@@ -1,0 +1,116 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#11 11h: the reader reads the next batch while the committer commits
+# the previous one (at most one batch in flight). With the committer held
+# (debug point duckdb_hold_committer) we check that the reader reads ahead,
+# that changes still land in binary log order, that a query waits for the
+# batch in flight, that DDL waits for it, and that a kill with a batch in
+# flight and another read loses nothing.
+--source include/have_debug.inc
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+CREATE TABLE ov (id INT PRIMARY KEY, v BIGINT, s VARCHAR(40)) SECONDARY_ENGINE = duckdb;
+INSERT INTO ov VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c');
+ALTER TABLE ov SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v, s FROM ov ORDER BY id
+
+--let $max_trx= `SELECT @@GLOBAL.duckdb_apply_batch_max_trx`
+--let $max_delay= `SELECT @@GLOBAL.duckdb_apply_batch_max_delay_ms`
+SET GLOBAL duckdb_apply_batch_max_trx = 1000;
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;
+--let $wait_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_time_wait_commit_us', Value, 1)
+
+--echo # 1. The committer holds batch A; the reader reads batch B meanwhile
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO ov VALUES (4, 4, 'd');
+--let $wait_condition= SELECT VARIABLE_VALUE = 'committing' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--let $applied_held= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_position', Value, 1)
+# Each update depends on the one before: applied out of order, v differs.
+--disable_query_log
+--let $i= 1
+while ($i <= 20)
+{
+  --eval UPDATE ov SET v = v * 3 + $i, s = CONCAT(s, '$i') WHERE id = 1 + $i % 4
+  --inc $i
+}
+--enable_query_log
+INSERT INTO ov VALUES (5, 5, 'e');
+DELETE FROM ov WHERE id = 2;
+--let $binlog_end= query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+--let $wait_condition= SELECT CAST(VARIABLE_VALUE AS UNSIGNED) >= $binlog_end FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_position'
+--source include/wait_condition.inc
+--let $applied_now= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_position', Value, 1)
+--disable_query_log
+--eval SELECT $applied_now = $applied_held AS applied_still_held, $applied_now < $binlog_end AS reader_ahead
+--enable_query_log
+
+--echo # 2. A query waits for both batches (duckdb_offload_wait_applied)
+--connect (con1, localhost, root,,)
+SET SESSION use_secondary_engine = FORCED;
+--send SELECT COUNT(*), SUM(v) FROM ov
+--connection default
+--sleep 1
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--connection con1
+--reap
+SET SESSION use_secondary_engine = DEFAULT;
+--disconnect con1
+--connection default
+--source ../include/wait_applier.inc
+--source ../include/duckdb_compare.inc
+--let $wait_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_time_wait_commit_us', Value, 1)
+--let $memory_max= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batch_memory_max', Value, 1)
+--disable_query_log
+--eval SELECT $wait_after > $wait_before AS reader_waited, $memory_max > 0 AS batch_memory_seen
+--enable_query_log
+
+--echo # 3. DDL read while a batch is in flight: committed in order with it
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+UPDATE ov SET v = v + 1000 WHERE id = 1;
+--let $wait_condition= SELECT VARIABLE_VALUE = 'committing' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+# duckdb_ddl_wait_refresh would make the next statement wait for the
+# refresh, which waits for the batch in flight: off here, we check order.
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+ALTER TABLE ov ADD COLUMN w INT DEFAULT 7;
+UPDATE ov SET w = id * 10 WHERE id >= 3;
+--sleep 1
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v, s, w FROM ov ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # 4. Killed with a batch in flight and the next one read
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO ov VALUES (6, 6, 'f', 6);
+--let $wait_condition= SELECT VARIABLE_VALUE = 'committing' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+UPDATE ov SET v = v * 2 WHERE id = 6;
+INSERT INTO ov VALUES (7, 7, 'g', 7);
+--let $binlog_end= query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+--let $wait_condition= SELECT CAST(VARIABLE_VALUE AS UNSIGNED) >= $binlog_end FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_position'
+--source include/wait_condition.inc
+--source include/kill_and_restart_mysqld.inc
+--source ../include/wait_applier.inc
+--source ../include/duckdb_compare.inc
+
+--eval SET GLOBAL duckdb_apply_batch_max_trx = $max_trx
+--eval SET GLOBAL duckdb_apply_batch_max_delay_ms = $max_delay
+DROP TABLE ov;
+--source ../include/cleanup.inc

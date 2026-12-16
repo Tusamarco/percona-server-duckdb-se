@@ -337,6 +337,33 @@ void *BinlogReader::thread_main(void *) {
           "binlog reader: cannot start the refresh worker; copies changed by "
           "DDL stay 'refreshing' until the next start");
   }
+  // DWL#11 11h: the committer. Without it every batch is refused (an
+  // error state), never committed out of order.
+  {
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_stop_committer = false;
+    reader.m_inflight_busy = false;
+    reader.m_commit_failed = false;
+    reader.m_commit_error.clear();
+  }
+  {
+    my_thread_attr_t attr;
+    if (my_thread_attr_init(&attr) == 0) {
+      reader.m_committer_started =
+          my_thread_attr_setstacksize(&attr, reader.m_stack_size) == 0 &&
+          my_thread_attr_setdetachstate(&attr, MY_THREAD_CREATE_JOINABLE) ==
+              0 &&
+          mysql_thread_create(key_thread_duckdb_reader,
+                              &reader.m_committer_thread, &attr,
+                              committer_main, nullptr) == 0;
+      my_thread_attr_destroy(&attr);
+    }
+    if (!reader.m_committer_started) {
+      std::lock_guard<std::mutex> lk(reader.m_mutex);
+      reader.m_commit_failed = true;
+      reader.m_commit_error = "cannot start the committer thread";
+    }
+  }
   // An exception must not leave the thread: std::terminate would stop mysqld.
   // An open large transaction holds apply_mutex: we roll it back before
   // waiting in error state, or every unload would wait until the stop.
@@ -350,6 +377,17 @@ void *BinlogReader::thread_main(void *) {
     reader.fail_and_wait("internal error");
   }
   reader.abandon_large("reader stopped");
+  // The committer ends after the batch it holds (flush_on_stop() drained it
+  // on a normal stop).
+  if (reader.m_committer_started) {
+    {
+      std::lock_guard<std::mutex> lk(reader.m_mutex);
+      reader.m_stop_committer = true;
+      reader.m_commit_cv.notify_all();
+    }
+    my_thread_join(&reader.m_committer_thread, nullptr);
+    reader.m_committer_started = false;
+  }
   // Stopped (duckdb_enable = OFF, shutdown): the server may purge again.
   reader.release_binlog();
   if (reader.m_refresh_thread_started) {
@@ -547,6 +585,8 @@ BinlogReader::Status BinlogReader::status() {
   s.time_refresh_us = m_time_refresh_us;
   s.last_batch = m_last_batch;
   s.batch_scale = m_batch_scale;
+  s.time_wait_commit_us = m_time_wait_commit_us;
+  s.batch_memory_max = m_batch_memory_max;
   s.refresh_queue =
       m_refresh_queue.size() + (m_refresh_active.table.empty() ? 0 : 1);
   if (!m_refresh_active.table.empty())
@@ -654,6 +694,8 @@ void BinlogReader::loop() {
     m_cv.wait(lk, [this] { return m_stop.load(); });
     return;
   }
+  m_reader_thread_id = std::this_thread::get_id();
+  m_filling_since = 0;
   m_position = start;
   m_read_at = BinlogPos();
   m_applied = applied;
@@ -678,6 +720,13 @@ void BinlogReader::loop() {
                                   : "applied position");
 
   while (!m_stop) {
+    if (m_commit_failed) {
+      // DWL#11 11h: the committer failed on the batch it was given.
+      m_state = "error: " + m_commit_error;
+      DUCKDB_LOG_ERROR("binlog applier stopped: %s", m_commit_error.c_str());
+      m_cv.wait(lk, [this] { return m_stop.load(); });
+      return;
+    }
     if (!(m_position < m_committed)) {
       // Nothing new to read: caught up, the configured batch limits again
       // (DWL#11 11b).
@@ -696,7 +745,7 @@ void BinlogReader::loop() {
         m_state = "committing";
         m_flush_requested = false;
         lk.unlock();
-        const bool failed = commit_pending(&err);
+        const bool failed = hand_over(&err);
         lk.lock();
         if (failed) {
           m_state = "error: " + err;
@@ -704,6 +753,16 @@ void BinlogReader::loop() {
           m_cv.wait(lk, [this] { return m_stop.load(); });
           return;
         }
+        continue;
+      }
+      // DWL#11 11h: "idle" means everything read is committed, the batch in
+      // flight too. The committer wakes us when it is done.
+      if (m_inflight_busy) {
+        m_state = "committing";
+        m_cv.wait(lk, [this] {
+          return !m_inflight_busy || m_stop.load() ||
+                 m_position < m_committed;
+        });
         continue;
       }
       m_state = "idle";
@@ -742,14 +801,14 @@ void BinlogReader::loop() {
     bool gap = false;
     std::string next;
     BinlogPos resume;
-    // Reading time: the pass minus what it spent writing, committing and
-    // refreshing (commits and refreshes run inside the pass); each batch
-    // commit inside the pass adds what was read up to it.
+    // Reading time: the pass minus what the reader spent on anything else
+    // (pieces, its own refreshes, waiting for the committer: DWL#11 11h);
+    // each batch handed over inside the pass adds what was read up to it.
     {
       std::lock_guard<std::mutex> g(m_mutex);
       m_in_pass = true;
       m_read_mark = std::chrono::steady_clock::now();
-      m_inner_mark = m_time_write_us + m_time_commit_us + m_time_refresh_us;
+      m_inner_mark = m_reader_busy_us;
     }
     bool failed = read_file(from, end, &reached, &eof, &err);
     {
@@ -1469,8 +1528,13 @@ bool BinlogReader::run_refresh(Lake::Connection &con, bool attached,
     // The worker's time is apart: the reader's reading time is its pass
     // minus the writes, commits and refreshes made inside it.
     std::lock_guard<std::mutex> lk(m_mutex);
-    (on_worker ? m_time_refresh_worker_us : m_time_refresh_us) +=
-        elapsed_micros(refresh_started);
+    const unsigned long long refresh_us = elapsed_micros(refresh_started);
+    if (on_worker) {
+      m_time_refresh_worker_us += refresh_us;
+    } else {
+      m_time_refresh_us += refresh_us;
+      m_reader_busy_us += refresh_us;
+    }
   }
   cancel_refresh(t.db, t.table);  // if the load did not consume it
   cancel_attribute_update(t.db, t.table);
@@ -1622,6 +1686,11 @@ void BinlogReader::wait_all_refreshes() {
 void BinlogReader::ddl_failed(Lake::Connection &con, const TableName &t,
                               const std::string &why) {
   std::string e;
+  // On the reader, a batch in flight with changes read before the DDL is
+  // committed before the copy is marked stale (DWL#11 11h). Its error, if
+  // any, stops the applier at its next pass.
+  if (std::this_thread::get_id() == m_reader_thread_id) (void)drain(&e);
+  e.clear();
   if (mark_stale_in_lake(con, t.db, t.table, &e))
     DUCKDB_LOG_WARNING("binlog applier: cannot record %s.%s as stale: %s",
                        t.db.c_str(), t.table.c_str(), e.c_str());
@@ -1877,7 +1946,9 @@ bool BinlogReader::write_piece(std::string *err) {
     // Counted now, not at the final commit: the pieces are written during
     // reading passes, whose reading time excludes them.
     std::lock_guard<std::mutex> lk(m_mutex);
-    m_time_write_us += elapsed_micros(piece_started);
+    const unsigned long long piece_us = elapsed_micros(piece_started);
+    m_time_write_us += piece_us;
+    m_reader_busy_us += piece_us;
   }
   crash_point("duckdb_crash_large_piece");
   // The next piece is collapsed on its own, relative to the rows written so
@@ -1900,12 +1971,14 @@ bool BinlogReader::commit_large(const BinlogPos &at, std::string *err) {
   // them): only the last piece is added below.
   const unsigned long long last_piece_us = elapsed_micros(last_piece_started);
   if (m_large.commit(*m_con, at, gtid, &stats, err)) return true;
+  const unsigned long long busy_us = elapsed_micros(last_piece_started);
   const unsigned long long written =
       stats.deleted + stats.archived + stats.inserted;
   {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_time_write_us += last_piece_us;
     m_time_commit_us += stats.commit_us;
+    m_reader_busy_us += busy_us;
     m_last_batch = "1," + std::to_string(written) + "," +
                    std::to_string((stats.write_us + stats.commit_us) / 1000);
     m_transactions++;
@@ -1920,7 +1993,9 @@ bool BinlogReader::commit_large(const BinlogPos &at, std::string *err) {
     m_applied = at;
     m_applied_gtid = gtid;
     m_applied_time = m_trx.local_time;
+    // Drained before the first piece: nothing else is pending.
     m_pending_since = 0;
+    m_filling_since = 0;
     m_behind_since = 0;
   }
   DUCKDB_LOG_INFO("binlog applier: transaction %s applied in pieces, %llu rows "
@@ -2008,6 +2083,7 @@ bool BinlogReader::apply_requests(const BinlogPos &at, std::string *err) {
   // A request on a copy being refreshed would find it not usable (DWL#11
   // 11c-2): requests are rare, we wait for every refresh to end.
   wait_all_refreshes();
+  const auto requests_started = std::chrono::steady_clock::now();
   // MTR: holds the applier before a replicated request (the function's
   // wait timeout).
   DBUG_EXECUTE_IF("duckdb_hold_history_request", {
@@ -2040,7 +2116,9 @@ bool BinlogReader::apply_requests(const BinlogPos &at, std::string *err) {
     m_applied_time =
         m_trx.local_time != 0 ? m_trx.local_time : now_micros();
     m_pending_since = 0;
+    m_filling_since = 0;
     m_behind_since = 0;
+    m_reader_busy_us += elapsed_micros(requests_started);
   }
   protect_binlog(at.file);
   m_last_commit = std::chrono::steady_clock::now();
@@ -2079,7 +2157,10 @@ bool BinlogReader::end_transaction(bool commit, const BinlogPos &at,
     std::lock_guard<std::mutex> lk(m_mutex);
     const unsigned long long t =
         m_trx.local_time != 0 ? m_trx.local_time : now_micros();
+    // With a batch in flight, m_pending_since stays its oldest transaction
+    // until the committer is done; m_filling_since is this batch's.
     if (m_pending_since == 0) m_pending_since = t;
+    if (m_filling_since == 0) m_filling_since = t;
     m_batch_last_time = t;
     m_read_at = at;
   }
@@ -2128,7 +2209,7 @@ bool BinlogReader::maybe_commit(bool force, std::string *err) {
       now < m_batch.first + std::chrono::milliseconds(m_batch_max_delay_ms *
                                                       kMaxBatchScale))
     return false;
-  if (commit_pending(err)) return true;
+  if (hand_over(err)) return true;
   if (!is_behind)
     m_batch_scale = 1;
   else if (full && scale < kMaxBatchScale)
@@ -2142,8 +2223,7 @@ void BinlogReader::fold_read_time_locked() {
   const unsigned long long pass_us = static_cast<unsigned long long>(
       std::chrono::duration_cast<std::chrono::microseconds>(now - m_read_mark)
           .count());
-  const unsigned long long inner_now =
-      m_time_write_us + m_time_commit_us + m_time_refresh_us;
+  const unsigned long long inner_now = m_reader_busy_us;
   const unsigned long long inner = inner_now - m_inner_mark;
   if (pass_us > inner) m_time_read_us += pass_us - inner;
   m_read_mark = now;
@@ -2151,6 +2231,10 @@ void BinlogReader::fold_read_time_locked() {
 }
 
 bool BinlogReader::commit_pending(std::string *err) {
+  return hand_over(err) || drain(err);
+}
+
+bool BinlogReader::hand_over(std::string *err) {
   if (!m_batch.pending) return false;
   // Settings SECONDARY_LOAD required that are dynamic: changed later, the
   // guarantees they give stop holding, so the applier stops with the
@@ -2182,41 +2266,163 @@ bool BinlogReader::commit_pending(std::string *err) {
             sync_binlog_period);
     }
   }
-  CommitStats stats;
-  crash_point("duckdb_crash_batch_read");
-  if (commit_batch(*m_con, m_batch, m_debug_log, &stats, err)) return true;
-  crash_point("duckdb_crash_batch_committed");
+  // One batch in flight: the previous one must be committed first.
+  if (drain(err)) return true;
+  const BinlogPos end = m_batch.end;
+  const std::string last_gtid = m_batch.last_gtid;
   {
     std::lock_guard<std::mutex> lk(m_mutex);
-    m_time_write_us += stats.write_us;
-    m_time_commit_us += stats.commit_us;
+    m_inflight = std::move(m_batch);
+    m_inflight_last_time = m_batch_last_time;
+    m_inflight_busy = true;
+    // What reading the next batch has added so far counts as reading.
     fold_read_time_locked();
-    // A commit of the applied position alone (transactions on tables
-    // without a copy, at most once a minute or when a query asks for it)
-    // is not a batch: neither counted nor shown as the last one. Its time
-    // stays in time_commit_us.
-    if (m_batch.transactions > 0) {
-      m_last_batch = std::to_string(m_batch.transactions) + "," +
-                     std::to_string(m_batch.rows) + "," +
-                     std::to_string((stats.write_us + stats.commit_us) / 1000);
-      m_batches++;
-    }
-    m_rows_written += stats.deleted + stats.archived + stats.inserted;
-    m_archived_rows += stats.archived_rows;
-    m_applied = m_batch.end;
-    m_applied_gtid = m_batch.last_gtid;
-    m_applied_time = m_batch_last_time;
-    m_pending_since = 0;
-    m_behind_since = 0;
+    m_filling_since = 0;
+    m_commit_cv.notify_all();
   }
-  protect_binlog(m_batch.end.file);
-  m_batch.clear();
+  // The next batch starts where this one ends (Batch::clear() keeps them).
+  m_batch = Batch();
+  m_batch.end = end;
+  m_batch.last_gtid = last_gtid;
   m_last_commit = std::chrono::steady_clock::now();
   sample_memory();
   return false;
 }
+bool BinlogReader::drain(std::string *err) {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  if (m_inflight_busy) {
+    const auto started = std::chrono::steady_clock::now();
+    m_commit_cv.wait(lk, [this] { return !m_inflight_busy; });
+    const unsigned long long waited = elapsed_micros(started);
+    m_time_wait_commit_us += waited;
+    m_reader_busy_us += waited;
+  }
+  if (m_commit_failed) {
+    *err = m_commit_error;
+    return true;
+  }
+  return false;
+}
+
+void *BinlogReader::committer_main(void *) {
+  my_thread_init();
+  BinlogReader &reader = BinlogReader::instance();
+  try {
+    reader.committer_loop();
+  } catch (...) {
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_commit_failed = true;
+    reader.m_commit_error = "internal error in the committer";
+    reader.m_inflight_busy = false;
+    reader.m_commit_cv.notify_all();
+    reader.m_cv.notify_all();
+  }
+  my_thread_end();
+  my_thread_exit(nullptr);
+  return nullptr;
+}
+
+void BinlogReader::committer_loop() {
+  std::string err;
+  // Its own connection: the reader keeps its own for sampling, DDL and
+  // large transactions (it drains before writing anything itself).
+  std::unique_ptr<Lake::Connection> con =
+      Lake::instance().connect(nullptr, &err);
+  std::unique_lock<std::mutex> lk(m_mutex);
+  for (;;) {
+    m_commit_cv.wait(lk,
+                     [this] { return m_inflight_busy || m_stop_committer; });
+    if (!m_inflight_busy) break;
+    lk.unlock();
+    // MTR: holds a batch in flight while the reader reads the next one.
+    DBUG_EXECUTE_IF("duckdb_hold_committer", {
+      while (!m_stop &&
+             DBUG_EVALUATE_IF("duckdb_hold_committer", true, false))
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    });
+    const unsigned long long bytes = batch_memory(m_inflight);
+    CommitStats stats;
+    bool failed = false;
+    if (!con) {
+      failed = true;
+      err = "the committer has no DuckDB connection: " + err;
+    } else {
+      crash_point("duckdb_crash_batch_read");
+      failed = commit_batch(*con, m_inflight, m_debug_log, &stats, &err);
+      if (!failed) crash_point("duckdb_crash_batch_committed");
+    }
+    if (!failed) protect_binlog(m_inflight.end.file);
+    lk.lock();
+    if (failed) {
+      m_commit_failed = true;
+      m_commit_error = err;
+    } else {
+      m_time_write_us += stats.write_us;
+      m_time_commit_us += stats.commit_us;
+      if (bytes > m_batch_memory_max) m_batch_memory_max = bytes;
+      // A commit of the applied position alone (transactions on tables
+      // without a copy, at most once a minute or when a query asks for it)
+      // is not a batch: neither counted nor shown as the last one. Its time
+      // stays in time_commit_us.
+      if (m_inflight.transactions > 0) {
+        m_last_batch =
+            std::to_string(m_inflight.transactions) + "," +
+            std::to_string(m_inflight.rows) + "," +
+            std::to_string((stats.write_us + stats.commit_us) / 1000);
+        m_batches++;
+      }
+      m_rows_written += stats.deleted + stats.archived + stats.inserted;
+      m_archived_rows += stats.archived_rows;
+      m_applied = m_inflight.end;
+      m_applied_gtid = m_inflight.last_gtid;
+      m_applied_time = m_inflight_last_time;
+      // The oldest transaction not applied is now in the batch being filled.
+      m_pending_since = m_filling_since;
+      m_behind_since = 0;
+    }
+    // The rows are freed outside m_mutex; the reader may hand over the next
+    // batch as soon as we say we are done.
+    TableBatches done = std::move(m_inflight.tables);
+    m_inflight.clear();
+    m_inflight_busy = false;
+    m_commit_cv.notify_all();
+    m_cv.notify_all();
+    lk.unlock();
+    done.clear();
+    lk.lock();
+  }
+  lk.unlock();
+  con.reset();
+}
+
+unsigned long long BinlogReader::batch_memory(const Batch &batch) {
+  // libstdc++ keeps strings of up to 15 bytes inside the object.
+  auto value_bytes = [](const Value &v) {
+    unsigned long long b = sizeof(Value);
+    if (v.s.capacity() > 15) b += v.s.capacity() + 1;
+    if (v.w.capacity() > 15) b += v.w.capacity() + 1;
+    return b;
+  };
+  auto row_bytes = [&value_bytes](const Row &row) {
+    unsigned long long b = (row.capacity() - row.size()) * sizeof(Value);
+    for (const Value &v : row) b += value_bytes(v);
+    return b;
+  };
+  unsigned long long bytes = 0;
+  for (const auto &[key, bt] : batch.tables) {
+    for (const auto &[k, kc] : bt.changes.changes()) {
+      // Map node and bucket: about two pointers and the hash besides.
+      bytes += sizeof(KeyChange) + 32 + (k.capacity() > 15 ? k.capacity() : 0);
+      bytes += row_bytes(kc.key_row) + row_bytes(kc.live_row);
+      for (const ArchivedRow &a : kc.archived_rows)
+        bytes += sizeof(ArchivedRow) + row_bytes(a.row);
+    }
+  }
+  return bytes;
+}
 
 void BinlogReader::protect_binlog(const std::string &file) {
+  std::lock_guard<std::mutex> guard_lock(m_guard_mutex);
   if (file.empty() || file == m_purge_guard_file) return;
   char name[FN_REFLEN];
   mysql_bin_log.make_log_name(name, file.c_str());
@@ -2243,6 +2449,7 @@ void BinlogReader::protect_binlog(const std::string &file) {
 }
 
 void BinlogReader::release_binlog() {
+  std::lock_guard<std::mutex> guard_lock(m_guard_mutex);
   if (m_purge_guard == nullptr) return;
   mysql_bin_log.unregister_log_info(m_purge_guard);
   delete m_purge_guard;

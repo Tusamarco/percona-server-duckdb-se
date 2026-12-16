@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-83 tests (about 1.5 hours with a debug build); see
+84 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -1886,7 +1886,8 @@ SHOW GLOBAL STATUS LIKE 'duckdb%';
 
 - `duckdb_apply_reader_state`: `idle` (everything read is committed in
   DuckDB), `reading`, `waiting to commit` (a batch waits for its commit
-  deadline), `committing`, `refreshing db.t`, or `error: <reason>`.
+  deadline), `committing` (nothing left to read, the last batch is still being
+  committed; DWL-11 11h), `refreshing db.t`, or `error: <reason>`.
 - Applied position: `duckdb_applied_file` / `duckdb_applied_position` /
   `duckdb_applied_gtid` (what DuckDB contains) against the reader position
   `duckdb_apply_reader_file` / `duckdb_apply_reader_position`.
@@ -2086,10 +2087,12 @@ stops the applier at the first change it cannot decode.
 | `duckdb_version` | Plugin version, the git commit it was built from (`-dirty`: with uncommitted changes) and the DuckDB library version; also in `INFORMATION_SCHEMA.PLUGINS.PLUGIN_DESCRIPTION` and the error log at startup. |
 | `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). |
 | `duckdb_apply_lag_bytes` | Binary log between the applied position and its end, across files. |
-| `duckdb_apply_time_read_us`, `duckdb_apply_time_write_us`, `duckdb_apply_time_commit_us`, `duckdb_apply_time_refresh_us` | Where the applier's time goes since it started, in microseconds (DWL-11): reading and decoding binary log events, writing batches in DuckDB (deletes, archive marks, appends), the applied position and COMMIT, refreshes after DDL made by the applier itself (changes in place, attributes; the refresh worker has its own counter since DWL-11 11c-2). Reading time is added at each batch commit, so it grows during a long catch-up too (since 2026-12-15; before, only when a read pass ended). Compare their growth over a run: `project_duckdb/perf/apply_sample.sh` does it. |
+| `duckdb_apply_time_read_us`, `duckdb_apply_time_write_us`, `duckdb_apply_time_commit_us`, `duckdb_apply_time_refresh_us` | Where the applier's time goes since it started, in microseconds (DWL-11): reading and decoding binary log events, writing batches in DuckDB (deletes, archive marks, appends), the applied position and COMMIT, refreshes after DDL made by the applier itself (changes in place, attributes; the refresh worker has its own counter since DWL-11 11c-2). Reading time is added each time a batch is handed to the committer, so it grows during a long catch-up too (since 2026-12-15; before, only when a read pass ended); since DWL-11 11h the commit runs beside the reading, so these times can add up to more than the wall clock. Compare their growth over a run: `project_duckdb/perf/apply_sample.sh` does it. |
 | `duckdb_apply_refresh_queue` | Refreshes after DDL queued or running on the applier's refresh worker (DWL-11 11c-2). |
 | `duckdb_apply_time_refresh_worker_us` | Time of the refresh worker's loads, in microseconds since the applier started. Not part of the applier's own time (`duckdb_apply_time_refresh_us` counts the changes in place and attribute updates made by the applier itself). |
 | `duckdb_apply_batch_scale` | The factor of the batch size limits now: 1 when the applier is caught up, doubling after each batch while it is behind, up to 16 (DWL-11 11b). |
+| `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer, in microseconds since the applier started (DWL-11 11h: a batch is committed while the next one is read, at most one in flight). Growing about as fast as the wall clock during a catch-up: committing, not reading, is the limit. |
+| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch committed since the applier started (DWL-11 11h). The applier can hold two batches at once (one being committed, one being read): plan about twice this value besides `duckdb_memory_limit`. |
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). Like `duckdb_apply_batches`, only commits with changes count: the commit of the applied position alone (transactions on tables without a copy) is not a batch. Empty until the first batch. |
 | `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped (for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
@@ -2143,7 +2146,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 83 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 84 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

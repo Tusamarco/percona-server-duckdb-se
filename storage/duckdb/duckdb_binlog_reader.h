@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -111,6 +112,12 @@ class BinlogReader {
     unsigned long long refresh_queue{0};
     std::string refreshing;
     unsigned long long time_refresh_worker_us{0};
+    /** DWL#11 11h: microseconds the reader waited for the committer (a batch
+        still committing when the next one was ready, or a drain); and the
+        largest batch in memory since the start, in bytes (an estimate:
+        decoded values and their strings, map entries). */
+    unsigned long long time_wait_commit_us{0};
+    unsigned long long batch_memory_max{0};
   };
 
   /** DWL#11 11b: behind, the batch size limits double after each batch up
@@ -323,11 +330,32 @@ class BinlogReader {
     duckdb_enable = OFF. Reader thread only.
   */
   void protect_binlog(const std::string &file);
+  /** The reader and the committer both move the protection. */
+  std::mutex m_guard_mutex;
   /** Lets the server purge every binary log again (the reader stops). */
   void release_binlog();
-  /** Commits the batch when a limit is reached (or `force`). */
+  /** Commits the batch when a limit is reached (or `force`): hands it over
+      to the committer (DWL#11 11h). */
   bool maybe_commit(bool force, std::string *err);
+  /** Commits the pending batch and waits until it is committed: what
+      follows (DDL, large transactions, requests, stop) comes after it. */
   bool commit_pending(std::string *err);
+  /**
+    DWL#11 11h: the committer thread writes and commits the batch the reader
+    handed over (m_inflight), on its own connection, while the reader reads
+    the next one. One batch in flight at most: batches commit one at a time
+    in binary log order, each with its applied position.
+  */
+  static void *committer_main(void *arg);
+  void committer_loop();
+  /** Gives m_batch to the committer once the previous one is committed; the
+      reader goes on with an empty batch. true on error. Reader thread. */
+  bool hand_over(std::string *err);
+  /** Waits until the committer has committed what it was given; true when
+      it failed, with its error. Reader thread. */
+  bool drain(std::string *err);
+  /** Estimated bytes of a batch in memory (status batch_memory_max). */
+  static unsigned long long batch_memory(const Batch &batch);
   /** Adds the reading time of the pass since m_read_mark (m_mutex held). */
   void fold_read_time_locked();
   /** When the pending batch must be committed at the latest. */
@@ -387,6 +415,12 @@ class BinlogReader {
   bool m_in_pass{false};
   std::chrono::steady_clock::time_point m_read_mark;
   unsigned long long m_inner_mark{0};
+  // DWL#11 11h (under m_mutex): what the reader spent on anything but
+  // reading (pieces, its own refreshes, waiting for the committer): reading
+  // time is the pass minus this, as commits now run beside it.
+  unsigned long long m_reader_busy_us{0};
+  unsigned long long m_time_wait_commit_us{0};
+  unsigned long long m_batch_memory_max{0};
   std::string m_last_batch;
   // DWL#11 11b: factor of the batch size limits (reader thread; atomic for
   // the status).
@@ -405,6 +439,11 @@ class BinlogReader {
   unsigned long long m_read_time{0};
   unsigned long long m_behind_since{0};
   unsigned long long m_batch_last_time{0};  // newest transaction in the batch
+  // DWL#11 11h: oldest transaction of the batch being filled (the in-flight
+  // batch keeps m_pending_since until it is committed), and the newest of
+  // the in-flight batch.
+  unsigned long long m_filling_since{0};
+  unsigned long long m_inflight_last_time{0};
   unsigned long long m_applied_time{0};     // newest applied transaction
   // DuckDB memory sample (duckdb_memory()), written by the reader thread.
   std::atomic<unsigned long long> m_memory_used{0};
@@ -448,6 +487,19 @@ class BinlogReader {
   bool m_session_attached{false};
   /** The reader's DuckDB connection, open while the thread runs. */
   std::unique_ptr<Lake::Connection> m_con;
+  /** DWL#11 11h: the committer, its connection and the batch it commits.
+      m_inflight and the flags are handed over under m_mutex;
+      m_commit_cv signals both ways. */
+  std::unique_ptr<Lake::Connection> m_commit_con;
+  Batch m_inflight;
+  bool m_inflight_busy{false};
+  bool m_commit_failed{false};
+  std::string m_commit_error;
+  bool m_stop_committer{false};
+  std::condition_variable m_commit_cv;
+  my_thread_handle m_committer_thread;
+  bool m_committer_started{false};
+  std::thread::id m_reader_thread_id;
   /** DWL#11 11c-2: rebuilds after DDL waiting for the refresh worker, and
       the one it runs (under m_mutex; m_refresh_cv signals changes). */
   struct RefreshJob {

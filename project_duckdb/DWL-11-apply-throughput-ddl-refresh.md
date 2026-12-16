@@ -247,6 +247,64 @@ the tests that mention what it changes; the full suite at the end.
 
 ## As implemented
 
+### 11h: reading overlaps committing (2026-12-16, branch `duckdb-beta-dwl11`)
+
+A committer thread, with its own DuckDB connection, commits a batch while
+the reader reads and decodes the next one. At most one batch is in flight:
+the reader hands a full batch over (`hand_over()`) and, if the committer
+is still busy with the previous one, waits for it first (`drain()`), so
+batches still commit one at a time in binary log order with the applied
+position in the same DuckDB transaction (exactly-once recovery unchanged).
+Everything the reader writes itself waits for the batch in flight first:
+a large transaction applied in pieces, replicated history requests, DDL
+(refresh, stale mark), the flush at stop. "idle" (and
+`duckdb_offload_wait_applied`) now also means no batch in flight; state
+"committing" covers the wait for it. The lag counts from the oldest
+transaction of the batch in flight until it is committed. The binlog
+purge guard moves from the committer (its own mutex). A failed commit
+stops the applier with the committer's error, as before.
+
+New status: `duckdb_apply_time_wait_commit_us` (the reader waiting for
+the committer: with it, the time is mostly committing) and
+`duckdb_apply_batch_memory_max` (estimated bytes of the largest batch
+committed). Reading time is now the pass minus the reader's own waits and
+writes (`m_reader_busy_us`), not minus the commit time the committer
+spends beside it.
+
+Measured on the release build (`/opt/mysql_instances/clio_bench`, same
+workload as 11g, glibc, 11g and 11h alternated run by run,
+`11h-2026-12-16.txt`). DuckDB commit time varied again (90 to 256 us per
+transaction, checkpoints), so we compare the wall time with the sum of
+read, write and commit:
+
+| Run | trx | wall | read + write + commit | wall / sum | trx/s |
+|---|---|---|---|---|---|
+| 11g | 58,776 | 19 s | 18.6 s | 1.02 | 3093 |
+| 11h | 78,913 | 31 s | 39.9 s | 0.78 | 2546 |
+| 11g | 80,502 | 40 s | 38.7 s | 1.03 | 2013 |
+| 11h | 74,033 | 27 s | 34.4 s | 0.78 | 2742 |
+
+At a similar commit cost (about 255 us per transaction) 11h catches up
+26% faster (2546 against 2013 trx/s). The wall time is now about reading
+plus waiting for the committer (14.5 + 13.0 s, 13.7 + 9.8 s): the DuckDB
+commit is the limit, mostly checkpoints (`checkpoint_wal_size` 16 MiB by
+default, a checkpoint at almost every large batch; a 1 GB threshold
+measured 2026-12-16 cut commit time by about 40%, part of it deferred:
+proposed as `duckdb_checkpoint_threshold`, DWL-12). Reading costs about
+11% more per transaction (166 to 185 us), the committer working beside
+it. `duckdb_apply_batch_memory_max` was about 1.0 GB on these runs
+(batches of up to 16,000 transactions at scale 16, about 3 KB per tpcc
+row); with the overlap two batches can be in memory at once, about 2 GB
+at the peak: resource governance (DWL-12) should bound the batch by
+memory, not only by transactions and rows.
+
+Tests: unit tests 51; new MTR `apply_overlap` (debug point
+`duckdb_hold_committer`: the reader reads ahead while the applied
+position is held; 20 order-dependent updates equal InnoDB; a FORCED query
+waits for both batches; DDL read while a batch is in flight; killed with a
+batch in flight and the next one read); the 34 apply-path, crash,
+history-request and binlog tests pass.
+
 ### 11g: read path without copies (2026-12-15, branch `duckdb-beta-dwl11`)
 
 From the reader profile (below): rows are moved, not copied, from the

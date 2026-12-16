@@ -874,6 +874,14 @@ int show_batch_scale(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().batch_scale);
 }
 
+// DWL#11 11h: the reader waiting for the committer, and the largest batch.
+int show_time_wait_commit(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_wait_commit_us);
+}
+int show_batch_memory_max(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().batch_memory_max);
+}
+
 int show_refresh_queue(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().refresh_queue);
 }
@@ -1213,6 +1221,12 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_batch_scale", reinterpret_cast<char *>(&show_batch_scale),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_wait_commit_us",
+     reinterpret_cast<char *>(&show_time_wait_commit), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_batch_memory_max",
+     reinterpret_cast<char *>(&show_batch_memory_max), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_refresh_queue",
      reinterpret_cast<char *>(&show_refresh_queue), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
