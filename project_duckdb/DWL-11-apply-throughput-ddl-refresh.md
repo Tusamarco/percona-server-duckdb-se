@@ -247,6 +247,41 @@ the tests that mention what it changes; the full suite at the end.
 
 ## As implemented
 
+### 11g: read path without copies (2026-12-15, branch `duckdb-beta-dwl11`)
+
+From the reader profile (below): rows are moved, not copied, from the
+decoder to the transaction's change set and on to the batch
+(`TableChanges::insert(Row &&)`, `update(before, Row &&after)`,
+`merge(TableChanges &&)`: a key new to the batch moves over as a whole map
+node); `KeyChange::key_row` keeps only the key values, in primary-key
+order; the change set is an `unordered_map` on the exact binary key;
+`BatchTable::info` is a `shared_ptr<const TableInfo>` instead of a copy per
+transaction; decoded Table_maps are kept across transactions by table id
+and reused while the event's names, column types and metadata bytes are
+identical (`cached_table_info()`).
+
+Measured on the release build (`/opt/mysql_instances/clio_bench`, SSD,
+sysbench-tpcc 2 tables scale 2, 64 threads for 90 s with the applier off,
+then the catch-up), the committed code and 11g alternated run by run
+(`ab-2026-12-15.txt`). Backlog size (58k to 93k transactions) and DuckDB
+commit time (5 to 23 s) varied between runs whatever the build, so we
+compare reading time per transaction:
+
+| Build | glibc | tcmalloc_minimal |
+|---|---|---|
+| committed code | 272, 262 us | 165 us |
+| 11g | 157, 169 us | 108 us |
+| change | -38% | -35% |
+
+Writing per transaction is unchanged (52 to 70 us). With glibc, 11g reads
+as fast as the old code with tcmalloc; the allocator still helps (about a
+third less reading). Not done: collation weights computed only for rows
+that survive the collapse (about 4 points of the profile). The commit time
+swings (DuckDB checkpoints, to verify) are for the overlap step.
+
+Tests: unit tests 51 (NewKeysMove, KeyRowHoldsKeyColumns; key_row
+expectations now key-only), MTR apply path (20 tests) unchanged.
+
 ### Bug fix: the applier keeps the binary logs it needs (2026-12-15, branch `duckdb-beta-dwl11`)
 
 Found while measuring 11g: `FLUSH BINARY LOGS; PURGE BINARY LOGS BEFORE

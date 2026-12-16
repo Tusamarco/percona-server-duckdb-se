@@ -17,8 +17,8 @@
 #define STORAGE_DUCKDB_DUCKDB_CHANGES_H_
 
 #include <cstdint>
-#include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "storage/duckdb/duckdb_row_decoder.h"
@@ -45,7 +45,8 @@ struct KeyChange {
   Original original{Original::KEEP};
   /** Archive time of the original row, when original == ARCHIVE. */
   uint64_t original_archived_at{0};
-  /** A row image holding this key: the typed key values for DuckDB. */
+  /** The typed primary-key values for DuckDB, in primary-key order (only
+      the key columns: DWL#11 11g). */
   Row key_row;
   /** Rows inserted and then purge-deleted in the change set: they are added
       with __archived_at set (history tables only). */
@@ -67,9 +68,11 @@ class TableChanges {
   TableChanges(std::vector<unsigned int> primary_key, bool retain_history)
       : m_pk(std::move(primary_key)), m_history(retain_history) {}
 
-  bool insert(const Row &row, std::string *err);
+  /** Rows are taken (moved): the reader decodes each row image once and
+      hands it over (DWL#11 11g). */
+  bool insert(Row &&row, std::string *err);
   /** An update is a real delete of the old key and an insert of the new row. */
-  bool update(const Row &before, const Row &after, std::string *err);
+  bool update(const Row &before, Row &&after, std::string *err);
   /**
     purge=true: delete in a duckdb_avoid_purge transaction committed at `time`
     (microseconds since the epoch), the archive time.
@@ -77,12 +80,15 @@ class TableChanges {
   void remove(const Row &before, bool purge, uint64_t time);
   /**
     Adds the changes of a later change set of the same table on top of these:
-    the result is what applying both in order does. true on error.
+    the result is what applying both in order does. `later` is consumed: its
+    keys new here move over as they are, the others give up their rows.
+    true on error.
   */
-  bool merge(const TableChanges &later, std::string *err);
+  bool merge(TableChanges &&later, std::string *err);
 
-  /** Keyed by key_of(). */
-  const std::map<std::string, KeyChange> &changes() const { return m_changes; }
+  using Changes = std::unordered_map<std::string, KeyChange>;
+  /** Keyed by key_of(), in no particular order. */
+  const Changes &changes() const { return m_changes; }
   const std::vector<unsigned int> &primary_key() const { return m_pk; }
   bool retain_history() const { return m_history; }
   /** Row operations received (an update counts once). */
@@ -97,16 +103,23 @@ class TableChanges {
     readable: messages use readable_key().
   */
   std::string key_of(const Row &row) const;
-  /** The primary-key part of a row as text, for messages and the debug log. */
+  /** The primary-key part of a row as text, for messages. */
   std::string readable_key(const Row &row) const;
+  /** Key values (a KeyChange's key_row) as text, for messages and the debug
+      log. */
+  static std::string key_text(const Row &key_values);
 
  private:
-  bool insert_row(const Row &row, std::string *err);
+  /** The primary-key values of a row, in primary-key order. */
+  Row key_values(const Row &row) const;
+  bool insert_row(Row &&row, std::string *err);
   void remove_row(const Row &before, bool purge, uint64_t time);
+  /** A removal on the change of one key (remove_row() after the lookup). */
+  void remove_from(KeyChange *c, bool purge, uint64_t time) const;
 
   std::vector<unsigned int> m_pk;
   bool m_history;
-  std::map<std::string, KeyChange> m_changes;
+  Changes m_changes;
   unsigned long long m_input_rows{0};
 };
 

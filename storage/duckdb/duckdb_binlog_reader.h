@@ -419,8 +419,24 @@ class BinlogReader {
   std::string m_purge_guard_file;
   std::map<unsigned long long, std::pair<std::string, std::string>>
       m_table_map;
-  /** Decoded Table_map of loaded tables, by table id. */
-  std::map<unsigned long long, TableInfo> m_table_info;
+  /** Decoded Table_map of loaded tables in the current transaction, by
+      table id. */
+  std::map<unsigned long long, std::shared_ptr<const TableInfo>> m_table_info;
+  /**
+    DWL#11 11g: decoded Table_maps kept across transactions, by table id,
+    with the bytes they were decoded from (names, column types, metadata,
+    optional metadata: all table_info() reads). The same bytes give the
+    same TableInfo, so a later Table_map with them is not decoded again.
+  */
+  struct CachedTableMap {
+    std::string signature;
+    std::shared_ptr<const TableInfo> info;
+  };
+  std::map<unsigned long long, CachedTableMap> m_table_cache;
+  /** The decoded Table_map for ev, from m_table_cache or decoded now. */
+  bool cached_table_info(const mysql::binlog::event::Table_map_event &ev,
+                         std::shared_ptr<const TableInfo> *info,
+                         std::string *err);
   Trx m_trx;
   Batch m_batch;
   /**

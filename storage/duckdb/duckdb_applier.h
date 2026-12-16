@@ -18,6 +18,7 @@
 
 #include <chrono>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -31,14 +32,15 @@ namespace duckdb_se {
 
 /** One table of a transaction or batch: its columns and its changes. */
 struct BatchTable {
-  BatchTable(TableInfo table_info, bool retain_history,
+  BatchTable(std::shared_ptr<const TableInfo> table_info, bool retain_history,
              BinlogPos table_load_position)
       : info(std::move(table_info)),
-        changes(info.primary_key, retain_history),
+        changes(info->primary_key, retain_history),
         load_position(std::move(table_load_position)) {}
 
-  /** Columns as described by the binary log (Table_map). */
-  TableInfo info;
+  /** Columns as described by the binary log (Table_map); shared with the
+      reader's cache, never copied per transaction (DWL#11 11g). */
+  std::shared_ptr<const TableInfo> info;
   TableChanges changes;
   /**
     Load position of the copy these changes are for. A table unloaded and

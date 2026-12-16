@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 namespace duckdb_se {
@@ -108,24 +109,35 @@ std::string TableChanges::key_of(const Row &row) const {
 }
 
 std::string TableChanges::readable_key(const Row &row) const {
+  return key_text(key_values(row));
+}
+
+std::string TableChanges::key_text(const Row &key_values) {
   std::string key = "(";
-  for (size_t i = 0; i < m_pk.size(); i++) {
+  for (size_t i = 0; i < key_values.size(); i++) {
     if (i > 0) key += ", ";
-    key += m_pk[i] < row.size() ? row[m_pk[i]].to_string() : "?";
+    key += key_values[i].to_string();
   }
   return key + ")";
 }
 
-bool TableChanges::insert(const Row &row, std::string *err) {
-  m_input_rows++;
-  return insert_row(row, err);
+Row TableChanges::key_values(const Row &row) const {
+  Row key;
+  key.reserve(m_pk.size());
+  for (const unsigned int column : m_pk)
+    key.push_back(column < row.size() ? row[column] : Value());
+  return key;
 }
 
-bool TableChanges::update(const Row &before, const Row &after,
-                          std::string *err) {
+bool TableChanges::insert(Row &&row, std::string *err) {
+  m_input_rows++;
+  return insert_row(std::move(row), err);
+}
+
+bool TableChanges::update(const Row &before, Row &&after, std::string *err) {
   m_input_rows++;
   remove_row(before, /*purge=*/false, 0);
-  return insert_row(after, err);
+  return insert_row(std::move(after), err);
 }
 
 void TableChanges::remove(const Row &before, bool purge, uint64_t time) {
@@ -133,62 +145,76 @@ void TableChanges::remove(const Row &before, bool purge, uint64_t time) {
   remove_row(before, purge, time);
 }
 
-bool TableChanges::insert_row(const Row &row, std::string *err) {
-  const std::string key = key_of(row);
-  KeyChange &c = m_changes[key];
+bool TableChanges::insert_row(Row &&row, std::string *err) {
+  KeyChange &c = m_changes[key_of(row)];
   if (c.has_live_row) {
     *err = "duplicate insert of key " + readable_key(row) +
            " in one change set";
     return true;
   }
-  if (c.key_row.empty()) c.key_row = row;
+  if (c.key_row.empty()) c.key_row = key_values(row);
   c.has_live_row = true;
-  c.live_row = row;
+  c.live_row = std::move(row);
   return false;
 }
 
 void TableChanges::remove_row(const Row &before, bool purge, uint64_t time) {
   KeyChange &c = m_changes[key_of(before)];
-  if (c.key_row.empty()) c.key_row = before;
+  if (c.key_row.empty()) c.key_row = key_values(before);
+  remove_from(&c, purge, time);
+}
+
+void TableChanges::remove_from(KeyChange *c, bool purge, uint64_t time) const {
   // A purge keeps the row in DuckDB only on retain_history tables (DWL#5).
   const bool archive = purge && m_history;
-  if (c.has_live_row) {
+  if (c->has_live_row) {
     // The live row was inserted in this change set.
-    if (archive) c.archived_rows.push_back({std::move(c.live_row), time});
-    c.has_live_row = false;
-    c.live_row.clear();
+    if (archive) c->archived_rows.push_back({std::move(c->live_row), time});
+    c->has_live_row = false;
+    c->live_row.clear();
     return;
   }
   // Removing a key that has no live row any more (already deleted or archived
   // in this change set) changes nothing.
-  if (c.original == KeyChange::Original::KEEP) {
-    c.original =
+  if (c->original == KeyChange::Original::KEEP) {
+    c->original =
         archive ? KeyChange::Original::ARCHIVE : KeyChange::Original::DELETE;
-    if (archive) c.original_archived_at = time;
+    if (archive) c->original_archived_at = time;
   }
 }
 
-bool TableChanges::merge(const TableChanges &later, std::string *err) {
+bool TableChanges::merge(TableChanges &&later, std::string *err) {
   m_input_rows += later.m_input_rows;
-  for (const auto &[key, c] : later.m_changes) {
+  for (auto it = later.m_changes.begin(); it != later.m_changes.end();) {
+    auto here = m_changes.find(it->first);
+    if (here == m_changes.end()) {
+      // A key new here: applying `later` after nothing is `later` itself.
+      auto next = std::next(it);
+      m_changes.insert(later.m_changes.extract(it));
+      it = next;
+      continue;
+    }
+    KeyChange &c = it->second;
+    KeyChange &b = here->second;
     // What `later` does to the row that existed before it is a removal on top
     // of our state: it removes our live row, or the original row.
     if (c.original != KeyChange::Original::KEEP)
-      remove_row(c.key_row, c.original == KeyChange::Original::ARCHIVE,
-                 c.original_archived_at);
-    KeyChange &b = m_changes[key];
-    if (b.key_row.empty()) b.key_row = c.key_row;
-    for (const ArchivedRow &a : c.archived_rows) b.archived_rows.push_back(a);
+      remove_from(&b, c.original == KeyChange::Original::ARCHIVE,
+                  c.original_archived_at);
+    for (ArchivedRow &a : c.archived_rows)
+      b.archived_rows.push_back(std::move(a));
     if (c.has_live_row) {
       if (b.has_live_row) {
-        *err = "duplicate insert of key " + readable_key(c.key_row) +
+        *err = "duplicate insert of key " + key_text(b.key_row) +
                " in one batch";
         return true;
       }
       b.has_live_row = true;
-      b.live_row = c.live_row;
+      b.live_row = std::move(c.live_row);
     }
+    ++it;
   }
+  later.m_changes.clear();
   return false;
 }
 

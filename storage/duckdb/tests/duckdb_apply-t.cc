@@ -410,6 +410,14 @@ Row row(int64_t id, int64_t value) {
   return {a, b};
 }
 
+// The key values a KeyChange keeps (key_row): only the key columns (11g).
+Row key(int64_t id) {
+  Value a;
+  a.kind = Value::Kind::INT;
+  a.i = id;
+  return {a};
+}
+
 const KeyChange &only(const TableChanges &t) {
   EXPECT_EQ(t.changes().size(), 1u);
   return t.changes().begin()->second;
@@ -490,7 +498,7 @@ TEST(DuckdbChanges, PurgeOnHistoryTableArchives) {
   t.remove(row(1, 10), true, 1000);
   EXPECT_EQ(only(t).original, KeyChange::Original::ARCHIVE);
   EXPECT_EQ(only(t).original_archived_at, 1000u);
-  EXPECT_EQ(only(t).key_row, row(1, 10));
+  EXPECT_EQ(only(t).key_row, key(1));
 }
 
 TEST(DuckdbChanges, PurgeOnClassicTableDeletes) {
@@ -620,12 +628,43 @@ TEST(DuckdbChangesKey, ReadableKey) {
   EXPECT_EQ(err, "duplicate insert of key (1) in one change set");
 }
 
+// 11g: a key new to the batch moves over whole; `later` is emptied.
+TEST(DuckdbChangesMerge, NewKeysMove) {
+  TableChanges batch({0}, false), t2({0}, false);
+  std::string err;
+  ASSERT_FALSE(batch.insert(row(1, 10), &err));
+  ASSERT_FALSE(t2.insert(row(2, 20), &err));
+  t2.remove(row(3, 30), false, 0);
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
+  EXPECT_TRUE(t2.changes().empty());
+  ASSERT_EQ(batch.changes().size(), 3u);
+  EXPECT_EQ(batch.changes().at(batch.key_of(row(2, 0))).live_row, row(2, 20));
+  EXPECT_EQ(batch.changes().at(batch.key_of(row(3, 0))).original,
+            KeyChange::Original::DELETE);
+  EXPECT_EQ(batch.input_rows(), 3u);
+}
+
+// 11g: key_row holds the key columns only, in primary-key order.
+TEST(DuckdbChangesKey, KeyRowHoldsKeyColumns) {
+  TableChanges t({2, 0}, false);
+  std::string err;
+  Row r = row(1, 10);
+  r.push_back(key(7)[0]);
+  ASSERT_FALSE(t.insert(Row(r), &err));
+  const KeyChange &c = only(t);
+  ASSERT_EQ(c.key_row.size(), 2u);
+  EXPECT_EQ(c.key_row[0].i, 7);
+  EXPECT_EQ(c.key_row[1].i, 1);
+  EXPECT_EQ(c.live_row, r);
+  EXPECT_EQ(TableChanges::key_text(c.key_row), "(7, 1)");
+}
+
 TEST(DuckdbChangesMerge, InsertThenUpdate) {
   TableChanges batch({0}, false), t2({0}, false);
   std::string err;
   ASSERT_FALSE(batch.insert(row(1, 10), &err));
   ASSERT_FALSE(t2.update(row(1, 10), row(1, 11), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::KEEP);
   EXPECT_TRUE(c.has_live_row);
@@ -638,7 +677,7 @@ TEST(DuckdbChangesMerge, PurgeThenInsertOnHistoryTable) {
   std::string err;
   batch.remove(row(1, 10), true, 1000);
   ASSERT_FALSE(t2.insert(row(1, 20), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::ARCHIVE);
   EXPECT_EQ(c.original_archived_at, 1000u);
@@ -650,7 +689,7 @@ TEST(DuckdbChangesMerge, InsertThenPurgeOnHistoryTable) {
   std::string err;
   ASSERT_FALSE(batch.insert(row(1, 10), &err));
   t2.remove(row(1, 10), true, 2000);
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::KEEP);
   EXPECT_FALSE(c.has_live_row);
@@ -664,11 +703,11 @@ TEST(DuckdbChangesMerge, PurgeOfOriginalInLaterTransaction) {
   std::string err;
   ASSERT_FALSE(batch.insert(row(2, 20), &err));  // another key
   t2.remove(row(1, 10), true, 3000);
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = batch.changes().at(batch.key_of(row(1, 0)));
   EXPECT_EQ(c.original, KeyChange::Original::ARCHIVE);
   EXPECT_EQ(c.original_archived_at, 3000u);
-  EXPECT_EQ(c.key_row, row(1, 10));
+  EXPECT_EQ(c.key_row, key(1));
 }
 
 TEST(DuckdbChangesMerge, DeleteThenInsert) {
@@ -676,7 +715,7 @@ TEST(DuckdbChangesMerge, DeleteThenInsert) {
   std::string err;
   batch.remove(row(1, 10), false, 0);
   ASSERT_FALSE(t2.insert(row(1, 30), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::DELETE);
   EXPECT_EQ(c.live_row, row(1, 30));
@@ -687,7 +726,7 @@ TEST(DuckdbChangesMerge, UpdateThenUpdateKeepsOneDelete) {
   std::string err;
   ASSERT_FALSE(batch.update(row(1, 10), row(1, 11), &err));
   ASSERT_FALSE(t2.update(row(1, 11), row(1, 12), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::DELETE);
   EXPECT_EQ(c.live_row, row(1, 12));
@@ -698,7 +737,7 @@ TEST(DuckdbChangesMerge, DuplicateInsertIsAnError) {
   std::string err;
   ASSERT_FALSE(batch.insert(row(1, 10), &err));
   ASSERT_FALSE(t2.insert(row(1, 11), &err));
-  EXPECT_TRUE(batch.merge(t2, &err));
+  EXPECT_TRUE(batch.merge(std::move(t2), &err));
   EXPECT_NE(err.find("duplicate"), std::string::npos);
 }
 

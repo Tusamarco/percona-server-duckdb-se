@@ -930,8 +930,8 @@ bool BinlogReader::handle_event(const unsigned char *data, const BinlogPos &at,
           (!Registry::instance().snapshot(ev.m_dbnam, ev.m_tblnam, &state) ||
            !state.usable()))
         return false;
-      TableInfo info;
-      if (table_info(ev, &info, err)) {
+      std::shared_ptr<const TableInfo> info;
+      if (cached_table_info(ev, &info, err)) {
         *err = ev.m_dbnam + "." + ev.m_tblnam + ": " + *err;
         return true;
       }
@@ -1014,6 +1014,46 @@ bool BinlogReader::handle_event(const unsigned char *data, const BinlogPos &at,
 // Builds the column description of a loaded table from its Table_map event.
 // binlog_row_metadata=FULL gives column names, signedness, charsets and the
 // primary key.
+bool BinlogReader::cached_table_info(const bev::Table_map_event &ev,
+                                     std::shared_ptr<const TableInfo> *info,
+                                     std::string *err) {
+  std::string signature;
+  signature.reserve(ev.m_dbnam.size() + ev.m_tblnam.size() + 2 +
+                    sizeof(ev.m_colcnt) + ev.m_colcnt +
+                    ev.m_field_metadata_size + ev.m_optional_metadata_len);
+  signature.append(ev.m_dbnam).push_back('\0');
+  signature.append(ev.m_tblnam).push_back('\0');
+  signature.append(reinterpret_cast<const char *>(&ev.m_colcnt),
+                   sizeof(ev.m_colcnt));
+  signature.append(reinterpret_cast<const char *>(ev.m_coltype), ev.m_colcnt);
+  signature.append(reinterpret_cast<const char *>(ev.m_field_metadata),
+                   ev.m_field_metadata_size);
+  signature.append(reinterpret_cast<const char *>(ev.m_optional_metadata),
+                   ev.m_optional_metadata_len);
+  CachedTableMap &cached = m_table_cache[ev.m_table_id.id()];
+  if (cached.info == nullptr || cached.signature != signature) {
+    auto decoded = std::make_shared<TableInfo>();
+    if (table_info(ev, decoded.get(), err)) {
+      m_table_cache.erase(ev.m_table_id.id());
+      return true;
+    }
+    // Table ids change with every DDL and table cache eviction: the cache
+    // is bounded by starting over.
+    if (m_table_cache.size() > 4096) {
+      m_table_cache.clear();
+      CachedTableMap &fresh = m_table_cache[ev.m_table_id.id()];
+      fresh.signature = std::move(signature);
+      fresh.info = std::move(decoded);
+      *info = fresh.info;
+      return false;
+    }
+    cached.signature = std::move(signature);
+    cached.info = std::move(decoded);
+  }
+  *info = cached.info;
+  return false;
+}
+
 bool BinlogReader::table_info(const bev::Table_map_event &ev, TableInfo *info,
                               std::string *err) {
   info->db = ev.m_dbnam;
@@ -1100,7 +1140,7 @@ bool BinlogReader::handle_rows(const char *buf,
   if (!ev.header()->get_is_valid()) return invalid_event("rows", at, err);
   const auto info_it = m_table_info.find(ev.table_id());
   if (info_it == m_table_info.end()) return false;  // not a loaded table
-  const TableInfo &info = info_it->second;
+  const TableInfo &info = *info_it->second;
   if (info.db == kRequestsDb && info.table == kRequestsTable) {
     // A replicated history request: applied when its transaction ends. Only
     // new rows are requests (deleting old ones is housekeeping).
@@ -1167,7 +1207,8 @@ bool BinlogReader::handle_rows(const char *buf,
   auto changes_it = m_trx.changes.find(key);
   if (changes_it == m_trx.changes.end())
     changes_it = m_trx.changes
-                     .emplace(key, BatchTable(info, state.retain_history,
+                     .emplace(key, BatchTable(info_it->second,
+                                              state.retain_history,
                                               state.load_position))
                      .first;
   TableChanges &changes = changes_it->second.changes;
@@ -1185,7 +1226,7 @@ bool BinlogReader::handle_rows(const char *buf,
     switch (ev.type()) {
       case bev::WRITE_ROWS_EVENT:
         failed = decode_row(info, ev.after_columns(), &pos, end, &after, err) ||
-                 changes.insert(after, err);
+                 changes.insert(std::move(after), err);
         break;
       case bev::DELETE_ROWS_EVENT:
         failed = decode_row(info, ev.before_columns(), &pos, end, &before, err);
@@ -1195,7 +1236,7 @@ bool BinlogReader::handle_rows(const char *buf,
         failed =
             decode_row(info, ev.before_columns(), &pos, end, &before, err) ||
             decode_row(info, ev.after_columns(), &pos, end, &after, err) ||
-            changes.update(before, after, err);
+            changes.update(before, std::move(after), err);
         break;
       default:
         *err = "unexpected rows event type";

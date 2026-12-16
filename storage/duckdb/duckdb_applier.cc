@@ -165,14 +165,14 @@ bool map_columns(duckdb_connection c, const TableInfo &info,
 std::string key_columns(const BatchTable &bt) {
   std::string cols;
   for (unsigned int i : bt.changes.primary_key())
-    cols += (cols.empty() ? "" : ", ") + quote_ident(bt.info.columns[i].name);
+    cols += (cols.empty() ? "" : ", ") + quote_ident(bt.info->columns[i].name);
   return cols;
 }
 
 std::string key_join(const BatchTable &bt) {
   std::string on;
   for (unsigned int i : bt.changes.primary_key()) {
-    const std::string c = quote_ident(bt.info.columns[i].name);
+    const std::string c = quote_ident(bt.info->columns[i].name);
     on += (on.empty() ? "" : " AND ") + ("k." + c + " = t." + c);
   }
   return on;
@@ -244,7 +244,8 @@ bool fill_keys(duckdb_connection c, const std::string &target,
   bool failed = false;
   for (const auto &[key, kc] : bt.changes.changes()) {
     if (kc.original != fate) continue;
-    for (unsigned int i : bt.changes.primary_key())
+    // key_row holds the key values in primary-key order.
+    for (size_t i = 0; i < bt.changes.primary_key().size(); i++)
       failed = failed || i >= kc.key_row.size() ||
                append_value(app, kc.key_row[i]);
     if (with_time)
@@ -262,7 +263,7 @@ bool fill_keys(duckdb_connection c, const std::string &target,
 // archive marks, then inserts.
 bool apply_table(duckdb_connection c, const BatchTable &bt, bool debug_log,
                  CommitStats *stats, std::string *err) {
-  const TableInfo &info = bt.info;
+  const TableInfo &info = *bt.info;
   const bool history = bt.changes.retain_history();
   const std::string target = lake_table(info);
   std::vector<int> map;
@@ -414,7 +415,7 @@ bool Batch::add(TableBatches &&trx, std::string *err) {
       tables.emplace(key, std::move(bt));
       continue;
     }
-    if (it->second.changes.merge(bt.changes, err)) {
+    if (it->second.changes.merge(std::move(bt.changes), err)) {
       *err = key.first + "." + key.second + ": " + *err;
       return true;
     }
@@ -487,7 +488,7 @@ bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
               if (state.pk_columns.empty()) {
                 std::string pk;
                 for (unsigned int i : bt.changes.primary_key())
-                  pk += (pk.empty() ? "" : "\x1f") + bt.info.columns[i].name;
+                  pk += (pk.empty() ? "" : "\x1f") + bt.info->columns[i].name;
                 if (run_sql(c,
                             "UPDATE lake.__mysql.tables SET pk_columns = " +
                                 quote_literal(pk) + " WHERE db = " +
