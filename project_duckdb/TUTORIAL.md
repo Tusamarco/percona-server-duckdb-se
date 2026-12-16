@@ -1701,6 +1701,8 @@ SELECT * FROM information_schema.DUCKDB_TABLES;
 | `PRIMARY_KEY`, `WEIGHT_COLUMNS` | Key columns; columns with a hidden weight column. |
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | Where the load was taken: the applier starts from there for this table. |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | While `REFRESHING`: rows reloaded so far, rows expected (section 5.1); NULL otherwise. |
+| `APPLY_LAG_SECONDS` | How far behind this copy is, in seconds: 0 when nothing of this table waits to be applied. Never lower than the real lag (the binary log not read yet counts for every table). NULL when the applier is stopped or the copy is stale. |
+| `APPLIED_ROWS` | Rows written in this copy by the applier since the server started (an UPDATE counts 2: a delete and an insert). |
 
 ---
 

@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-84 tests (about 1.5 hours with a debug build); see
+85 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -1723,6 +1723,8 @@ One row per copy in the lake (the plugin's registry,
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | binary log position and GTID set at load time: the applier skips what the load already contains |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | while `REFRESHING`: rows copied so far and InnoDB's estimate of the total; NULL otherwise |
 | `HISTORY_UNDO_DAYS` | the table's `history_undo_days` (0: no undo; capped at the global maximum) |
+| `APPLY_LAG_SECONDS` | the copy's apply lag (DWL-11 11f): age of the oldest transaction committed in MySQL that changed this table and is not in DuckDB yet; 0 when the table has nothing pending, even while the applier commits other tables. The binary log the applier has not read yet counts for every table (its tables are unknown), so the value is never lower than the real lag. `REFRESHING` / `REFRESH_PENDING`: age of the DDL whose refresh is queued or running. NULL: applier stopped or in error, `STALE`, or a refresh queued again at a restart (the DDL's time is not kept). |
+| `APPLIED_ROWS` | rows the applier wrote in the copy since the server started (deletes, archive marks, inserts: an UPDATE counts 2), as `duckdb_apply_rows_written` for all tables |
 
 ### Check a copy against InnoDB (`duckdb_check_copy`, DWL-10)
 
@@ -2085,7 +2087,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_offload_decimal_reruns` | Runs again with fewer decimals under `duckdb_decimal_overflow = ROUND`. |
 | `duckdb_offload_time_us` | Total time in DuckDB of the queries counted in `duckdb_offload_queries` (microseconds); divided by them, the average offloaded query time. |
 | `duckdb_version` | Plugin version, the git commit it was built from (`-dirty`: with uncommitted changes) and the DuckDB library version; also in `INFORMATION_SCHEMA.PLUGINS.PLUGIN_DESCRIPTION` and the error log at startup. |
-| `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). |
+| `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). Per table: `INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS` (DWL-11 11f). |
 | `duckdb_apply_lag_bytes` | Binary log between the applied position and its end, across files. |
 | `duckdb_apply_time_read_us`, `duckdb_apply_time_write_us`, `duckdb_apply_time_commit_us`, `duckdb_apply_time_refresh_us` | Where the applier's time goes since it started, in microseconds (DWL-11): reading and decoding binary log events, writing batches in DuckDB (deletes, archive marks, appends), the applied position and COMMIT, refreshes after DDL made by the applier itself (changes in place, attributes; the refresh worker has its own counter since DWL-11 11c-2). Reading time is added each time a batch is handed to the committer, so it grows during a long catch-up too (since 2026-12-15; before, only when a read pass ended); since DWL-11 11h the commit runs beside the reading, so these times can add up to more than the wall clock. Compare their growth over a run: `project_duckdb/perf/apply_sample.sh` does it. |
 | `duckdb_apply_refresh_queue` | Refreshes after DDL queued or running on the applier's refresh worker (DWL-11 11c-2). |
@@ -2146,7 +2148,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 84 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 85 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

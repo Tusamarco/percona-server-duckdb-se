@@ -1049,7 +1049,8 @@ coverage tracker updated.
       line when a wait ends or stops (a note would be cleared by the
       statement that waited).
 - [x] `INFORMATION_SCHEMA.DUCKDB_TABLES`: STATE 'REFRESHING',
-      REFRESH_ROWS_DONE, REFRESH_ROWS_TOTAL, applied position.
+      REFRESH_ROWS_DONE, REFRESH_ROWS_TOTAL, applied position;
+      APPLY_LAG_SECONDS and APPLIED_ROWS per copy (DWL#11 11f).
 - [x] FULL scope queries wait without the `duckdb_offload_wait_timeout_ms`
       limit (KILL / max_execution_time stop them): no InnoDB answer exists.
 - [x] `wait_applier()` removed from the tutorial (section 5.1 explains the

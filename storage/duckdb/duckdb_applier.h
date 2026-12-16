@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "storage/duckdb/duckdb_changes.h"
 #include "storage/duckdb/duckdb_lake.h"
@@ -72,8 +73,11 @@ struct Batch {
   /** Something to write: changes, or only a new position. */
   bool pending{false};
 
-  /** Adds the changes of one committed transaction. true on error. */
-  bool add(TableBatches &&trx, std::string *err);
+  /** Adds the changes of one committed transaction. true on error. When
+      added is given, the tables new to this batch are appended to it
+      (DWL#11 11f: once per table per batch, for the lag per table). */
+  bool add(TableBatches &&trx, std::string *err,
+           std::vector<TableKey> *added = nullptr);
   /**
     Whether a table of trx was loaded again since its changes in this batch:
     the batch must be committed before trx is added.
@@ -102,6 +106,9 @@ struct CommitStats {
       appends (write_us); the applied position and COMMIT (commit_us). */
   unsigned long long write_us{0};
   unsigned long long commit_us{0};
+  /** DWL#11 11f: rows written per table (deletes, archive marks, inserts),
+      one entry per table of the batch. */
+  std::map<TableKey, unsigned long long> rows_per_table;
 };
 
 /** Creates lake.__mysql.applied_position. */

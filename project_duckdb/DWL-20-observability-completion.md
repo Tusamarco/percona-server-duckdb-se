@@ -26,7 +26,8 @@ between decode and commit in the applier.
 
 1. Refusal reasons aggregated: an I_S or Performance Schema table with a
    count per reason code (and the last example query digest).
-2. Apply lag per table and changes applied per table.
+2. Apply lag per table and changes applied per table. **Done in DWL#11
+   11f (2026-12-16)**: `DUCKDB_TABLES.APPLY_LAG_SECONDS`, `APPLIED_ROWS`.
 3. Repository size, free space, size per copy (DWL#13).
 4. Applier time split: reading, decoding, DuckDB commit.
 5. The PMM dashboard checked on a live PMM; alert rules shipped.

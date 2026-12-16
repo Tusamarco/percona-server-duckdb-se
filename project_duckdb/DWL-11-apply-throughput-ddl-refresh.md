@@ -222,6 +222,8 @@ Otherwise recorded as measured and not needed, with the numbers.
 
 `INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS`: the applier's lag
 for a LOADED table, the time since its DDL for a REFRESHING one.
+Implemented 2026-12-16 with `APPLIED_ROWS` (DWL#20 requirement 2): see
+"As implemented".
 
 ### Order and tests
 
@@ -246,6 +248,52 @@ the tests that mention what it changes; the full suite at the end.
    the run procedure (11a), and reads the CSV results.
 
 ## As implemented
+
+### 11e: parallel decode, closed as not needed (2026-12-16)
+
+Decided with Marco on 2026-12-16. After 11g (reading -35 to -38% per
+transaction) and 11h (reading overlaps committing), the DuckDB commit is
+the limit of a catch-up, not reading: in 11h runs the wall time is
+reading plus the wait for the committer (1.3 to 18.5 s per run, the
+more the heavier the checkpoints). Parallel decode would shorten a phase that is
+already hidden behind the commit. To reconsider if checkpoints get
+cheaper (`duckdb_checkpoint_threshold`, DWL-12) and reading becomes the
+limit again.
+
+### 11f: lag per table (2026-12-16, branch `duckdb-beta-dwl11`)
+
+`INFORMATION_SCHEMA.DUCKDB_TABLES` gets two columns:
+
+- `APPLY_LAG_SECONDS`: the age of the oldest transaction committed in
+  MySQL that changed the table and is not in DuckDB. The binary log the
+  reader has not read yet counts for every table (its tables are
+  unknown): the value is never lower than the real lag. A table with
+  nothing pending shows 0 while the applier commits other tables.
+  REFRESHING / REFRESH_PENDING: the age of the DDL whose refresh is
+  queued or running. NULL: applier stopped or in error, STALE, or a
+  refresh queued again at a restart (the DDL's time is not kept).
+- `APPLIED_ROWS`: rows written in the copy since the server started
+  (deletes, archive marks, inserts; an UPDATE counts 2).
+
+Cost: no work per transaction. `Batch::add()` reports the tables new to
+the batch (its insert branch, once per table per batch); their commit
+time goes into a map published under `m_mutex`, moved with the batch at
+hand-over and cleared at its commit. `OpenTransaction::apply()` counts
+rows per table, once per table per batch. Memory: one entry per table in
+the batch being read and in the batch in flight, one counter per table.
+
+Measured against 11h (release build, same catch-up as 11g, alternated,
+`11f-2026-12-16.txt`, 10 runs): reading per transaction follows how busy
+the committer is beside it (about 185 us with a light commit in both
+builds, 204 to 245 us with a heavy one in both); at comparable commit
+cost 11f read 2% and 9% more, within the spread of 11h alone (184 to
+241 us). No cost visible above that noise.
+
+Tests: new MTR `apply_lag_table` (committer held: the table with a
+pending batch behind, the other 0; reader held: both behind; refresh
+held: the DDL's age, the other table applied; APPLIED_ROWS insert 1,
+update 2); 34 apply-path and DUCKDB_TABLES tests pass; unit tests 51
+(`Batch::add()` is not in the unit test binary: covered by MTR).
 
 ### 11h: reading overlaps committing (2026-12-16, branch `duckdb-beta-dwl11`)
 

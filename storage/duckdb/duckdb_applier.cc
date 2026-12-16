@@ -407,11 +407,13 @@ bool store_applied_position(Lake::Connection &con, const BinlogPos &pos,
       err);
 }
 
-bool Batch::add(TableBatches &&trx, std::string *err) {
+bool Batch::add(TableBatches &&trx, std::string *err,
+                std::vector<TableKey> *added) {
   for (auto &[key, bt] : trx) {
     rows += bt.changes.input_rows();
     auto it = tables.find(key);
     if (it == tables.end()) {
+      if (added != nullptr) added->push_back(key);
       tables.emplace(key, std::move(bt));
       continue;
     }
@@ -478,10 +480,14 @@ bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
                   !state.usable() || state.load_position < bt.load_position ||
                   bt.load_position < state.load_position)
                 continue;
+              const unsigned long long before =
+                  local.deleted + local.archived + local.inserted;
               if (apply_table(c, bt, debug_log, &local, e)) {
                 *e = key.first + "." + key.second + ": " + *e;
                 return true;
               }
+              local.rows_per_table[key] +=
+                  local.deleted + local.archived + local.inserted - before;
               // A copy loaded before DWL#3 step 3b has no recorded primary
               // key: we take it from the binary log (Table_map), for the
               // structure check of a later takeover.
@@ -509,6 +515,8 @@ bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
   m_stats.archived += local.archived;
   m_stats.inserted += local.inserted;
   m_stats.archived_rows += local.archived_rows;
+  for (const auto &[key, n] : local.rows_per_table)
+    m_stats.rows_per_table[key] += n;
   m_stats.write_us += elapsed_micros(started);
   return false;
 }
@@ -534,6 +542,8 @@ bool OpenTransaction::commit(Lake::Connection &con, const BinlogPos &end,
   stats->archived_rows += m_stats.archived_rows;
   stats->write_us += m_stats.write_us;
   stats->commit_us += elapsed_micros(started);
+  for (const auto &[key, n] : m_stats.rows_per_table)
+    stats->rows_per_table[key] += n;
   m_stats = CommitStats();
   m_lock.unlock();
   return false;

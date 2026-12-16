@@ -157,6 +157,27 @@ class BinlogReader {
       binary log, across files (file sizes from the binary log directory); 0
       when everything is applied. */
   unsigned long long lag_bytes();
+  /** DWL#11 11f: the applier's view of one copy, for
+      INFORMATION_SCHEMA.DUCKDB_TABLES. */
+  struct TableApply {
+    /** Seconds, or unknown (NULL): applier not running or in error, a
+        refresh queued at the start (the DDL's time is not kept). */
+    bool lag_known{false};
+    double lag_seconds{0};
+    /** Rows written in the copy since the applier started (deletes,
+        archive marks, inserts; an update is a delete and an insert). */
+    unsigned long long applied_rows{0};
+  };
+  /**
+    Lag of one copy: the age of the oldest transaction committed in MySQL
+    that changed it and is not in DuckDB. The part of the binary log not
+    read yet counts for every table (we do not know which tables it
+    changes): never less than the age of the oldest unread transaction.
+    refreshing: the age of the DDL whose refresh is queued or running.
+  */
+  TableApply table_apply(const std::string &db, const std::string &table,
+                         bool refreshing);
+
   /** duckdb_apply_debug_log: one error log line per collapsed change. */
   void set_debug_log(bool on) { m_debug_log = on; }
   /**
@@ -500,15 +521,26 @@ class BinlogReader {
   my_thread_handle m_committer_thread;
   bool m_committer_started{false};
   std::thread::id m_reader_thread_id;
+  /** DWL#11 11f (m_mutex): per table, the local commit time of its oldest
+      transaction in the batch being read, in the batch in flight; rows
+      written per table since the start. One entry per table, set when a
+      table enters a batch, not per transaction. */
+  std::map<TableKey, unsigned long long> m_filling_tables;
+  std::map<TableKey, unsigned long long> m_inflight_tables;
+  std::map<TableKey, unsigned long long> m_table_rows;
   /** DWL#11 11c-2: rebuilds after DDL waiting for the refresh worker, and
       the one it runs (under m_mutex; m_refresh_cv signals changes). */
   struct RefreshJob {
     TableName table;
     ColumnRenames renames;
     RefreshFrom from;
+    /** Local commit time of the DDL, microseconds (0: queued at the start,
+        unknown). DWL#11 11f. */
+    unsigned long long since{0};
   };
   std::deque<RefreshJob> m_refresh_queue;
   TableName m_refresh_active;
+  unsigned long long m_refresh_active_since{0};
   std::condition_variable m_refresh_cv;
   my_thread_handle m_refresh_thread;
   bool m_refresh_thread_started{false};
