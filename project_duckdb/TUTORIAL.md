@@ -321,7 +321,7 @@ The table has 300,000 rows, below the default `duckdb_offload_min_rows`,
 but the query below reads all of them: MySQL's cost estimate (about
 303,000) is above the threshold, so it runs in DuckDB with the defaults
 too. Lowering `duckdb_offload_min_rows` matters for cheaper plans, such as
-the index range of section 4.5:
+the full scan of section 4.5 (cheaper only because it groups by an integer):
 
 ```sql
 SET SESSION use_secondary_engine = ON;
@@ -1105,7 +1105,7 @@ GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
 ```sql
 DELETE FROM readings WHERE id <= 100;
 
-SET SESSION duckdb_history_scope = FULL;
+SET SESSION use_secondary_engine = ON, duckdb_history_scope = FULL;
 SELECT COUNT(*) FROM readings;          -- 99900: deleted rows are not kept
 SET SESSION duckdb_history_scope = LIVE;
 ```
