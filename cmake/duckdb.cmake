@@ -13,8 +13,8 @@
 # along with this program; if not, write to the Free Software
 # Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 
-# We build CRoaring and DuckDB from the submodules in extra/duckdb as
-# ExternalProjects, inside the server build, with the server's compilers, C++
+# We build DuckDB from the submodule in extra/duckdb as an
+# ExternalProject, inside the server build, with the server's compilers, C++
 # standard, build type and sanitizer settings. The result is the interface
 # target ext::duckdb that the plugin links.
 
@@ -30,17 +30,16 @@ SET(DUCKDB_INSTALL_ROOT ${DUCKDB_BINARY_ROOT}/install)
 SET(DUCKDB_GIT_DESCRIBE "v2.0.1")
 # DuckLake was removed on 2026-12-17: it only migrated lakes of versions
 # before 2026-11-25 (the tag duckdb-ducklake-migration still does). Parquet
-# files are read and written by DuckDB's own parquet extension.
+# files are read and written by DuckDB's own parquet extension. CRoaring,
+# needed only by DuckLake, was removed the same day.
 
-FOREACH(sub duckdb croaring)
-  IF(NOT EXISTS ${DUCKDB_SOURCE_ROOT}/${sub}/CMakeLists.txt)
-    MESSAGE(FATAL_ERROR
-      "extra/duckdb/${sub} is missing. "
-      "Run: git submodule update --init extra/duckdb/${sub}")
-  ENDIF()
-ENDFOREACH()
+IF(NOT EXISTS ${DUCKDB_SOURCE_ROOT}/duckdb/CMakeLists.txt)
+  MESSAGE(FATAL_ERROR
+    "extra/duckdb/duckdb is missing. "
+    "Run: git submodule update --init extra/duckdb/duckdb")
+ENDIF()
 
-# Build type of the dependencies: the server one by default. DuckDB debug builds
+# Build type of DuckDB: the server one by default. DuckDB debug builds
 # enable internal assertions and are slow, so we allow an override.
 IF(NOT DUCKDB_BUILD_TYPE)
   IF(CMAKE_BUILD_TYPE)
@@ -49,7 +48,7 @@ IF(NOT DUCKDB_BUILD_TYPE)
     SET(_duckdb_default_build_type RelWithDebInfo)
   ENDIF()
   SET(DUCKDB_BUILD_TYPE ${_duckdb_default_build_type} CACHE STRING
-    "Build type for DuckDB and CRoaring")
+    "Build type for DuckDB")
 ENDIF()
 
 # We pass the server's sanitizer choice explicitly and keep DuckDB's own
@@ -92,22 +91,8 @@ ENDIF()
 
 SET(_duckdb_libdir ${DUCKDB_INSTALL_ROOT}/lib)
 
-ExternalProject_Add(croaring_ext
-  SOURCE_DIR       ${DUCKDB_SOURCE_ROOT}/croaring
-  BINARY_DIR       ${DUCKDB_BINARY_ROOT}/build/croaring
-  INSTALL_DIR      ${DUCKDB_INSTALL_ROOT}
-  DOWNLOAD_COMMAND ""
-  UPDATE_COMMAND   ""
-  CMAKE_ARGS
-    ${_duckdb_common_args}
-    -DBUILD_SHARED_LIBS=OFF
-    -DENABLE_ROARING_TESTS=OFF
-    -DROARING_USE_CPM=OFF
-  BUILD_BYPRODUCTS ${_duckdb_libdir}/libroaring.a
-)
-
 # Link order matters for static libraries: extensions first, then the DuckDB
-# core (which contains the bundled third-party libraries), then CRoaring.
+# core (which contains the bundled third-party libraries).
 SET(DUCKDB_STATIC_LIBS
   parquet_extension
   json_extension
@@ -126,7 +111,6 @@ ExternalProject_Add(duckdb_ext
   INSTALL_DIR      ${DUCKDB_INSTALL_ROOT}
   DOWNLOAD_COMMAND ""
   UPDATE_COMMAND   ""
-  DEPENDS          croaring_ext
   CMAKE_ARGS
     ${_duckdb_common_args}
     -DBUILD_SHELL=OFF
@@ -142,12 +126,11 @@ ExternalProject_Add(duckdb_ext
     -DOVERRIDE_GIT_DESCRIBE=${DUCKDB_GIT_DESCRIBE}
     -DDUCKDB_EXTENSION_CONFIGS=${DUCKDB_SOURCE_ROOT}/extension_config.cmake
     -DPS_DUCKDB_CXX_STANDARD=${CMAKE_CXX_STANDARD}
-    -DCMAKE_PREFIX_PATH=${DUCKDB_INSTALL_ROOT}
   BUILD_BYPRODUCTS ${_duckdb_byproducts}
 )
 
-# We do not rebuild the dependencies on every build. They are reconfigured and
-# rebuilt (incrementally) when a submodule pin moves or our extension config
+# We do not rebuild DuckDB on every build. It is reconfigured and rebuilt
+# (incrementally) when the submodule pin moves or our extension config
 # changes; a change in the forwarded CMake arguments does the same through the
 # ExternalProject stamps. The submodule HEAD files exist only in a git checkout;
 # in a source tarball the pins cannot change, so there is nothing to track.
@@ -160,7 +143,6 @@ FUNCTION(duckdb_track_submodule ext sub)
     ExternalProject_Add_StepDependencies(${ext} configure ${head})
   ENDIF()
 ENDFUNCTION()
-duckdb_track_submodule(croaring_ext croaring)
 duckdb_track_submodule(duckdb_ext duckdb)
 ExternalProject_Add_StepDependencies(duckdb_ext configure
   ${DUCKDB_SOURCE_ROOT}/extension_config.cmake)
@@ -170,7 +152,7 @@ ExternalProject_Add_StepDependencies(duckdb_ext configure
 FILE(MAKE_DIRECTORY ${DUCKDB_INSTALL_ROOT}/include)
 
 SET(_duckdb_link_list)
-FOREACH(lib ${DUCKDB_STATIC_LIBS} roaring)
+FOREACH(lib ${DUCKDB_STATIC_LIBS})
   ADD_LIBRARY(ext_duckdb_${lib} STATIC IMPORTED GLOBAL)
   SET_TARGET_PROPERTIES(ext_duckdb_${lib} PROPERTIES
     IMPORTED_LOCATION ${_duckdb_libdir}/lib${lib}.a)

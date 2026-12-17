@@ -81,7 +81,7 @@ cmake "$SRC" \
 
 | CMake option | Meaning |
 |---|---|
-| `WITH_DUCKDB=ON` | Builds DuckDB, CRoaring and the plugin. Without it nothing DuckDB-related is built. |
+| `WITH_DUCKDB=ON` | Builds DuckDB and the plugin. Without it nothing DuckDB-related is built. |
 | `CMAKE_BUILD_TYPE` | `RelWithDebInfo` or `Release` for speed; `Debug` for development (much slower queries and loads). |
 | `DUCKDB_BUILD_TYPE` | Optional: build type of DuckDB alone (default: the server's). |
 | `WITH_UNIT_TESTS=ON` | Also builds the plugin's unit tests `duckdb_apply-t`. |

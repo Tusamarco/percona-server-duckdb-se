@@ -14,6 +14,3 @@
 	path = extra/duckdb/duckdb
 	url = ../../duckdb/duckdb.git
 	shallow = true
-[submodule "extra/duckdb/croaring"]
-	path = extra/duckdb/croaring
-	url = ../../RoaringBitmap/CRoaring.git

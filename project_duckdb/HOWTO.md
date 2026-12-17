@@ -32,9 +32,9 @@ Contents:
 ### Requirements
 
 - A compiler with C++23 (the reference build uses clang 21) and CMake 3.x/4.x.
-- The two submodules under `extra/duckdb/`: DuckDB and CRoaring (DuckLake
-  was removed on 2026-12-17; Parquet files are read and written by DuckDB's
-  own `parquet` extension).
+- The DuckDB submodule under `extra/duckdb/` (DuckLake and CRoaring were
+  removed on 2026-12-17; Parquet files are read and written by DuckDB's own
+  `parquet` extension).
 - About 10 GB of disk for the build directory; the first build compiles DuckDB
   and takes a long time (later builds reuse it).
 
@@ -42,7 +42,7 @@ Contents:
 
 ```bash
 cd /opt/mysql_source/percona-server
-git submodule update --init extra/duckdb/duckdb extra/duckdb/croaring
+git submodule update --init extra/duckdb/duckdb
 
 mkdir -p ../percona-server-9.7-build && cd ../percona-server-9.7-build
 cmake ../percona-server \
@@ -59,8 +59,8 @@ cmake --build . --target duckdb duckdb_apply-t -j 8
 
 | CMake option | Default | Meaning |
 |---|---|---|
-| `WITH_DUCKDB` | OFF | Build DuckDB, CRoaring and the plugin. Without it nothing DuckDB-related is built. |
-| `DUCKDB_BUILD_TYPE` | the server's `CMAKE_BUILD_TYPE` | Build type of DuckDB and CRoaring only. |
+| `WITH_DUCKDB` | OFF | Build DuckDB and the plugin. Without it nothing DuckDB-related is built. |
+| `DUCKDB_BUILD_TYPE` | the server's `CMAKE_BUILD_TYPE` | Build type of DuckDB only. |
 | `WITH_UNIT_TESTS` | server default | Also builds `duckdb_apply-t` (row decoder, collapse, DDL parser). |
 
 ### MTR suite
@@ -2146,8 +2146,7 @@ such a CHAR value then misses them).
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
 - The MTR suite (`storage/duckdb/mysql-test/duckdb`, 86 tests) covers the
-  features; restarts with special options, replica, semi-sync, relocation
-  and performance stay in `manual-test-plan.md`.
+  features; restarts with special options, replica, semi-sync and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).
   Loads, unloads and the history privilege need `sql_log_bin = 0` on the
   replica (server behaviour). With `super_read_only = ON` the refresh after a

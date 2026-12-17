@@ -112,7 +112,7 @@ The secondary engine is the approach that best matches how DuckDB works and the 
  +---------------------------------------------------------------+
 ```
 
-One DuckDB instance lives inside mysqld, in memory, with one native DuckDB database file, `repository.duckdb`, attached as `lake`. Each MySQL session that touches DuckDB gets its own DuckDB connection. No DuckDB call runs on a MySQL thread: DuckDB plans statements recursively and overflows the small stack of connection threads, so every DuckDB call runs on a plugin-owned executor pool (`duckdb_executor_threads`, `duckdb_executor_stack_size`) while MySQL work stays on the session thread (DWL#2, DuckDB executor threads). DuckDB, its extensions, DuckLake and CRoaring are linked statically into the plugin library; DuckDB and DuckLake are MIT licensed, compatible with GPL-2.0 (third-party licenses to be confirmed for the SBOM).
+One DuckDB instance lives inside mysqld, in memory, with one native DuckDB database file, `repository.duckdb`, attached as `lake`. Each MySQL session that touches DuckDB gets its own DuckDB connection. No DuckDB call runs on a MySQL thread: DuckDB plans statements recursively and overflows the small stack of connection threads, so every DuckDB call runs on a plugin-owned executor pool (`duckdb_executor_threads`, `duckdb_executor_stack_size`) while MySQL work stays on the session thread (DWL#2, DuckDB executor threads). DuckDB and its extensions are linked statically into the plugin library (DuckLake and CRoaring until 2026-12-17); DuckDB is MIT licensed, compatible with GPL-2.0 (third-party licenses to be confirmed for the SBOM).
 
 The library `ha_duckdb.so` contains three plugins:
 
@@ -691,27 +691,26 @@ The whole feature builds in one CMake run together with the server, with the sam
 | Path | Repository | Pin |
 |---|---|---|
 | `extra/duckdb/duckdb` | https://github.com/duckdb/duckdb.git | tag v2.0.1 since 2026-12-13 (v2.0.0, d54cbbe3df17, released 2026-10-21, before) |
-| `extra/duckdb/croaring` | https://github.com/RoaringBitmap/CRoaring.git | tag v5.6.1 since 2026-12-13 (v5.5.5 before). DuckLake needs it for deletion vectors; upstream gets it through vcpkg |
 
 - Code comes from the original upstream repositories. We do not patch DuckDB unless a bug is a hard stopper; then the preferred path is an upstream fix and a pin move, with a patch file applied at build time only as a last resort.
 - From DuckDB we build `src/`, `third_party/` and the extensions `core_functions`, `parquet`, `json`, `icu`; we do not build `tools/` (shell), tests or benchmarks.
 - The DuckDB submodule is marked `shallow = true`; because of the shallow clone we pass `OVERRIDE_GIT_DESCRIBE` (`DUCKDB_GIT_DESCRIBE` in `cmake/duckdb.cmake`, v2.0.1) to get the right version string; it must follow the submodule pin.
-- DuckLake was a submodule until 2026-12-17, only to migrate old lakes (see Migration from DuckLake).
+- DuckLake was a submodule until 2026-12-17, only to migrate old lakes (see Migration from DuckLake); CRoaring (v5.6.1), which only DuckLake used, was removed the same day.
 - Release tarballs must include the submodules, as for rocksdb, and the SBOM lists them with their pins and licenses.
 
 ### Files we write (not from upstream)
 
 - `extra/duckdb/extension_config.cmake`: loads the four extensions, links them statically, forces the server's C++ standard on every target (DuckDB's bundled re2 adds `-std=c++17`; at the end of configuration we set the standard on all targets and drop those flags, without touching upstream files), and keeps DuckDB's `clangd_cache` helper out of the build.
-- `cmake/duckdb.cmake` and `extra/duckdb/CMakeLists.txt`: two ExternalProjects, `croaring_ext` then `duckdb_ext`, and imported static targets.
+- `cmake/duckdb.cmake` and `extra/duckdb/CMakeLists.txt`: one ExternalProject, `duckdb_ext` (`croaring_ext` before it until 2026-12-17), and imported static targets.
 - `storage/duckdb/`: the plugin.
 
 ### ExternalProject wiring
 
-- At configure time nothing is built; at build time the plugin target depends on `duckdb_ext`, which depends on `croaring_ext`, so everything builds in the same `make` or `ninja` run. DuckDB is not rebuilt on every build: it is reconfigured and rebuilt incrementally when a submodule pin moves, when our extension config changes, or when the forwarded CMake arguments change. Hand edits inside the DuckDB sources are not tracked (we do not patch DuckDB); deleting the `duckdb_ext-build` stamp forces a rebuild.
+- At configure time nothing is built; at build time the plugin target depends on `duckdb_ext`, so everything builds in the same `make` or `ninja` run. DuckDB is not rebuilt on every build: it is reconfigured and rebuilt incrementally when the submodule pin moves, when our extension config changes, or when the forwarded CMake arguments change. Hand edits inside the DuckDB sources are not tracked (we do not patch DuckDB); deleting the `duckdb_ext-build` stamp forces a rebuild.
 - Forwarded from the MySQL build: C and C++ compilers, `CMAKE_CXX_STANDARD` of the server (23), build type (cache variable `DUCKDB_BUILD_TYPE`, default the MySQL build type, overridable because DuckDB debug assertions are slow), sanitizer flags (DuckDB's `ENABLE_SANITIZER` and `ENABLE_UBSAN` follow `WITH_ASAN` and `WITH_UBSAN`; they default to ON upstream), PIC, the compiler launcher (ccache).
-- DuckDB options: `BUILD_SHELL=OFF`, `BUILD_UNITTESTS=OFF`, `ENABLE_UNITTEST_CPP_TESTS=OFF`, `BUILD_BENCHMARKS=OFF`, `ENABLE_JEMALLOC=OFF` (no second allocator in mysqld), `ENABLE_EXTENSION_LOAD=OFF`, `ENABLE_BUILTIN_HTTPLIB=OFF`, `DUCKDB_EXTENSION_CONFIGS=<our config>` (the CMake name in DuckDB 2.0; `EXTENSION_CONFIGS` is the Makefile name and is ignored by CMake), `DUCKLAKE_SOURCE_DIR`, `CMAKE_PREFIX_PATH=<croaring install>`.
+- DuckDB options: `BUILD_SHELL=OFF`, `BUILD_UNITTESTS=OFF`, `ENABLE_UNITTEST_CPP_TESTS=OFF`, `BUILD_BENCHMARKS=OFF`, `ENABLE_JEMALLOC=OFF` (no second allocator in mysqld), `ENABLE_EXTENSION_LOAD=OFF`, `ENABLE_BUILTIN_HTTPLIB=OFF`, `DUCKDB_EXTENSION_CONFIGS=<our config>` (the CMake name in DuckDB 2.0; `EXTENSION_CONFIGS` is the Makefile name and is ignored by CMake).
 - DuckDB warnings stay DuckDB's own: the server's `-Werror` maintainer flags do not apply to DuckDB sources. C++20 and later give deprecation warnings in DuckDB headers (for example `std::atomic_load` on `shared_ptr`), warnings only.
-- The installed DuckDB CMake package exists only after the build, so we declare imported targets ourselves. Link set verified in the smoke test: `libducklake_extension.a`, `libparquet_extension.a`, `libjson_extension.a`, `libicu_extension.a`, `libcore_functions_extension.a`, `libduckdb_static.a` (contains fmt, re2, zstd, mbedtls, utf8proc and the other bundled libraries), `libroaring.a`, `-ldl`, `-lpthread`. Headers: `duckdb.h`, `duckdb_static_extension.h`. CRoaring installs into `lib64/` on Fedora.
+- The installed DuckDB CMake package exists only after the build, so we declare imported targets ourselves. Link set: `libparquet_extension.a`, `libjson_extension.a`, `libicu_extension.a`, `libcore_functions_extension.a`, `libduckdb_static.a` (contains fmt, re2, zstd, mbedtls, utf8proc and the other bundled libraries), `-ldl`, `-lpthread` (until 2026-12-17 also `libducklake_extension.a` and CRoaring's `libroaring.a`). Headers: `duckdb.h`, `duckdb_static_extension.h`.
 - The plugin is `MYSQL_ADD_PLUGIN(duckdb ... STORAGE_ENGINE MODULE_ONLY LINK_LIBRARIES ...)`, built with `-fvisibility=hidden` and a version script that exports only the plugin entry points, so DuckDB's bundled libraries do not clash with the server's.
 - The plugin uses the DuckDB C API (`duckdb.h`) only: a small stable header, and DuckDB exceptions never cross into server code.
 - In `Init()`, before opening the database, the plugin registers each extension with `duckdb_register_static_extension(duckdb_extension_<name>_describe)`.
@@ -1281,7 +1280,7 @@ The work on them is DWL#9, SQL coverage extension (2026-11-28).
 - Binlog dependency: propagation needs binlog with ROW format, FULL image and GTIDs; binlog files purged before the applier reads them leave a gap.
 - History loss: a lake directory lost without backup, or an accidental SECONDARY_UNLOAD, destroys archived data permanently.
 - Compliance: an erasure request executed in a purge-tagged transaction keeps personal data in DuckDB.
-- DuckDB v2.0.1 (pinned 2026-12-13; v2.0.0, 2026-10-21, before). DuckLake was removed on 2026-12-17 (it only migrated earlier lakes).
+- DuckDB v2.0.1 (pinned 2026-12-13; v2.0.0, 2026-10-21, before). DuckLake was removed on 2026-12-17 (it only migrated earlier lakes), and CRoaring with it (only DuckLake used it).
 - Plugin size (about 1.5 GB with debug info) and duplicated libraries: ICU is bundled by both the server (ICU 77) and DuckDB's icu extension; hidden visibility must keep them apart (to test).
 
 ## Open questions
@@ -1314,7 +1313,7 @@ AliSQL integrates DuckDB as a storage engine (ENGINE=DUCKDB) with data stored on
 
 ## Appendix B: Verified standalone build commands
 
-(Kept as verified in November 2026: DuckLake was removed from the build on 2026-12-17, so its lines below no longer apply.)
+(Kept as verified in November 2026: DuckLake and CRoaring were removed from the build on 2026-12-17, so their lines below no longer apply.)
 
 These are the commands of the verification run (scripts in /opt/duckdb_tmp: `build.sh`, `extension_config.cmake`, `smoke/`). Inside the MySQL build the same options are passed by the ExternalProjects, with the MySQL compiler, C++ standard (23), build type and sanitizer settings instead of the fixed values below, and `<bld>`, `<inst>` under `${CMAKE_BINARY_DIR}/extra/duckdb`.
 
