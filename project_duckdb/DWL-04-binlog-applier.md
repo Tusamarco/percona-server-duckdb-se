@@ -627,7 +627,8 @@ Added 2026-11-20 (monitoring): `duckdb_apply_lag_seconds`,
 - Gap on a retain_history table: it cannot be reloaded until 3b. (3b
   implemented: resync, DWL#3 FR 17.)
 - A refresh stops the applier for the other tables while it runs (it is a
-  full reload of one table). Acceptable for the POC.
+  full reload of one table). Acceptable for the POC. (Lifted by DWL-11
+  11c-2, 2026-12-15: refreshes run on a worker thread.)
 - DWL#6: no query may be offloaded to a table while it is refreshed or
   stale.
 - Replica: not tested yet (manual test plan section 18, after 4d). (Tested

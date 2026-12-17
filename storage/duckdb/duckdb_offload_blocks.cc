@@ -679,8 +679,12 @@ bool Generator::table_ref(Table_ref *tr, std::string *out) {
     const std::string db = table->s->db.str;
     const std::string name = table->s->table_name.str;
     TableState state;
-    if (!Registry::instance().snapshot(db, name, &state) || !state.usable())
+    if (!Registry::instance().snapshot(db, name, &state))
       return refuse("not_loaded:" + db + "." + name);
+    // Rebuilt after a DDL on the refresh worker (DWL#11 11c-2): the copy
+    // has the old structure and misses the changes since the DDL.
+    if (state.refreshing) return refuse("table_refreshing:" + db + "." + name);
+    if (!state.usable()) return refuse("not_loaded:" + db + "." + name);
     // A history request with force changed live rows (DWL#8): the copy no
     // longer has InnoDB's rows until it is loaded again.
     if (state.diverged && !history_translating())

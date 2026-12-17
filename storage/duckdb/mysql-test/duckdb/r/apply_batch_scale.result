@@ -1,0 +1,28 @@
+CREATE TABLE bs (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO bs VALUES (0, 0);
+ALTER TABLE bs SECONDARY_LOAD;
+SET GLOBAL duckdb_apply_batch_max_trx = 10;
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 2000;
+SELECT VARIABLE_VALUE AS scale_caught_up FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_batch_scale';
+scale_caught_up
+1
+# A backlog: the reader held while 301 transactions commit
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO bs VALUES (1, 1);
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+growing_batches
+1
+# Caught up: the configured limits again
+SELECT VARIABLE_VALUE AS scale_caught_up FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_batch_scale';
+scale_caught_up
+1
+SET SESSION use_secondary_engine = FORCED;
+SELECT COUNT(*), SUM(v) FROM bs;
+COUNT(*)	SUM(v)
+302	45451
+SET SESSION use_secondary_engine = DEFAULT;
+SET GLOBAL duckdb_apply_batch_max_trx = 1000;
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 1000;
+DROP TABLE bs;

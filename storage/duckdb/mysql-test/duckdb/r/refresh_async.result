@@ -1,0 +1,86 @@
+CREATE TABLE ra (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE rb (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO ra VALUES (1, 1), (2, 2);
+INSERT INTO rb VALUES (1, 10);
+ALTER TABLE ra SECONDARY_LOAD;
+ALTER TABLE rb SECONDARY_LOAD;
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+# A rebuild of ra (a type change) held on the refresh worker
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+ALTER TABLE ra MODIFY v BIGINT;
+SELECT TABLE_NAME, STATE FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+TABLE_NAME	STATE
+ra	REFRESHING
+rb	LOADED
+# The applier goes on with rb meanwhile
+INSERT INTO rb VALUES (2, 20);
+INSERT INTO ra VALUES (3, 3);
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM rb ORDER BY id;
+id	v
+1	10
+2	20
+# ra: not offloaded while it is refreshed
+SELECT id, v FROM ra ORDER BY id;
+ERROR HY000: The DuckDB copy is being refreshed after a DDL
+SET SESSION use_secondary_engine = ON;
+SELECT id, v FROM ra ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+SELECT duckdb_check_copy('test.ra') AS result;
+result
+test.ra: the copy is not in use (being refreshed after a DDL): nothing to compare
+# The worker goes on: the copy has the rows written since the DDL
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+refreshed
+1
+INSERT INTO ra VALUES (4, 4);
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM ra ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+SET SESSION use_secondary_engine = DEFAULT;
+SELECT duckdb_check_copy('test.ra') AS result;
+result
+test.ra: identical, 4 rows in InnoDB and in the copy at <binlog position>
+SELECT duckdb_check_copy('test.rb') AS result;
+result
+test.rb: identical, 2 rows in InnoDB and in the copy at <binlog position>
+# The statement after a DDL waits for the worker's refresh
+SET SESSION duckdb_ddl_wait_refresh = ON;
+ALTER TABLE ra MODIFY v DECIMAL(10, 2);
+SELECT TABLE_NAME, STATE FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'ra';
+TABLE_NAME	STATE
+ra	LOADED
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM ra ORDER BY id;
+id	v
+1	1.00
+2	2.00
+3	3.00
+4	4.00
+SET SESSION use_secondary_engine = DEFAULT;
+# Killed with the refresh recorded, not yet queued: the next start runs it
+# crash at duckdb_crash_refresh_queued
+ALTER TABLE ra MODIFY v BIGINT;
+# restart
+# restarted; the applied position did not go backwards
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM ra ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+SET SESSION use_secondary_engine = DEFAULT;
+SELECT duckdb_check_copy('test.ra') AS result;
+result
+test.ra: identical, 4 rows in InnoDB and in the copy at <binlog position>
+DROP TABLE ra, rb;

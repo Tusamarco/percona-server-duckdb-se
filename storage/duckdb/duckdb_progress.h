@@ -121,7 +121,7 @@ bool load_progress(const std::string &db, const std::string &table,
                    LoadProgress *out);
 
 /** Result of wait_for_applier(). */
-enum class WaitResult { APPLIED, TIMEOUT, KILLED, NOT_RUNNING };
+enum class WaitResult { APPLIED, TIMEOUT, KILLED, NOT_RUNNING, REFRESHING };
 
 /**
   Waits until the binlog applier has applied `target`, showing what it waits
@@ -130,11 +130,29 @@ enum class WaitResult { APPLIED, TIMEOUT, KILLED, NOT_RUNNING };
   means no limit (KILL QUERY and max_execution_time still stop it).
   `refreshed` (optional) receives the table whose refresh was seen, and
   `rows` its row count.
+
+  `own_table` ("db.table", optional): the caller holds that table's metadata
+  lock (a consistency check, a resync). If the applier starts refreshing
+  that table it needs the lock too: we return REFRESHING at once, so that
+  the caller ends and releases it, instead of both waiting (the applier
+  would stop for every table).
 */
+/**
+  Waits while the copy of db.table is queued or being rebuilt by the
+  applier's refresh worker (DWL#11 11c-2), showing it in the thread's state.
+  APPLIED when it is not (or no longer) refreshing; TIMEOUT after
+  timeout_ms (0: no limit); KILLED.
+*/
+WaitResult wait_for_refresh(THD *thd, const std::string &db,
+                            const std::string &table,
+                            unsigned long long timeout_ms, const char *why,
+                            double *waited_seconds = nullptr);
+
 WaitResult wait_for_applier(THD *thd, const BinlogPos &target,
                             unsigned long long timeout_ms, const char *why,
                             double *waited_seconds, std::string *refreshed,
-                            unsigned long long *rows);
+                            unsigned long long *rows,
+                            const std::string *own_table = nullptr);
 
 }  // namespace duckdb_se
 

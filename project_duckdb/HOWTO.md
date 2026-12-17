@@ -69,7 +69,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-62 tests (about 1.5 hours with a debug build); see
+85 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -120,6 +120,8 @@ binlog_encryption         = OFF      # encrypted binary logs are not supported
 # recommended
 binlog_expire_logs_seconds = 604800  # at least one day: the applier must be able
                                      # to read every binary log it has not applied
+                                     # (while it runs the server keeps them anyway;
+                                     # this covers the applier off, the server down)
 log_error_verbosity        = 3       # the plugin's progress messages are notes
 ```
 
@@ -1580,17 +1582,48 @@ statement in the binary log:
 | Statement | What happens to the copy |
 |---|---|
 | `RENAME TABLE a TO b` (also across schemas), `ALTER TABLE a RENAME TO b` | renamed, data and history kept |
-| `ALTER TABLE ... RENAME COLUMN x TO y`, `CHANGE x y ...` | refreshed; archived rows keep their values under the new name |
-| `ALTER TABLE ... ADD/DROP/MODIFY COLUMN`, `CONVERT TO`, primary key change, `TRUNCATE`, `DROP PARTITION` | refreshed from InnoDB (archived rows kept and converted to the new types) |
+| `ALTER TABLE ... ADD COLUMN c ... DEFAULT <constant>`, `DROP COLUMN`, `RENAME COLUMN x TO y`, `CHANGE x y` or `MODIFY` that keep the type, in any combination | **changed in place** (ALTER TABLE in DuckDB, no reload; see below) |
+| `ALTER TABLE ... MODIFY/CHANGE` with another type, nullability or collation, `ADD COLUMN` with a computed value (auto_increment, `CURRENT_TIMESTAMP`, an expression, a generated column, `NOT NULL` without a default), `CONVERT TO`, primary key change, `TRUNCATE`, `DROP PARTITION` | refreshed from InnoDB (archived rows kept and converted to the new types; renamed columns keep their values; rows purged between the DDL and the refresh read back from the binary log and kept as archived rows) |
 | `ADD/DROP INDEX`, `COMMENT`, `ALGORITHM`, `SET DEFAULT` and other index or option changes | nothing (the rows do not change) |
 | `DROP TABLE`, `SECONDARY_ENGINE = NULL` | section 4 / 5 |
 
 ```sql
 RENAME TABLE orders TO orders_old;            -- log: DuckDB copy ... renamed to shop.orders_old
 ALTER TABLE orders_h RENAME COLUMN amount TO total;
+-- log: changed shop.orders_h in place (1 column change) ... / ... changed in place after DDL
+ALTER TABLE orders_h MODIFY total DECIMAL(14,2);
 -- log: refreshed shop.orders_h in the lake ... / ... refreshed after DDL
-SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';  -- refreshes, renames, deferred, failures
+SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';  -- in place, refreshes, renames, deferred, failures
 ```
+
+A refresh of a **history** copy keeps the rows purged between the DDL and
+the refresh's load (when the applier is behind, or a refresh waits for a
+`RENAME TABLE`): they are no longer in InnoDB, so the load reads the purge
+transactions of the table back from the binary log and adds their rows as
+archived rows, with their last values (error log: `... rows purged since
+the DDL kept as archived rows`). Those binary logs must still exist: if
+one was purged, the refresh fails and the copy becomes stale (its archived
+rows are kept; section 5).
+
+### Column changes in place
+
+A refresh reloads the whole table (on the applier's refresh worker since
+DWL-11 11c-2; the other tables keep being applied). A column change (DWL-11
+11d) is applied to the copy with
+ALTER TABLE in DuckDB instead, in one DuckDB transaction with the registry,
+in a fraction of a second whatever the table size, when the copy allows it:
+the copy's column definitions, recorded at its load, with the statement's
+changes must give exactly the table's columns now (names, types,
+nullability, collation, ENUM / SET values, primary key). The hidden weight
+and ENUM index columns follow their column; the existing rows get the
+column's default, as InnoDB gives them; the archived rows of a history copy
+keep NULL, as a refresh gives them. Anything else is a refresh, as before:
+in particular when the applier is behind and the table has changed again
+since the statement (the refresh then brings it to the current
+definition). A copy loaded before this version has no recorded
+definitions: its first column change is a refresh, the next ones can be
+in place. `duckdb_apply_ddl_in_place` counts them; pending history
+requests on the table become final, as with a refresh (section 8).
 
 ### The statement after a DDL waits for the refresh
 
@@ -1635,8 +1668,22 @@ SELECT EVENT_NAME, WORK_COMPLETED, WORK_ESTIMATED
 
 Notes:
 
-- A refresh reloads the whole table from InnoDB; while it runs the applier
-  waits for all tables.
+- A refresh reloads the whole table from InnoDB. It runs on the applier's
+  refresh worker (DWL-11 11c-2, one refresh at a time, in the order of the
+  DDL): the applier goes on with the other tables meanwhile, and skips the
+  table's own changes, which the refresh's load contains (it blocks
+  writes to the table until its position is recorded). Until it is done
+  the table is `REFRESHING` (also while queued): queries on it run on
+  InnoDB (refusal `table_refreshing`; `use_secondary_engine = FORCED`:
+  error "The DuckDB copy is being refreshed after a DDL"), under
+  `duckdb_history_scope = FULL` they wait up to
+  `duckdb_offload_wait_timeout_ms`, history requests wait up to
+  `duckdb_history_request_wait_timeout`, and a later DDL on the same table
+  is applied after it. A refresh not finished at a stop or a crash runs
+  again at the next start. `duckdb_apply_refresh_queue` counts the
+  refreshes queued or running. Column changes in place and attribute
+  changes run on the applier itself (they are short); a column change the
+  copy cannot take in place is queued as a refresh.
 - If the table was renamed again before the applier read the first statement
   (an online schema change tool: ALTER, then RENAME), the refresh is deferred
   to that rename (`duckdb_apply_ddl_deferred`).
@@ -1669,13 +1716,15 @@ One row per copy in the lake (the plugin's registry,
 | Column | Content |
 |---|---|
 | `TABLE_SCHEMA`, `TABLE_NAME` | the MySQL table (after a RENAME TABLE, the new name once the applier has read it) |
-| `STATE` | `LOADED` (kept current by the applier), `REFRESHING` (the applier is reloading it after a DDL), `STALE` (kept but no longer updated: the history copy of a dropped table, or a refresh after DDL that failed; see the error log), `REFRESH_PENDING` (a refresh waits for a later RENAME), `DIVERGED` (kept current, but `duckdb_history_delete` with force removed live rows: not offloaded until `SECONDARY_LOAD` again, section 8) |
+| `STATE` | `LOADED` (kept current by the applier), `REFRESHING` (its refresh after a DDL is queued or running on the applier's refresh worker; queries run on InnoDB), `STALE` (kept but no longer updated: the history copy of a dropped table, or a refresh after DDL that failed; see the error log), `REFRESH_PENDING` (a refresh waits for a later RENAME), `DIVERGED` (kept current, but `duckdb_history_delete` with force removed live rows: not offloaded until `SECONDARY_LOAD` again, section 8) |
 | `RETAIN_HISTORY` | `YES` for history tables |
 | `PRIMARY_KEY` | primary key columns, `a, b`; NULL for copies loaded before the key was recorded (the applier fills it) |
 | `WEIGHT_COLUMNS` | columns with a hidden weight column (non-binary collations, section 6); NULL if none or loaded before weights |
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | binary log position and GTID set at load time: the applier skips what the load already contains |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | while `REFRESHING`: rows copied so far and InnoDB's estimate of the total; NULL otherwise |
 | `HISTORY_UNDO_DAYS` | the table's `history_undo_days` (0: no undo; capped at the global maximum) |
+| `APPLY_LAG_SECONDS` | the copy's apply lag (DWL-11 11f): age of the oldest transaction committed in MySQL that changed this table and is not in DuckDB yet; 0 when the table has nothing pending, even while the applier commits other tables. The binary log the applier has not read yet counts for every table (its tables are unknown), so the value is never lower than the real lag. `REFRESHING` / `REFRESH_PENDING`: age of the DDL whose refresh is queued or running. NULL: applier stopped or in error, `STALE`, or a refresh queued again at a restart (the DDL's time is not kept). |
+| `APPLIED_ROWS` | rows the applier wrote in the copy since the server started (deletes, archive marks, inserts: an UPDATE counts 2), as `duckdb_apply_rows_written` for all tables |
 
 ### Check a copy against InnoDB (`duckdb_check_copy`, DWL-10)
 
@@ -1698,6 +1747,8 @@ are not stopped.
 | `identical, N rows in InnoDB and in the copy at <file>:<pos>` | nothing to do |
 | `... (M archived rows not compared)` | a history copy: only live rows have an InnoDB counterpart |
 | `DIFFERENT, ...; X InnoDB rows missing or different in the copy (first key K), Y copy rows not in InnoDB (first key K)` | the copy is wrong; the error log has the same line |
+| `the binlog applier is refreshing the copy after a DDL: nothing compared ...` | the applier reached a DDL on the table while the check waited; its refresh needs the table, so the check stops: run it again when the refresh is done |
+| `the copy is not in use (being refreshed after a DDL): nothing to compare` | the copy's refresh after a DDL is queued or running (DWL-11 11c-2): run the check again when the table is `LOADED` |
 
 Refused inside a transaction, without the SELECT privilege on the table, on
 a table without a copy, and while the lake is closed. Repair a `DIFFERENT`
@@ -1837,13 +1888,26 @@ SHOW GLOBAL STATUS LIKE 'duckdb%';
 
 - `duckdb_apply_reader_state`: `idle` (everything read is committed in
   DuckDB), `reading`, `waiting to commit` (a batch waits for its commit
-  deadline), `committing`, `refreshing db.t`, or `error: <reason>`.
+  deadline), `committing` (nothing left to read, the last batch is still being
+  committed; DWL-11 11h), `refreshing db.t`, or `error: <reason>`.
 - Applied position: `duckdb_applied_file` / `duckdb_applied_position` /
   `duckdb_applied_gtid` (what DuckDB contains) against the reader position
   `duckdb_apply_reader_file` / `duckdb_apply_reader_position`.
 
-Binary logs purged before the applier read them (the server was down too long,
-or `binlog_expire_logs_seconds` is short): the error log names the tables that
+While the applier runs, also in `error:` state, the server does not purge
+the binary log of the applied position nor any later one (the applier is
+registered as reading it, as a replica's dump thread is; since 2026-12-15).
+`PURGE BINARY LOGS` stops there with warning 1867 ("file ... was not purged
+because it was being read by 1 thread(s)") and the error log notes "being
+read by thread number 0"; binary log expiry stops there too. So a lagging
+or stopped-in-error applier keeps its binary logs, like a connected
+replica: we check `duckdb_apply_reader_state` and the applied position, fix
+the cause, and the files are freed as the applier moves on. To free them
+anyway, `SET GLOBAL duckdb_enable = OFF`; purging them then makes a gap.
+
+Binary logs purged before the applier read them (purged while
+`duckdb_enable = OFF`, the server was down too long, or
+`binlog_expire_logs_seconds` is short): the error log names the tables that
 may miss changes. With `duckdb_apply_gap_action = STOP` (default) the applier
 stops in `error:` state. Then:
 
@@ -1874,7 +1938,8 @@ A query that should run in DuckDB but does not: `SHOW GLOBAL STATUS LIKE
 'duckdb_offload_last_refusal'` gives the reason of the last refusal; run it
 with `use_secondary_engine = FORCED` to get the reason as an error, or look
 at the optimizer trace (section 7). Common reasons: `collation:<column>`,
-`unsupported_function:<name>`, `not_loaded:<table>`.
+`unsupported_function:<name>`, `not_loaded:<table>`, `table_refreshing:<table>`
+(its refresh after a DDL is queued or running).
 Below `secondary_engine_cost_threshold` it is not even tried (no refusal).
 
 A DuckDB error while the query starts (out of memory, temporary disk full)
@@ -1917,9 +1982,9 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_tmp_path` | global | no | `""` | path | Directory of DuckDB's temporary data (spills). Empty: `<duckdb_data_path>/tmp`; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable. Leftover `duckdb_temp_*` files are removed at startup (since 2026-11-27). |
 | `duckdb_executor_stack_size` | global | no | 8 MiB | 2 .. 64 MiB | Stack size of the executor threads. Each thread reserves it as address space (40 threads x 64 MiB = 2.5 GiB), used memory only as needed: not part of `duckdb_memory_limit`. |
 | `duckdb_encryption` | global | no | OFF | ON, OFF | Not supported: ON prevents the plugin from loading. |
-| `duckdb_apply_batch_max_trx` | global | yes | 1000 | 1 .. 1,000,000 | The applier commits a batch after this many source transactions that change loaded tables. |
-| `duckdb_apply_batch_max_rows` | global | yes | 100000 | 1000 .. 100,000,000 | The applier commits a batch after this many changed rows. A larger transaction is applied in pieces of this size inside one DuckDB transaction. |
-| `duckdb_apply_batch_max_delay_ms` | global | yes | 1000 | 10 .. 60000 | A batch is committed at most this long after its first change (bounds the lag under light load). |
+| `duckdb_apply_batch_max_trx` | global | yes | 1000 | 1 .. 1,000,000 | The applier commits a batch after this many source transactions that change loaded tables. While the applier is behind, the limit doubles after each batch, up to 16 times this value (`duckdb_apply_batch_scale`, DWL-11 11b). |
+| `duckdb_apply_batch_max_rows` | global | yes | 100000 | 1000 .. 100,000,000 | The applier commits a batch after this many changed rows (behind: up to 16 times, as `duckdb_apply_batch_max_trx`). A larger transaction is applied in pieces of this size inside one DuckDB transaction. |
+| `duckdb_apply_batch_max_delay_ms` | global | yes | 1000 | 10 .. 60000 | A batch is committed at most this long after its first change (bounds the lag under light load). While the applier is behind, batches close on size and stay open up to 16 times this delay. |
 
 **Batch size under heavy writes.** Each batch costs a DuckDB transaction
 plus a search of the rows its keys change, which grows with the table's
@@ -1929,10 +1994,19 @@ are too small: measured 2026-12-07 (Marco, sysbench-tpcc, 64 cores, NVMe),
 64 TPC-C writers with `duckdb_apply_batch_max_trx = 1000` let the lag grow
 past 116 s; 498 writers with `duckdb_apply_batch_max_trx = 50000`,
 `duckdb_apply_batch_max_rows = 5000000`, `duckdb_apply_batch_max_delay_ms
-= 5000` kept it stable at about 6 s (watched in PMM). Raise the batch
-limits when `duckdb_apply_lag_bytes` keeps growing; `..._max_delay_ms` then
-sets the lag floor (about that delay plus one commit), lower it for
-fresher data while the lag stays stable.
+= 5000` kept it stable at about 6 s (watched in PMM). Measured again
+2026-12-14 (sysbench-tpcc, 400 s of load): the applier applied 445-464
+transactions/s with the defaults and 597-617 with the large limits, the
+gain coming from fewer DuckDB commits; with the large limits the batches
+still closed on the delay (about 4,800 transactions each). Since DWL-11
+11b the applier adapts: while it is behind, a batch closes on size only
+and the size limits double after each batch up to 16 times the configured
+ones (`duckdb_apply_batch_scale` shows the factor); caught up, the
+configured limits and delay apply again. The defaults therefore stay small
+(fresh data when caught up); raise the limits only when
+`duckdb_apply_lag_bytes` keeps growing although `duckdb_apply_batch_scale`
+stays at 16. `..._max_delay_ms` sets the lag floor when caught up (about
+that delay plus one commit).
 | `duckdb_apply_gap_action` | global | yes | STOP | STOP, FIRST_AVAILABLE | When binary logs the applier needs were purged and loaded tables miss changes: stop in error state, or warn and continue at the first available binary log. |
 | `duckdb_apply_start_position` | global | yes (command) | `""` | binary log name, FIRST, CURRENT | Setting it restarts the applier at the start of that binary log, which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, section 10). A command: the variable stays empty afterwards. Not persisted. |
 | `duckdb_discard_stale_copy` | global | yes (command) | `""` | `'db.table'` | Setting it drops a stale copy (after DROP TABLE or SECONDARY_ENGINE = NULL of a history table, or a failed refresh), whether the MySQL table exists or not. History copies need `duckdb_unload_history_confirm=ON`. A command: the variable stays empty afterwards. Not persisted. |
@@ -1996,7 +2070,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_history_requests` / `duckdb_history_request_rows` / `duckdb_history_request_failures` | History requests done on this server (`duckdb_history_delete`, `duckdb_history_update`), the rows they changed, the requests refused or failed (since 2026-11-28, DWL-08). |
 | `duckdb_queries_running` | Offloaded queries holding a query slot now (computing in DuckDB or sending rows), since 2026-11-27. |
 | `duckdb_query_slot_waits` / `duckdb_query_slot_wait_us` | Queries that waited for a slot (`duckdb_max_concurrent_queries`) and their total wait in microseconds (since 2026-11-27). |
-| `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited for a free executor thread (more than 1 ms), and their total wait in microseconds (since 2026-11-26). |
+| `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited for a free executor thread (more than 1 ms), and their total wait in microseconds (since 2026-11-26). Every DuckDB call counts, the binlog applier's included; `project_duckdb/perf/apply_sample.sh` gives the wait per offloaded query. |
 | `duckdb_executor_threads_busy` / `duckdb_executor_queue_length` / `duckdb_executor_tasks` | Executor pool: busy threads, queued calls, calls run. |
 | `duckdb_apply_reader_state` | Applier state (section 10). |
 | `duckdb_apply_reader_file` / `duckdb_apply_reader_position` | Where the reader has read to: the end of the last transaction read, also in the middle of a reading pass (before 2026-12-07 the status showed the pass's start, which could lag behind the applied position while a long backlog was read). |
@@ -2013,12 +2087,19 @@ stops the applier at the first change it cannot decode.
 | `duckdb_offload_decimal_reruns` | Runs again with fewer decimals under `duckdb_decimal_overflow = ROUND`. |
 | `duckdb_offload_time_us` | Total time in DuckDB of the queries counted in `duckdb_offload_queries` (microseconds); divided by them, the average offloaded query time. |
 | `duckdb_version` | Plugin version, the git commit it was built from (`-dirty`: with uncommitted changes) and the DuckDB library version; also in `INFORMATION_SCHEMA.PLUGINS.PLUGIN_DESCRIPTION` and the error log at startup. |
-| `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). |
+| `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). Per table: `INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS` (DWL-11 11f). |
 | `duckdb_apply_lag_bytes` | Binary log between the applied position and its end, across files. |
+| `duckdb_apply_time_read_us`, `duckdb_apply_time_write_us`, `duckdb_apply_time_commit_us`, `duckdb_apply_time_refresh_us` | Where the applier's time goes since it started, in microseconds (DWL-11): reading and decoding binary log events, writing batches in DuckDB (deletes, archive marks, appends), the applied position and COMMIT, refreshes after DDL made by the applier itself (changes in place, attributes; the refresh worker has its own counter since DWL-11 11c-2). Reading time is added each time a batch is handed to the committer, so it grows during a long catch-up too (since 2026-12-15; before, only when a read pass ended); since DWL-11 11h the commit runs beside the reading, so these times can add up to more than the wall clock. Compare their growth over a run: `project_duckdb/perf/apply_sample.sh` does it. |
+| `duckdb_apply_refresh_queue` | Refreshes after DDL queued or running on the applier's refresh worker (DWL-11 11c-2). |
+| `duckdb_apply_time_refresh_worker_us` | Time of the refresh worker's loads, in microseconds since the applier started. Not part of the applier's own time (`duckdb_apply_time_refresh_us` counts the changes in place and attribute updates made by the applier itself). |
+| `duckdb_apply_batch_scale` | The factor of the batch size limits now: 1 when the applier is caught up, doubling after each batch while it is behind, up to 16 (DWL-11 11b). |
+| `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer, in microseconds since the applier started (DWL-11 11h: a batch is committed while the next one is read, at most one in flight). Growing about as fast as the wall clock during a catch-up: committing, not reading, is the limit. |
+| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch committed since the applier started (DWL-11 11h). The applier can hold two batches at once (one being committed, one being read): plan about twice this value besides `duckdb_memory_limit`. |
+| `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). Like `duckdb_apply_batches`, only commits with changes count: the commit of the applied position alone (transactions on tables without a copy) is not a batch. Empty until the first batch. |
 | `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped (for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
 | `duckdb_apply_purge_transactions` / `duckdb_apply_archived_rows` | Tagged purge transactions on loaded tables; rows kept as archived rows. |
-| `duckdb_apply_ddl_refreshes` / `duckdb_apply_ddl_renames` / `duckdb_apply_ddl_deferred` / `duckdb_apply_ddl_failures` | Copies refreshed or renamed after DDL, refreshes deferred to a later rename, copies marked stale by a DDL. |
+| `duckdb_apply_ddl_refreshes` / `duckdb_apply_ddl_in_place` / `duckdb_apply_ddl_renames` / `duckdb_apply_ddl_deferred` / `duckdb_apply_ddl_failures` | Copies refreshed (reloaded) after DDL, column changes made in place (section 9), copies renamed, refreshes deferred to a later rename, copies marked stale by a DDL. |
 | `duckdb_applied_file` / `duckdb_applied_position` / `duckdb_applied_gtid` | Applied position: what DuckDB contains. |
 
 Counters restart at 0 when the server starts.
@@ -2063,9 +2144,11 @@ such a CHAR value then misses them).
   `sql_log_bin = 0` and on each replica separately, or drop the table.
 - The lake file does not shrink by itself: DuckDB reuses the space of
   deleted rows at checkpoints.
-- A refresh after DDL reloads the whole table and pauses the applier for all
-  tables while it runs.
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 62 tests) covers the
+- A refresh after DDL reloads the whole table; it runs beside the applier
+  (DWL-11 11c-2), one refresh at a time, and the table is answered by
+  InnoDB until it is done. Column changes that keep the other columns as
+  they are change the copy in place instead (section 9).
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 85 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

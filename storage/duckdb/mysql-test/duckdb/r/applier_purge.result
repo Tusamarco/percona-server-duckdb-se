@@ -1,0 +1,39 @@
+call mtr.add_suppression("file .* was not purged because it was being read by thread number 0");
+CREATE TABLE pp (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO pp VALUES (1, 1), (2, 2);
+ALTER TABLE pp SECONDARY_LOAD;
+# Caught up: FLUSH, then PURGE everything but the current binary log
+FLUSH BINARY LOGS;
+PURGE BINARY LOGS TO <current>;
+Warnings:
+Warning	1867	file BINLOG was not purged because it was being read by 1 thread(s), purged only N out of M files.
+INSERT INTO pp VALUES (3, 3);
+SELECT VARIABLE_VALUE NOT LIKE 'error%' AS applier_running
+FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+applier_running
+1
+# SELECT id, v FROM pp ORDER BY id
+# Behind (reader held): the unread binary logs are not purged
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO pp VALUES (4, 4);
+UPDATE pp SET v = 20 WHERE id = 2;
+FLUSH BINARY LOGS;
+INSERT INTO pp VALUES (5, 5);
+FLUSH BINARY LOGS;
+PURGE BINARY LOGS TO <current>;
+Warnings:
+Warning	1867	file BINLOG was not purged because it was being read by 1 thread(s), purged only N out of M files.
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SELECT VARIABLE_VALUE NOT LIKE 'error%' AS applier_running
+FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+applier_running
+1
+# SELECT id, v FROM pp ORDER BY id
+# Caught up again: the files it no longer needs can be purged
+FLUSH BINARY LOGS;
+INSERT INTO pp VALUES (6, 6);
+PURGE BINARY LOGS TO <current>;
+# SELECT id, v FROM pp ORDER BY id
+DROP TABLE pp;

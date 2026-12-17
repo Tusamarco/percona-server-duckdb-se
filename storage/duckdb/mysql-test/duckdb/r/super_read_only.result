@@ -16,8 +16,8 @@ UPDATE t1 SET v = v + 5000000000 WHERE id = 2;
 ALTER TABLE h1 ADD COLUMN note VARCHAR(10) NOT NULL DEFAULT 'n';
 SET GLOBAL super_read_only = ON;
 SET GLOBAL duckdb_enable = ON;
-refreshes	failures
-2	0
+refreshes	in_place	failures
+1	1	0
 SELECT @@global.super_read_only;
 @@global.super_read_only
 1

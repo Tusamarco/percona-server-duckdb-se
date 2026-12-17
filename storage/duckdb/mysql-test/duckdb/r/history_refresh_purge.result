@@ -1,0 +1,113 @@
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+CREATE TABLE hold_t (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+ALTER TABLE hold_t SECONDARY_LOAD;
+CREATE TABLE hp (id INT PRIMARY KEY, v INT, s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci)
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO hp VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd'), (5, 5, 'e');
+ALTER TABLE hp SECONDARY_LOAD;
+# A refresh (type change); an update and purges after the DDL
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (1);
+ALTER TABLE hp MODIFY v BIGINT;
+UPDATE hp SET v = 20, s = 'Bé' WHERE id = 2;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp WHERE id IN (1, 2);
+SET gtid_next = 'AUTOMATIC';
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SELECT duckdb_check_copy('test.hp') AS result;
+result
+test.hp: identical, 3 rows in InnoDB and in the copy (2 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+# 1 and 2 archived (2 with its last values), 3 to 5 live
+SELECT id, v, s FROM hp ORDER BY id;
+id	v	s
+1	1	a
+2	20	Bé
+3	3	c
+4	4	d
+5	5	e
+SELECT id FROM hp WHERE s = 'be';
+id
+2
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+# A purge before a later ADD COLUMN: NULL in the new column
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (2);
+ALTER TABLE hp MODIFY v INT;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp WHERE id = 3;
+SET gtid_next = 'AUTOMATIC';
+ALTER TABLE hp ADD COLUMN c INT DEFAULT 5;
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SELECT duckdb_check_copy('test.hp') AS result;
+result
+test.hp: identical, 2 rows in InnoDB and in the copy (3 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, v, c FROM hp ORDER BY id;
+id	v	c
+1	1	NULL
+2	20	NULL
+3	3	NULL
+4	4	5
+5	5	5
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+# A refresh deferred to a RENAME TABLE: purges under both names
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (3);
+ALTER TABLE hp MODIFY v BIGINT;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp WHERE id = 4;
+SET gtid_next = 'AUTOMATIC';
+RENAME TABLE hp TO hp2;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp2 WHERE id = 5;
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO hp2 VALUES (6, 6, 'f', 6);
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SELECT duckdb_check_copy('test.hp2') AS result;
+result
+test.hp2: identical, 1 rows in InnoDB and in the copy (5 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, v, c FROM hp2 ORDER BY id;
+id	v	c
+1	1	NULL
+2	20	NULL
+3	3	NULL
+4	4	5
+5	5	5
+6	6	6
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+# A classic table turned into a history table, then a purge
+CREATE TABLE hc (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO hc VALUES (1, 1), (2, 2);
+ALTER TABLE hc SECONDARY_LOAD;
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (4);
+ALTER TABLE hc SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hc WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SELECT duckdb_check_copy('test.hc') AS result;
+result
+test.hc: identical, 1 rows in InnoDB and in the copy (1 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, v FROM hc ORDER BY id;
+id	v
+1	1
+2	2
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE hold_t, hp2, hc;
+Warnings:
+Warning	3877	DuckDB copy of test.hp2 kept and marked stale: it holds archived rows
+Warning	3877	DuckDB copy of test.hc kept and marked stale: it holds archived rows
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.hp2';
+SET GLOBAL duckdb_discard_stale_copy = 'test.hc';
+SET SESSION duckdb_unload_history_confirm = OFF;

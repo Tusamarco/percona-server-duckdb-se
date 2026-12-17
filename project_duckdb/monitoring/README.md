@@ -24,6 +24,7 @@
    | `duckdb_apply_lag_bytes` | binary log between the applied position and the end of the binary log, across files |
    | `duckdb_apply_reader_state_code` | 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing a copy, 5 error, 6 stopped |
    | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory and temporary storage (`duckdb_memory()`, sampled about every 5 s by the applier thread) |
+   | `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | where the applier's time goes since it started (DWL-11, 2026-12-13): reading and decoding the binary log, writing batches in DuckDB, the applied position and COMMIT, refreshes after DDL; `rate(...) / 1e6` is the share of each second, `rate(time_write_us) / rate(batches)` the time per batch. (`duckdb_apply_last_batch` is text, `transactions,rows,ms`: the exporter skips it.) |
    | `duckdb_offload_time_us` | total time in DuckDB of the queries counted in `duckdb_offload_queries`: `rate(time) / rate(queries)` is the average offloaded query time |
 
 2. **Per-table state, progress, refusal reason: custom queries.**
@@ -98,7 +99,7 @@ PMM's `Metrics`; in another Grafana choose your Prometheus source.
 | Overview | plugin ON/OFF, applier state, lag (seconds, binlog bytes), average offloaded query time, offload ratio, DDL failures, copies by state, history copies, stale copies, last refusal code | `duckdb_enabled`, `duckdb_apply_reader_state_code`, `duckdb_apply_lag_*`, `duckdb_offload_time_us`, `duckdb_offload_queries` / `_refused`, `duckdb_apply_ddl_failures`, `mysql_duckdb_tables_copy`, `mysql_duckdb_last_refusal_info` |
 | Offloaded queries now | queries holding a slot, computing in DuckDB, waiting for a slot, oldest slot wait, memory used %, spill; queries by state over time (running and pending: slot, applier, copy refresh) against `duckdb_max_concurrent_queries`; average wait per query (slot, executor thread); memory and spill; oldest session per state; waits per second | `duckdb_queries_running`, `mysql_duckdb_sessions_*`, `duckdb_query_slot_*`, `duckdb_executor_queue_wait*`, `duckdb_offload_waits`, `duckdb_memory_used_bytes`, `duckdb_temp_spill_bytes` |
 | Query offload | queries run / refused / EXPLAIN per second, offload ratio, average offloaded query time, read-your-own-writes waits and timeouts, FULL scope guard, DECIMAL reruns | `duckdb_offload_*`, `duckdb_guard_*` |
-| Binlog applier | transactions and row events read, rows decoded / changes / written, batches / large transactions / pieces, lag in seconds and bytes | `duckdb_apply_*` |
+| Binlog applier | transactions and row events read, rows decoded / changes / written, batches / large transactions / pieces, lag in seconds and bytes, the applier's busy time by part (read, write, commit, refresh: near 100% it is saturated), write and commit time per batch | `duckdb_apply_*` |
 | History and DDL | archived rows, purge transactions, archived rows changed by `duckdb_history_delete` / `_update` and refused requests, DDL refreshes / renames / deferred / failures | `duckdb_apply_archived_rows`, `_purge_transactions`, `duckdb_history_request_rows`, `_request_failures`, `duckdb_history_undo_rows_final`, `_ddl_*` |
 | Copies and progress | table of every copy (state colored), progress bars of refreshes and of loads / DDL waits by stage | `mysql_duckdb_tables_*`, `mysql_duckdb_stages_*` |
 | DuckDB engine | memory used against `duckdb_memory_limit`, spill to disk | `duckdb_memory_used_bytes`, `duckdb_temp_spill_bytes` |
@@ -132,7 +133,9 @@ Alert ideas (Grafana alerting / PMM alert rules):
 ## Older plugin builds
 
 Before 2026-11-20 the lag, state code, memory and query time status
-variables do not exist: those panels stay empty. Before 2026-11-27 there
+variables do not exist: those panels stay empty. Before DWL-11 11a
+(2026-12-13) there are no `duckdb_apply_time_*_us`: the applier busy time
+and time per batch panels stay empty. Before 2026-11-27 there
 are no query slots (`duckdb_queries_running`, `duckdb_query_slot_*`,
 `duckdb_max_concurrent_queries`) and no stages `running query in DuckDB`
 (2026-11-26) / `waiting for query slot`: those panels stay empty or at 0. Before 2026-11-19 (T0)

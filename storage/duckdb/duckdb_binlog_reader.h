@@ -20,10 +20,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -38,6 +40,7 @@
 #include "storage/duckdb/duckdb_row_decoder.h"
 
 class THD;
+struct Log_info;
 
 namespace mysql::binlog::event {
 class Format_description_event;
@@ -70,6 +73,8 @@ class BinlogReader {
     unsigned long long large_transactions{0};
     unsigned long long pieces{0};
     unsigned long long ddl_refreshes{0};
+    /** DDL applied to a copy in place, without a rebuild (DWL#11 11d). */
+    unsigned long long ddl_in_place{0};
     unsigned long long ddl_renames{0};
     unsigned long long ddl_failures{0};
     unsigned long long ddl_deferred{0};
@@ -89,7 +94,35 @@ class BinlogReader {
         the reader thread (no DuckDB call on the session that asks). */
     unsigned long long memory_used{0};
     unsigned long long temp_storage{0};
+    /** Where the applier's time goes (DWL#11 11a), microseconds since it
+        started: reading and decoding events, writing batches in DuckDB,
+        the applied position and COMMIT, refreshes after DDL. */
+    unsigned long long time_read_us{0};
+    unsigned long long time_write_us{0};
+    unsigned long long time_commit_us{0};
+    unsigned long long time_refresh_us{0};
+    /** The last committed batch: "transactions,rows,milliseconds". */
+    std::string last_batch;
+    /** DWL#11 11b: the factor of the batch size limits now (1 caught up, up
+        to kMaxBatchScale while behind). */
+    unsigned batch_scale{1};
+    /** DWL#11 11c-2: refreshes after DDL queued or running on the refresh
+        worker, the one running ("db.table", empty when none), and the
+        worker's time in microseconds. */
+    unsigned long long refresh_queue{0};
+    std::string refreshing;
+    unsigned long long time_refresh_worker_us{0};
+    /** DWL#11 11h: microseconds the reader waited for the committer (a batch
+        still committing when the next one was ready, or a drain); and the
+        largest batch in memory since the start, in bytes (an estimate:
+        decoded values and their strings, map entries). */
+    unsigned long long time_wait_commit_us{0};
+    unsigned long long batch_memory_max{0};
   };
+
+  /** DWL#11 11b: behind, the batch size limits double after each batch up
+      to this factor of duckdb_apply_batch_max_trx / _rows. */
+  static constexpr unsigned kMaxBatchScale = 16;
 
   static BinlogReader &instance();
   static void register_psi();
@@ -124,6 +157,27 @@ class BinlogReader {
       binary log, across files (file sizes from the binary log directory); 0
       when everything is applied. */
   unsigned long long lag_bytes();
+  /** DWL#11 11f: the applier's view of one copy, for
+      INFORMATION_SCHEMA.DUCKDB_TABLES. */
+  struct TableApply {
+    /** Seconds, or unknown (NULL): applier not running or in error, a
+        refresh queued at the start (the DDL's time is not kept). */
+    bool lag_known{false};
+    double lag_seconds{0};
+    /** Rows written in the copy since the applier started (deletes,
+        archive marks, inserts; an update is a delete and an insert). */
+    unsigned long long applied_rows{0};
+  };
+  /**
+    Lag of one copy: the age of the oldest transaction committed in MySQL
+    that changed it and is not in DuckDB. The part of the binary log not
+    read yet counts for every table (we do not know which tables it
+    changes): never less than the age of the oldest unread transaction.
+    refreshing: the age of the DDL whose refresh is queued or running.
+  */
+  TableApply table_apply(const std::string &db, const std::string &table,
+                         bool refreshing);
+
   /** duckdb_apply_debug_log: one error log line per collapsed change. */
   void set_debug_log(bool on) { m_debug_log = on; }
   /**
@@ -159,6 +213,24 @@ class BinlogReader {
                std::string *err);
   /** A warning when binlog expiry may purge logs the reader needs, or "". */
   static std::string expiry_warning();
+
+  /** The rows of purge transactions on one table, as of one Table_map. */
+  struct PurgedRows {
+    TableInfo info;
+    std::vector<ArchivedRow> rows;
+  };
+  /**
+    Reads the binary log after `from` up to `to` for the purge transactions
+    (DWL#5) on the table, under any of `names`, and returns their deleted
+    rows with the purge's commit time (DWL#11 11c-1). A refresh after DDL
+    of a history copy keeps them as archived rows: those rows are no longer
+    in InnoDB, and the old copy never received the purges. Called by the
+    load, outside the reader thread. true on error (a file purged, a partial
+    row image), with *err.
+  */
+  static bool purged_rows(const BinlogPos &from, const BinlogPos &to,
+                          const std::vector<TableName> &names,
+                          std::vector<PurgedRows> *out, std::string *err);
 
  private:
   struct Trx {
@@ -208,24 +280,47 @@ class BinlogReader {
   bool handle_event(const unsigned char *data, const BinlogPos &at,
                     const mysql::binlog::event::Format_description_event &fde,
                     std::string *err);
-  bool table_info(const mysql::binlog::event::Table_map_event &ev,
-                  TableInfo *info, std::string *err);
+  static bool table_info(const mysql::binlog::event::Table_map_event &ev,
+                         TableInfo *info, std::string *err);
   bool handle_rows(const char *buf,
                    const mysql::binlog::event::Format_description_event &fde,
                    const BinlogPos &at, std::string *err);
   /** DDL on loaded tables: rename and refresh the copies (step 4d). */
   bool handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
                   std::string *err);
-  /** Refreshes one copy after DDL; deferred if the table was renamed. */
+  /** Refreshes one copy after DDL: in place or attributes on the reader, a
+      rebuild queued on the refresh worker (DWL#11 11c-2); deferred if the
+      table was renamed. */
   void refresh_copy(const TableName &t, const ColumnRenames &ddl_renames,
-                    bool attribute_only = false);
+                    const BinlogPos &at, bool attribute_only = false,
+                    const ColumnOps *in_place_ops = nullptr);
+  /** Runs the internal SECONDARY_LOAD of a refresh, on con (the reader's or
+      the worker's) and its outcome. With in_place_ops on the reader, the
+      change is made in place only: true when the copy needs a rebuild
+      instead (nothing changed; the caller queues it). */
+  bool run_refresh(Lake::Connection &con, bool attached, const TableName &t,
+                   const ColumnRenames &renames, const RefreshFrom &from,
+                   bool attribute_only, const ColumnOps *in_place_ops,
+                   bool on_worker);
   /** A copy that could not follow a DDL: stale, error log, counter. */
-  void ddl_failed(const TableName &t, const std::string &why);
+  void ddl_failed(Lake::Connection &con, const TableName &t,
+                  const std::string &why);
+  /** DWL#11 11c-2: the refresh worker thread. */
+  static void *refresh_worker_main(void *arg);
+  /** A refresh of t queued or running (m_mutex held). */
+  bool refresh_busy_locked(const TableName &t) const;
+  /** Waits until no refresh of these tables is queued or running. */
+  void wait_refreshes(const std::vector<TableName> &tables);
+  /** Waits until the refresh worker has nothing queued or running. */
+  void wait_all_refreshes();
+  /** Queues the refreshes left 'refreshing' by the last stop. */
+  void queue_left_refreshes();
   /** A compressed transaction: its inner events, decompressed. */
   bool handle_payload(const char *buf,
                       const mysql::binlog::event::Format_description_event &fde,
                       const BinlogPos &at, std::string *err);
-  bool invalid_event(const char *what, const BinlogPos &at, std::string *err);
+  static bool invalid_event(const char *what, const BinlogPos &at,
+                            std::string *err);
   /** A row written to __duckdb.history_requests (DWL#8 phase 4). */
   bool request_row(const TableInfo &info, const Row &row, std::string *err);
   /** Ends a transaction that carries history requests: applies them. */
@@ -247,9 +342,43 @@ class BinlogReader {
   bool commit_large(const BinlogPos &at, std::string *err);
   /** Rolls back an open large transaction (error, gap, stop). */
   void abandon_large(const char *why);
-  /** Commits the batch when a limit is reached (or `force`). */
+  /**
+    The server never purges the binary log of the applied position nor a
+    later one while the applier runs (or waits in error state): we register
+    it as being read, as a dump thread does (2026-12-15: a PURGE after the
+    reader had read a whole file made it stop on a gap). PURGE BINARY LOGS
+    then stops there with a warning; the DBA frees the files with
+    duckdb_enable = OFF. Reader thread only.
+  */
+  void protect_binlog(const std::string &file);
+  /** The reader and the committer both move the protection. */
+  std::mutex m_guard_mutex;
+  /** Lets the server purge every binary log again (the reader stops). */
+  void release_binlog();
+  /** Commits the batch when a limit is reached (or `force`): hands it over
+      to the committer (DWL#11 11h). */
   bool maybe_commit(bool force, std::string *err);
+  /** Commits the pending batch and waits until it is committed: what
+      follows (DDL, large transactions, requests, stop) comes after it. */
   bool commit_pending(std::string *err);
+  /**
+    DWL#11 11h: the committer thread writes and commits the batch the reader
+    handed over (m_inflight), on its own connection, while the reader reads
+    the next one. One batch in flight at most: batches commit one at a time
+    in binary log order, each with its applied position.
+  */
+  static void *committer_main(void *arg);
+  void committer_loop();
+  /** Gives m_batch to the committer once the previous one is committed; the
+      reader goes on with an empty batch. true on error. Reader thread. */
+  bool hand_over(std::string *err);
+  /** Waits until the committer has committed what it was given; true when
+      it failed, with its error. Reader thread. */
+  bool drain(std::string *err);
+  /** Estimated bytes of a batch in memory (status batch_memory_max). */
+  static unsigned long long batch_memory(const Batch &batch);
+  /** Adds the reading time of the pass since m_read_mark (m_mutex held). */
+  void fold_read_time_locked();
   /** When the pending batch must be committed at the latest. */
   std::chrono::steady_clock::time_point batch_deadline() const;
   /** Commits what is pending when the reader stops (best effort). */
@@ -289,11 +418,39 @@ class BinlogReader {
   unsigned long long m_large_transactions{0};
   unsigned long long m_pieces{0};
   unsigned long long m_ddl_refreshes{0};
+  unsigned long long m_ddl_in_place{0};
   unsigned long long m_ddl_renames{0};
   unsigned long long m_ddl_failures{0};
   unsigned long long m_ddl_deferred{0};
   unsigned long long m_archived_rows{0};
   unsigned long long m_purge_transactions{0};
+  // DWL#11 11a timings (under m_mutex), see Status.
+  unsigned long long m_time_read_us{0};
+  unsigned long long m_time_write_us{0};
+  unsigned long long m_time_commit_us{0};
+  unsigned long long m_time_refresh_us{0};
+  // Reading time of the pass in progress, counted up to m_read_mark: a pass
+  // can last a whole catch-up, so each batch commit adds what was read so
+  // far (fold_read_time_locked()). m_inner_mark: write + commit + refresh
+  // time at m_read_mark. Under m_mutex.
+  bool m_in_pass{false};
+  std::chrono::steady_clock::time_point m_read_mark;
+  unsigned long long m_inner_mark{0};
+  // DWL#11 11h (under m_mutex): what the reader spent on anything but
+  // reading (pieces, its own refreshes, waiting for the committer): reading
+  // time is the pass minus this, as commits now run beside it.
+  unsigned long long m_reader_busy_us{0};
+  unsigned long long m_time_wait_commit_us{0};
+  unsigned long long m_batch_memory_max{0};
+  std::string m_last_batch;
+  // DWL#11 11b: factor of the batch size limits (reader thread; atomic for
+  // the status).
+  std::atomic<unsigned> m_batch_scale{1};
+  // More committed binary log than read: the reader is behind (m_mutex
+  // taken here).
+  bool behind();
+  // The lag now (m_mutex held), as Status::lag_seconds.
+  double lag_locked() const;
   BinlogPos m_applied;  // last committed (applied) position
   std::string m_applied_gtid;
   // Lag (under m_mutex): local commit time of the oldest transaction in the
@@ -303,6 +460,11 @@ class BinlogReader {
   unsigned long long m_read_time{0};
   unsigned long long m_behind_since{0};
   unsigned long long m_batch_last_time{0};  // newest transaction in the batch
+  // DWL#11 11h: oldest transaction of the batch being filled (the in-flight
+  // batch keeps m_pending_since until it is committed), and the newest of
+  // the in-flight batch.
+  unsigned long long m_filling_since{0};
+  unsigned long long m_inflight_last_time{0};
   unsigned long long m_applied_time{0};     // newest applied transaction
   // DuckDB memory sample (duckdb_memory()), written by the reader thread.
   std::atomic<unsigned long long> m_memory_used{0};
@@ -312,10 +474,29 @@ class BinlogReader {
       outside m_mutex). */
   void sample_memory();
   // Used only by the reader thread.
+  /** Registered with mysql_bin_log while set (protect_binlog()). */
+  Log_info *m_purge_guard{nullptr};
+  std::string m_purge_guard_file;
   std::map<unsigned long long, std::pair<std::string, std::string>>
       m_table_map;
-  /** Decoded Table_map of loaded tables, by table id. */
-  std::map<unsigned long long, TableInfo> m_table_info;
+  /** Decoded Table_map of loaded tables in the current transaction, by
+      table id. */
+  std::map<unsigned long long, std::shared_ptr<const TableInfo>> m_table_info;
+  /**
+    DWL#11 11g: decoded Table_maps kept across transactions, by table id,
+    with the bytes they were decoded from (names, column types, metadata,
+    optional metadata: all table_info() reads). The same bytes give the
+    same TableInfo, so a later Table_map with them is not decoded again.
+  */
+  struct CachedTableMap {
+    std::string signature;
+    std::shared_ptr<const TableInfo> info;
+  };
+  std::map<unsigned long long, CachedTableMap> m_table_cache;
+  /** The decoded Table_map for ev, from m_table_cache or decoded now. */
+  bool cached_table_info(const mysql::binlog::event::Table_map_event &ev,
+                         std::shared_ptr<const TableInfo> *info,
+                         std::string *err);
   Trx m_trx;
   Batch m_batch;
   /**
@@ -327,6 +508,44 @@ class BinlogReader {
   bool m_session_attached{false};
   /** The reader's DuckDB connection, open while the thread runs. */
   std::unique_ptr<Lake::Connection> m_con;
+  /** DWL#11 11h: the committer, its connection and the batch it commits.
+      m_inflight and the flags are handed over under m_mutex;
+      m_commit_cv signals both ways. */
+  std::unique_ptr<Lake::Connection> m_commit_con;
+  Batch m_inflight;
+  bool m_inflight_busy{false};
+  bool m_commit_failed{false};
+  std::string m_commit_error;
+  bool m_stop_committer{false};
+  std::condition_variable m_commit_cv;
+  my_thread_handle m_committer_thread;
+  bool m_committer_started{false};
+  std::thread::id m_reader_thread_id;
+  /** DWL#11 11f (m_mutex): per table, the local commit time of its oldest
+      transaction in the batch being read, in the batch in flight; rows
+      written per table since the start. One entry per table, set when a
+      table enters a batch, not per transaction. */
+  std::map<TableKey, unsigned long long> m_filling_tables;
+  std::map<TableKey, unsigned long long> m_inflight_tables;
+  std::map<TableKey, unsigned long long> m_table_rows;
+  /** DWL#11 11c-2: rebuilds after DDL waiting for the refresh worker, and
+      the one it runs (under m_mutex; m_refresh_cv signals changes). */
+  struct RefreshJob {
+    TableName table;
+    ColumnRenames renames;
+    RefreshFrom from;
+    /** Local commit time of the DDL, microseconds (0: queued at the start,
+        unknown). DWL#11 11f. */
+    unsigned long long since{0};
+  };
+  std::deque<RefreshJob> m_refresh_queue;
+  TableName m_refresh_active;
+  unsigned long long m_refresh_active_since{0};
+  std::condition_variable m_refresh_cv;
+  my_thread_handle m_refresh_thread;
+  bool m_refresh_thread_started{false};
+  /** Time of the refresh worker's loads, microseconds (m_mutex). */
+  unsigned long long m_time_refresh_worker_us{0};
   /** Last batch commit, for position-only commits. */
   std::chrono::steady_clock::time_point m_last_commit;
 };

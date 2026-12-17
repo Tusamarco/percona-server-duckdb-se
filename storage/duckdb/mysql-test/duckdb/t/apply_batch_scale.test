@@ -1,0 +1,66 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#11 11b: behind, batches close on size only and their size limits
+# double after each batch (up to 16 times the configured ones); caught up,
+# the configured limits come back (duckdb_apply_batch_scale 1). A backlog
+# of 301 transactions with duckdb_apply_batch_max_trx = 10: 30 batches at
+# the configured size, 5 or 6 growing ones (10, 20, 40, 80, 160, ...).
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+CREATE TABLE bs (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO bs VALUES (0, 0);
+ALTER TABLE bs SECONDARY_LOAD;
+
+--let $max_trx= `SELECT @@GLOBAL.duckdb_apply_batch_max_trx`
+--let $max_delay= `SELECT @@GLOBAL.duckdb_apply_batch_max_delay_ms`
+SET GLOBAL duckdb_apply_batch_max_trx = 10;
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 2000;
+SELECT VARIABLE_VALUE AS scale_caught_up FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_batch_scale';
+
+--echo # A backlog: the reader held while 301 transactions commit
+--let $batches_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO bs VALUES (1, 1);
+--disable_query_log
+--let $i= 2
+while ($i <= 301)
+{
+  --eval INSERT INTO bs VALUES ($i, $i)
+  --inc $i
+}
+--enable_query_log
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--source ../include/wait_applier.inc
+
+--let $batches_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches', Value, 1)
+--disable_query_log
+--eval SELECT $batches_after - $batches_before BETWEEN 4 AND 8 AS growing_batches
+--enable_query_log
+--echo # Caught up: the configured limits again
+--let $wait_condition= SELECT VARIABLE_VALUE = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_batch_scale'
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE AS scale_caught_up FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_batch_scale';
+
+SET SESSION use_secondary_engine = FORCED;
+SELECT COUNT(*), SUM(v) FROM bs;
+SET SESSION use_secondary_engine = DEFAULT;
+
+--eval SET GLOBAL duckdb_apply_batch_max_trx = $max_trx
+--eval SET GLOBAL duckdb_apply_batch_max_delay_ms = $max_delay
+DROP TABLE bs;
+--source ../include/cleanup.inc

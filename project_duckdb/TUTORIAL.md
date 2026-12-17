@@ -1241,7 +1241,8 @@ ALTER TABLE sales DROP PARTITION p2023;
 
 `DELETE ... PARTITION (p)` deletes only that partition, without scanning the
 others. Once the refresh is done (under FULL a query cannot fall back to
-InnoDB: during the refresh it fails with `applier_behind`):
+InnoDB: during the refresh it waits up to `duckdb_offload_wait_timeout_ms`,
+then fails because the copy is being refreshed):
 
 ```sql
 SET SESSION use_secondary_engine = OFF;
@@ -1293,8 +1294,9 @@ Notes:
 
 - Each partition DDL (DROP, ADD, REORGANIZE) refreshes the copy: the live
   rows are loaded again from InnoDB and the archived rows are kept. On a
-  large table this takes as long as a SECONDARY_LOAD, and the applier waits
-  for it (changes of all tables are applied after the refresh).
+  large table this takes as long as a SECONDARY_LOAD; it runs on the
+  applier's refresh worker, so the changes of the other tables keep being
+  applied meanwhile.
 - For a very large partition, purge it in chunks (several tagged DELETE
   transactions with `LIMIT`) to keep transactions small; the applier applies
   a transaction larger than `duckdb_apply_batch_max_rows` in pieces anyway.
@@ -1474,8 +1476,9 @@ SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;     -- fresher, more commits
 ```
 
 **`duckdb_apply_gap_action`** (global, dynamic, default STOP). When binary
-logs the applier still needed were purged (server down too long, short
-`binlog_expire_logs_seconds`): STOP stops the applier in error state;
+logs the applier still needed were purged (purged while the applier was off,
+server down too long, short `binlog_expire_logs_seconds`; a running applier
+keeps the server from purging them): STOP stops the applier in error state;
 FIRST_AVAILABLE warns and continues at the first available binary log (the
 tables named in the error log then miss changes: reload them).
 
@@ -1698,6 +1701,8 @@ SELECT * FROM information_schema.DUCKDB_TABLES;
 | `PRIMARY_KEY`, `WEIGHT_COLUMNS` | Key columns; columns with a hidden weight column. |
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | Where the load was taken: the applier starts from there for this table. |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | While `REFRESHING`: rows reloaded so far, rows expected (section 5.1); NULL otherwise. |
+| `APPLY_LAG_SECONDS` | How far behind this copy is, in seconds: 0 when nothing of this table waits to be applied. Never lower than the real lag (the binary log not read yet counts for every table). NULL when the applier is stopped or the copy is stale. |
+| `APPLIED_ROWS` | Rows written in this copy by the applier since the server started (an UPDATE counts 2: a delete and an insert). |
 
 ---
 
@@ -1759,8 +1764,14 @@ SHOW GLOBAL STATUS LIKE 'duckdb_apply_reader_state';
 - `refreshing db.t` for long: a refresh after DDL on a large table; wait.
 - `error: <reason>`: look at the error log
   (`grep -i "binlog applier" "$BASE/error.log" | tail`).
-- Binary logs purged before the applier read them: the error log names the
-  tables that miss changes. Reload them and restart the applier:
+- Binary logs the applier still needs are not purged while it runs (also
+  in `error:` state): `PURGE BINARY LOGS` stops at its file with warning
+  1867. Fix the cause and the files are freed as it moves on;
+  `SET GLOBAL duckdb_enable = OFF` frees them at once (purging them then
+  makes a gap).
+- Binary logs purged before the applier read them (while it was off, or
+  the server was down too long): the error log names the tables that miss
+  changes. Reload them and restart the applier:
 
 ```sql
 -- ALTER TABLE <each named classic table> SECONDARY_UNLOAD;

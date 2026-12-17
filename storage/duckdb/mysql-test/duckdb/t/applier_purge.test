@@ -1,0 +1,82 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# Bug fix 2026-12-15: a running applier keeps the server from purging the
+# binary log of its applied position and every later one (registered as
+# being read, as a dump thread is). Before, FLUSH BINARY LOGS and PURGE
+# BINARY LOGS BEFORE NOW() while the applier was caught up made it stop on a
+# "gap" (the file it had read to the end was gone), and a purge while it was
+# behind lost the changes it had not read; both asked to reload every copy.
+# Caught up, then held behind: the purge stops at the applier's file with a
+# warning, the applier keeps running, the copy equals InnoDB.
+# duckdb_enable = OFF frees the files (applier_gap).
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("file .* was not purged because it was being read by thread number 0");
+CREATE TABLE pp (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO pp VALUES (1, 1), (2, 2);
+ALTER TABLE pp SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # Caught up: FLUSH, then PURGE everything but the current binary log
+FLUSH BINARY LOGS;
+--let $current= query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--echo PURGE BINARY LOGS TO <current>;
+--disable_query_log
+--replace_regex /file .*binlog\.[0-9]+/file BINLOG/ /purged only [0-9]+ out of [0-9]+/purged only N out of M/
+--eval PURGE BINARY LOGS TO '$current'
+--enable_query_log
+INSERT INTO pp VALUES (3, 3);
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE NOT LIKE 'error%' AS applier_running
+  FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+--let $query= SELECT id, v FROM pp ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # Behind (reader held): the unread binary logs are not purged
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO pp VALUES (4, 4);
+UPDATE pp SET v = 20 WHERE id = 2;
+FLUSH BINARY LOGS;
+INSERT INTO pp VALUES (5, 5);
+FLUSH BINARY LOGS;
+--let $current= query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--echo PURGE BINARY LOGS TO <current>;
+--disable_query_log
+--replace_regex /file .*binlog\.[0-9]+/file BINLOG/ /purged only [0-9]+ out of [0-9]+/purged only N out of M/
+--eval PURGE BINARY LOGS TO '$current'
+--enable_query_log
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE NOT LIKE 'error%' AS applier_running
+  FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+--let $query= SELECT id, v FROM pp ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # Caught up again: the files it no longer needs can be purged
+FLUSH BINARY LOGS;
+INSERT INTO pp VALUES (6, 6);
+--source ../include/wait_applier.inc
+--let $current= query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--echo PURGE BINARY LOGS TO <current>;
+--disable_query_log
+--eval PURGE BINARY LOGS TO '$current'
+--enable_query_log
+--let $query= SELECT id, v FROM pp ORDER BY id
+--source ../include/duckdb_compare.inc
+DROP TABLE pp;
+--source ../include/cleanup.inc

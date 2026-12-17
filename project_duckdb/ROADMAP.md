@@ -14,7 +14,7 @@ stage usable on its own.
    done            done             ◀ we are here       next              GA          beyond GA
 ```
 
-Status on 2026-12-13. "Done" refers to the `duckdb-beta` branch, where work
+Status on 2026-12-16. "Done" refers to the `duckdb-beta` branch, where work
 is integrated after its tests; `9.7-duckdb`, the main line, holds the proof
 of concept on Percona Server 9.7.4 and receives the beta when it is
 consolidated. Each line below names the worklog (DWL) that holds the
@@ -57,7 +57,11 @@ Real-world SQL, real workloads, and the confidence that nothing is lost.
 - Done: crash safety proven: kill tests at every step, a consistency
   check (`duckdb_check_copy`), a crash loop users can run themselves
   (DWL#10)
-- Next: apply throughput: the copy keeps up with heavy writes (DWL#11)
+- Done: apply throughput (DWL#11): reading without copies, reading
+  beside committing, batches that grow with the backlog, refreshes after
+  DDL beside the applier and in place, lag per table
+- Next: the motorcycle below, starting with resource governance
+  (DWL#12)
 
 ## 🏍️ Motorcycle: fast and safe in traffic (planned, Beta complete)
 

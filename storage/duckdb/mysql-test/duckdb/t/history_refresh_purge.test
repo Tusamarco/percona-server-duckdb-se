@@ -1,0 +1,131 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#11 step 11c-1 (2026-12-13), a bug fix: a refresh after DDL of a
+# history copy lost the rows purged between the DDL and the refresh's load
+# (no longer in InnoDB, never marked in the old copy). The load now reads
+# them back from the binary log and keeps them as archived rows, with their
+# last values. The applier is held behind (debug point) so that the purges
+# come after the DDL and before the load: a refresh, a refresh deferred to a
+# RENAME TABLE (the purges under both names), a purge from before a later
+# ADD COLUMN (NULL in the new column, as a refresh gives archived rows), a
+# table turned into a history table by its attribute. Each case waits for
+# its refresh (the counter), then duckdb_check_copy() waits for the rest;
+# wait_applier.inc would wait up to 60 s for the commit of a position
+# without changes.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--let $pos_regex= / at [^ ]+:[0-9]+/ at <binlog position>/
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+CREATE TABLE hold_t (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+ALTER TABLE hold_t SECONDARY_LOAD;
+
+CREATE TABLE hp (id INT PRIMARY KEY, v INT, s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci)
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO hp VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd'), (5, 5, 'e');
+ALTER TABLE hp SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # A refresh (type change); an update and purges after the DDL
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (1);
+ALTER TABLE hp MODIFY v BIGINT;
+UPDATE hp SET v = 20, s = 'Bé' WHERE id = 2;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp WHERE id IN (1, 2);
+SET gtid_next = 'AUTOMATIC';
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.hp') AS result;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+--echo # 1 and 2 archived (2 with its last values), 3 to 5 live
+SELECT id, v, s FROM hp ORDER BY id;
+SELECT id FROM hp WHERE s = 'be';
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+
+--echo # A purge before a later ADD COLUMN: NULL in the new column
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (2);
+ALTER TABLE hp MODIFY v INT;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp WHERE id = 3;
+SET gtid_next = 'AUTOMATIC';
+ALTER TABLE hp ADD COLUMN c INT DEFAULT 5;
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.hp') AS result;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, v, c FROM hp ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+
+--echo # A refresh deferred to a RENAME TABLE: purges under both names
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (3);
+ALTER TABLE hp MODIFY v BIGINT;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp WHERE id = 4;
+SET gtid_next = 'AUTOMATIC';
+RENAME TABLE hp TO hp2;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hp2 WHERE id = 5;
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO hp2 VALUES (6, 6, 'f', 6);
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.hp2') AS result;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, v, c FROM hp2 ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+
+--echo # A classic table turned into a history table, then a purge
+CREATE TABLE hc (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO hc VALUES (1, 1), (2, 2);
+ALTER TABLE hc SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO hold_t VALUES (4);
+ALTER TABLE hc SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hc WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.hc') AS result;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, v FROM hc ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE hold_t, hp2, hc;
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.hp2';
+SET GLOBAL duckdb_discard_stale_copy = 'test.hc';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--source ../include/cleanup.inc

@@ -853,6 +853,43 @@ int show_lag_seconds(THD *, SHOW_VAR *var, char *buff) {
   return show_text(var, buff, text);
 }
 
+// Where the applier's time goes (DWL#11 11a).
+int show_time_read(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_read_us);
+}
+int show_time_write(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_write_us);
+}
+int show_time_commit(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_commit_us);
+}
+int show_time_refresh(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_refresh_us);
+}
+int show_last_batch(THD *, SHOW_VAR *var, char *buff) {
+  return show_text(var, buff, safe_status().last_batch.c_str());
+}
+
+int show_batch_scale(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().batch_scale);
+}
+
+// DWL#11 11h: the reader waiting for the committer, and the largest batch.
+int show_time_wait_commit(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_wait_commit_us);
+}
+int show_batch_memory_max(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().batch_memory_max);
+}
+
+int show_refresh_queue(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().refresh_queue);
+}
+
+int show_time_refresh_worker(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().time_refresh_worker_us);
+}
+
 int show_lag_bytes(THD *, SHOW_VAR *var, char *buff) {
   unsigned long long bytes = 0;
   try {
@@ -919,6 +956,9 @@ int show_pieces(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().pieces);
 }
 
+int show_ddl_in_place(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().ddl_in_place);
+}
 int show_ddl_refreshes(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().ddl_refreshes);
 }
@@ -1126,6 +1166,8 @@ SHOW_VAR duckdb_status_variables[] = {
     {"duckdb_apply_ddl_refreshes",
      reinterpret_cast<char *>(&show_ddl_refreshes), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_ddl_in_place", reinterpret_cast<char *>(&show_ddl_in_place),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_ddl_renames", reinterpret_cast<char *>(&show_ddl_renames),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_ddl_failures",
@@ -1165,6 +1207,32 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_lag_bytes", reinterpret_cast<char *>(&show_lag_bytes),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_read_us", reinterpret_cast<char *>(&show_time_read),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_write_us", reinterpret_cast<char *>(&show_time_write),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_commit_us",
+     reinterpret_cast<char *>(&show_time_commit), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_refresh_us",
+     reinterpret_cast<char *>(&show_time_refresh), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_last_batch", reinterpret_cast<char *>(&show_last_batch),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_batch_scale", reinterpret_cast<char *>(&show_batch_scale),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_wait_commit_us",
+     reinterpret_cast<char *>(&show_time_wait_commit), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_batch_memory_max",
+     reinterpret_cast<char *>(&show_batch_memory_max), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_refresh_queue",
+     reinterpret_cast<char *>(&show_refresh_queue), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_time_refresh_worker_us",
+     reinterpret_cast<char *>(&show_time_refresh_worker), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_memory_used_bytes", reinterpret_cast<char *>(&show_memory_used),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_temp_spill_bytes", reinterpret_cast<char *>(&show_temp_spill),
@@ -1491,7 +1559,9 @@ int ha_duckdb::open(const char *, int, unsigned int, const dd::Table *) {
                                                table_share->table_name.str);
     if (!srv_enable || t == nullptr || t->stale || t->refresh_pending) {
       my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0),
-               "Table has not been loaded");
+               t != nullptr && t->refreshing && !t->stale
+                   ? "The DuckDB copy is being refreshed after a DDL"
+                   : "Table has not been loaded");
       return HA_ERR_GENERIC;
     }
     thr_lock_data_init(&t->lock, &m_lock, nullptr);

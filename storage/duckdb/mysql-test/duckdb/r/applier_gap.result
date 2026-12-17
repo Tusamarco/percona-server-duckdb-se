@@ -1,19 +1,20 @@
 call mtr.add_suppression("Plugin duckdb reported: 'binlog reader stopped: binary log .* was purged before it was read");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader: binary log .* was purged before it was read");
 call mtr.add_suppression("Plugin duckdb reported: 'binlog applier repointed to .* \\(duckdb_apply_start_position\\)");
 CREATE TABLE gp (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
 INSERT INTO gp VALUES (1, 1), (2, 2);
 ALTER TABLE gp SECONDARY_LOAD;
 SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
 SET GLOBAL duckdb_apply_batch_max_trx = 1;
-# The applier held; changes in a binary log that is then purged
-SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+# The applier off; changes in a binary log that is then purged
+SET GLOBAL duckdb_enable = OFF;
 INSERT INTO gp VALUES (3, 3);
 INSERT INTO gp VALUES (4, 4);
 UPDATE gp SET v = 20 WHERE id = 2;
 FLUSH BINARY LOGS;
 INSERT INTO gp VALUES (5, 5);
-PURGE BINARY LOGS TO 'binlog.000002';
-SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+PURGE BINARY LOGS TO <current>;
+SET GLOBAL duckdb_enable = ON;
 # the applier stopped on the gap
 SELECT VARIABLE_VALUE LIKE '%gp%' AS names_the_table FROM performance_schema.global_status
 WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';

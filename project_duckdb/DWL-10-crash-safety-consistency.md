@@ -222,7 +222,10 @@ next start.
 MTR `applier_lag` (debug build, the reader held) and `applier_gap` (a
 binary log purged before it was read: the applier stops and names the
 table, queries run on InnoDB, the documented recovery gives a copy equal
-to InnoDB).
+to InnoDB). Since 2026-12-15 (DWL-11 bug fix) a running applier keeps the
+server from purging the binary logs it needs, so `applier_gap` purges with
+the applier off (`duckdb_enable = OFF`) instead of held; `applier_purge`
+checks the protection.
 
 Bug found and fixed (read your own writes): the first time a connection
 ran a query in DuckDB, `freshness_target()` registered it with an empty
