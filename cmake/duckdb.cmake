@@ -13,7 +13,7 @@
 # along with this program; if not, write to the Free Software
 # Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 
-# We build CRoaring, DuckDB and DuckLake from the submodules in extra/duckdb as
+# We build CRoaring and DuckDB from the submodules in extra/duckdb as
 # ExternalProjects, inside the server build, with the server's compilers, C++
 # standard, build type and sanitizer settings. The result is the interface
 # target ext::duckdb that the plugin links.
@@ -28,12 +28,11 @@ SET(DUCKDB_INSTALL_ROOT ${DUCKDB_BINARY_ROOT}/install)
 # Version string reported by DuckDB. The submodule is a shallow clone, so git
 # describe cannot find the tag. We keep this in sync with the submodule pin.
 SET(DUCKDB_GIT_DESCRIBE "v2.0.1")
-# DuckLake stays at 55cc50cf (its main branch): it is built only to migrate
-# lakes of an earlier version, whose catalogs it wrote in format 2.0-dev1.
-# DuckLake's v2.0 release branch reads formats up to 1.1 only, so it cannot
-# migrate them (checked 2026-12-13 with DuckDB v2.0.1).
+# DuckLake was removed on 2026-12-17: it only migrated lakes of versions
+# before 2026-11-25 (the tag duckdb-ducklake-migration still does). Parquet
+# files are read and written by DuckDB's own parquet extension.
 
-FOREACH(sub duckdb ducklake croaring)
+FOREACH(sub duckdb croaring)
   IF(NOT EXISTS ${DUCKDB_SOURCE_ROOT}/${sub}/CMakeLists.txt)
     MESSAGE(FATAL_ERROR
       "extra/duckdb/${sub} is missing. "
@@ -50,7 +49,7 @@ IF(NOT DUCKDB_BUILD_TYPE)
     SET(_duckdb_default_build_type RelWithDebInfo)
   ENDIF()
   SET(DUCKDB_BUILD_TYPE ${_duckdb_default_build_type} CACHE STRING
-    "Build type for DuckDB, DuckLake and CRoaring")
+    "Build type for DuckDB and CRoaring")
 ENDIF()
 
 # We pass the server's sanitizer choice explicitly and keep DuckDB's own
@@ -110,7 +109,6 @@ ExternalProject_Add(croaring_ext
 # Link order matters for static libraries: extensions first, then the DuckDB
 # core (which contains the bundled third-party libraries), then CRoaring.
 SET(DUCKDB_STATIC_LIBS
-  ducklake_extension
   parquet_extension
   json_extension
   icu_extension
@@ -143,7 +141,6 @@ ExternalProject_Add(duckdb_ext
     -DENABLE_BUILTIN_HTTPLIB=OFF
     -DOVERRIDE_GIT_DESCRIBE=${DUCKDB_GIT_DESCRIBE}
     -DDUCKDB_EXTENSION_CONFIGS=${DUCKDB_SOURCE_ROOT}/extension_config.cmake
-    -DDUCKLAKE_SOURCE_DIR=${DUCKDB_SOURCE_ROOT}/ducklake
     -DPS_DUCKDB_CXX_STANDARD=${CMAKE_CXX_STANDARD}
     -DCMAKE_PREFIX_PATH=${DUCKDB_INSTALL_ROOT}
   BUILD_BYPRODUCTS ${_duckdb_byproducts}
@@ -165,7 +162,6 @@ FUNCTION(duckdb_track_submodule ext sub)
 ENDFUNCTION()
 duckdb_track_submodule(croaring_ext croaring)
 duckdb_track_submodule(duckdb_ext duckdb)
-duckdb_track_submodule(duckdb_ext ducklake)
 ExternalProject_Add_StepDependencies(duckdb_ext configure
   ${DUCKDB_SOURCE_ROOT}/extension_config.cmake)
 

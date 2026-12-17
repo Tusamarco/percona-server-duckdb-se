@@ -29,9 +29,9 @@ flowchart LR
 
 - **A plugin, not a fork of the server.** It's a loadable `ha_duckdb.so` built
   on the existing secondary engine and external executor interfaces. No server
-  code changes outside `storage/duckdb`, apart from build integration (DuckDB,
-  DuckLake and CRoaring as submodules, `cmake/duckdb.cmake`, one line in
-  `plugin.defs`; DuckLake only migrates a lake of an earlier version).
+  code changes outside `storage/duckdb`, apart from build integration (DuckDB
+  and CRoaring as submodules, `cmake/duckdb.cmake`, one line in
+  `plugin.defs`).
 - **Results identical to InnoDB.** The translator either produces DuckDB SQL
   with exactly MySQL's semantics or refuses the query with a named reason, and
   the query then runs on InnoDB. MySQL semantics covered include:
@@ -141,7 +141,7 @@ Build (the first build compiles DuckDB and takes a while):
 ```bash
 git clone -b 9.7-duckdb https://github.com/Tusamarco/percona-server-duckdb-se.git percona-server
 cd percona-server
-git submodule update --init extra/duckdb/duckdb extra/duckdb/ducklake extra/duckdb/croaring
+git submodule update --init extra/duckdb/duckdb extra/duckdb/croaring
 mkdir ../build && cd ../build
 cmake ../percona-server -DCMAKE_BUILD_TYPE=RelWithDebInfo -DWITH_DUCKDB=ON
 cmake --build . -j 8
@@ -401,7 +401,7 @@ cd .. && ./runtime_output_directory/duckdb_apply-t
 
 ## License
 
-GPL-2.0, as Percona Server. DuckDB, DuckLake and CRoaring are under their own
-licenses (MIT, MIT, Apache-2.0 / MIT).
+GPL-2.0, as Percona Server. DuckDB and CRoaring are under their own
+licenses (MIT, Apache-2.0 / MIT).
 
 Copyright (c) 2026-present, Marco Tusa.

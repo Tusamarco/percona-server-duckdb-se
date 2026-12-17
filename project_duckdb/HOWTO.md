@@ -32,8 +32,9 @@ Contents:
 ### Requirements
 
 - A compiler with C++23 (the reference build uses clang 21) and CMake 3.x/4.x.
-- The three submodules under `extra/duckdb/`: DuckDB, DuckLake, CRoaring
-  (DuckLake only migrates a lake of an earlier version, section 2).
+- The two submodules under `extra/duckdb/`: DuckDB and CRoaring (DuckLake
+  was removed on 2026-12-17; Parquet files are read and written by DuckDB's
+  own `parquet` extension).
 - About 10 GB of disk for the build directory; the first build compiles DuckDB
   and takes a long time (later builds reuse it).
 
@@ -41,7 +42,7 @@ Contents:
 
 ```bash
 cd /opt/mysql_source/percona-server
-git submodule update --init extra/duckdb/duckdb extra/duckdb/ducklake extra/duckdb/croaring
+git submodule update --init extra/duckdb/duckdb extra/duckdb/croaring
 
 mkdir -p ../percona-server-9.7-build && cd ../percona-server-9.7-build
 cmake ../percona-server \
@@ -58,8 +59,8 @@ cmake --build . --target duckdb duckdb_apply-t -j 8
 
 | CMake option | Default | Meaning |
 |---|---|---|
-| `WITH_DUCKDB` | OFF | Build DuckDB, DuckLake, CRoaring and the plugin. Without it nothing DuckDB-related is built. |
-| `DUCKDB_BUILD_TYPE` | the server's `CMAKE_BUILD_TYPE` | Build type of DuckDB, DuckLake and CRoaring only. |
+| `WITH_DUCKDB` | OFF | Build DuckDB, CRoaring and the plugin. Without it nothing DuckDB-related is built. |
+| `DUCKDB_BUILD_TYPE` | the server's `CMAKE_BUILD_TYPE` | Build type of DuckDB and CRoaring only. |
 | `WITH_UNIT_TESTS` | server default | Also builds `duckdb_apply-t` (row decoder, collapse, DDL parser). |
 
 ### MTR suite
@@ -69,7 +70,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-85 tests (about 1.5 hours with a debug build); see
+86 tests (about 1.5 hours with a debug build); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -279,8 +280,7 @@ how large.
 
 The lake file stores no path. After moving or restoring the lake directory
 elsewhere, set `duckdb_data_path` to the new place and start the server; the
-lake opens as it is. `duckdb_lake_relocate` matters only for a DuckLake lake
-of an earlier version that is migrated (below).
+lake opens as it is.
 The binary log index lists absolute paths too: when moving a whole
 instance, fix `my.cnf` and the `*.index` files.
 
@@ -296,34 +296,32 @@ meanwhile; FULL scope queries fail.
 
 ### Upgrade from a DuckLake lake (before 2026-11-25)
 
-The repository file was named `lake.duckdb` on 2026-11-25 and is
-`repository.duckdb` since 2026-11-26 ("lake" read as DuckLake): a
-`lake.duckdb` and its WAL are renamed at startup (error log: "DuckDB
-repository: ... renamed to ..."). The variable names (`duckdb_data_path`,
-`duckdb_lake_relocate`, status `duckdb_lake_path`) are unchanged.
+Versions before 2026-11-25 stored the lake as DuckLake (`catalog.ducklake`
+and Parquet files under `data/`). This version cannot read it: the DuckLake
+library was removed on 2026-12-17. If `repository.duckdb` does not exist and
+`catalog.ducklake` does, the plugin refuses to start (`... is a DuckLake
+lake of a version before 2026-11-25, which this version cannot read: start
+once with a version up to the tag duckdb-ducklake-migration ...`) and leaves
+the old files as they are. To upgrade:
 
-After checking the migrated repository, `catalog.ducklake.migrated` (and
-its `.wal`) and the old `data/` directory can be deleted: they are kept
-only to go back to a version before 2026-11-25 (rename the catalog back to
-`catalog.ducklake`).
+1. Build the tag `duckdb-ducklake-migration` and start it once on the lake.
+   It copies the lake into `repository.duckdb.migrating`, compares every
+   table's row count, then renames it to `repository.duckdb` and the old
+   catalog to `catalog.ducklake.migrated` (error log: `DuckDB repository
+   migrated from DuckLake to ...: N tables, M rows checked`). A lake that
+   was moved or restored elsewhere needs `duckdb_lake_relocate = ON` there
+   (its default).
+2. Stop it and start this version on the same `duckdb_data_path`.
+3. After a check, `catalog.ducklake.migrated` (and its `.wal`) and the old
+   `data/` directory can be deleted.
 
+A repository named `lake.duckdb` (its name on 2026-11-25) and its WAL are
+still renamed to `repository.duckdb` at startup. If both `repository.duckdb`
+and `catalog.ducklake` are missing but `data/` contains files, the catalog
+was lost: the plugin refuses to open the lake until it is restored.
 
-Earlier versions stored the lake as DuckLake (`catalog.ducklake` and Parquet
-files under `data/`). At the first start of this version, if `repository.duckdb`
-does not exist and `catalog.ducklake` does, the plugin copies the old lake
-into `repository.duckdb.migrating`, compares every table's row count, then renames
-it to `repository.duckdb` and the old catalog to `catalog.ducklake.migrated` (and
-its `.wal`). The error log shows an info line `DuckDB repository: migrating the
-DuckLake lake ...` and a warning `DuckDB repository migrated from DuckLake to ...: N
-tables, M rows checked ...`. The old `data/` directory is left in place:
-remove it after a check. A crash during the copy leaves only
-`repository.duckdb.migrating`, removed at the next start, which migrates again;
-nothing old is deleted. If the old catalog stores another data path (the lake
-was moved or restored), `duckdb_lake_relocate = ON` (default) reads its files
-from `duckdb_data_path`; OFF refuses and the plugin is not loaded. If both
-`repository.duckdb` and `catalog.ducklake` are missing but `data/` contains files,
-the catalog was lost: the plugin refuses to open the lake until it is
-restored.
+`duckdb_lake_relocate` was removed with the migration: a my.cnf that still
+sets it must use the `loose-` prefix, or the server does not start.
 
 ### Turn it off and on at runtime
 
@@ -1973,7 +1971,6 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | Variable | Scope | Dynamic | Default | Range / values | Description |
 |---|---|---|---|---|---|
 | `duckdb_enable` | global | yes | ON | ON, OFF | Opens or closes the lake and starts or stops the applier. OFF behaves as if the plugin were not loaded; no data is deleted. |
-| `duckdb_lake_relocate` | global | yes | ON | ON, OFF | Only when a DuckLake lake of an earlier version is migrated at startup and its catalog stores another data path (moved or restored elsewhere): ON reads its files from `duckdb_data_path`, OFF refuses. The native lake file stores no path: a moved lake always opens. |
 | `duckdb_data_path` | global | no | `""` | path | Lake directory. Empty: `<datadir>/duckdb_data`; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable. |
 | `duckdb_memory_limit` | global | yes | none (mandatory) | ≥ 256 MiB | Memory limit of DuckDB, applied at once. |
 | `duckdb_threads` | global | yes | none (mandatory) | 1 .. cores | DuckDB worker threads, applied at once. |
@@ -2148,7 +2145,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 85 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 86 tests) covers the
   features; restarts with special options, replica, semi-sync, relocation
   and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).

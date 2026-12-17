@@ -74,7 +74,6 @@ namespace {
 bool srv_enable = true;
 char *srv_data_path = nullptr;
 char *srv_tmp_path = nullptr;
-bool srv_lake_relocate = true;
 unsigned long long srv_memory_limit = 0;  // 0: not set
 unsigned int srv_threads = 0;             // 0: not set
 bool srv_encryption = false;
@@ -142,7 +141,6 @@ LakeSettings lake_settings() {
           srv_threads,
           executor_threads_value(srv_executor_threads),
           srv_executor_stack_size,
-          srv_lake_relocate,
           srv_tmp_path};
 }
 
@@ -473,15 +471,6 @@ MYSQL_SYSVAR_BOOL(enable, srv_enable, PLUGIN_VAR_OPCMDARG,
                   "behaves as if the plugin were not loaded.",
                   check_enable, nullptr, true);
 
-MYSQL_SYSVAR_BOOL(lake_relocate, srv_lake_relocate, PLUGIN_VAR_OPCMDARG,
-                  "Only when a DuckLake lake of an earlier version is "
-                  "migrated to the native lake file at startup and its "
-                  "catalog stores another data path than duckdb_data_path "
-                  "(moved or restored elsewhere): ON reads its files from "
-                  "duckdb_data_path, OFF refuses. The native lake file "
-                  "stores no path: a moved lake always opens.",
-                  nullptr, nullptr, true);
-
 MYSQL_SYSVAR_STR(data_path, srv_data_path,
                  PLUGIN_VAR_READONLY | PLUGIN_VAR_RQCMDARG |
                      PLUGIN_VAR_MEMALLOC,
@@ -761,7 +750,6 @@ MYSQL_SYSVAR_ULONGLONG(executor_stack_size, srv_executor_stack_size,
                        nullptr, nullptr, 8ULL << 20, kMinStack, kMaxStack, 0);
 
 SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
-                                      MYSQL_SYSVAR(lake_relocate),
                                       MYSQL_SYSVAR(data_path),
                                       MYSQL_SYSVAR(memory_limit),
                                       MYSQL_SYSVAR(threads),
