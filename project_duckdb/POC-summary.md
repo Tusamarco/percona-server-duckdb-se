@@ -2,6 +2,14 @@
 
 Copyright (c) 2026-present, Marco Tusa.
 
+> **Historical document (status 2026-11-29), kept as it was written.** The
+> current state and plan are in [ROADMAP.md](ROADMAP.md) and
+> [worklog-index.md](worklog-index.md). Several limits in section 6 were
+> solved since: most of the untranslated SQL by DWL-09 (Beta items merged
+> 2026-12-11), the refresh after DDL pausing the applier by DWL-11 11c-2
+> (refreshes on a worker thread; column changes in place, 11d), the crash
+> tests and the consistency command (`duckdb_check_copy()`) by DWL-10.
+
 Status on 2026-11-29. The proof of concept of DuckDB as a secondary engine
 for Percona Server 9.7 (branch `9.7-duckdb`) is complete: DWL-01 to DWL-08
 are done, the last being history maintenance (DWL-08: deleting and

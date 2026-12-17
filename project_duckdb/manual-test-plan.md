@@ -5,7 +5,8 @@ the test checks, not a problem.
 
 Manual checks for what is implemented so far: DWL#1 to DWL#5 and DWL#6
 steps 6a to 6d, A1, A2 and DWL#7 (sections 1 to 34; later additions in
-sections 35 to 42; T0 to T3, 2026-11-19 to 2026-11-24, only in MTR:
+sections 35 to 44; DWL#10 and DWL#11 in sections 45 to 47; T0 to T3,
+2026-11-19 to 2026-11-24, only in MTR:
 ddl_wait, offload_params, offload_exec_errors, offload_now, offload_cast,
 offload_date_format, json_geometry). Since 2026-11-15 most of them are also in the MTR suite
 `storage/duckdb/mysql-test/duckdb` (its README maps tests to sections); the
@@ -37,7 +38,7 @@ plugin-load-add                = ha_duckdb.so
 loose-duckdb_memory_limit      = 1G
 loose-duckdb_threads           = 2
 # optional, these are the defaults:
-# loose-duckdb_executor_threads    = 4
+# loose-duckdb_executor_threads    = 0     (one per core)
 # loose-duckdb_executor_stack_size = 8M
 
 log_bin                  = binlog
@@ -84,8 +85,8 @@ $MYSQL < project_duckdb/duckdb_test_helpers.sql
 
 Commit speed: on the reference instance (HDD, btrfs, about 32 ms per fsync)
 each commit takes about 200 ms with `sync_binlog=1` and
-`innodb_flush_log_at_trx_commit=1`. For functional tests you may set both to
-0 and 2: `after_sync` is still called, so the applier is notified. Set them
+`innodb_flush_log_at_trx_commit=1`. For functional tests we may set them to
+0 and 2: `after_commit` is still called, so the applier is notified. Set them
 back to 1 for crash and restart tests (section 14 last case, section 16 cases
 6 and 7).
 
@@ -105,14 +106,16 @@ nm -D --defined-only plugin_output_directory/ha_duckdb.so | grep -ci duckdb_   #
 
 ```bash
 grep -i duckdb $ERRLOG | tail -5
-# expect: DuckDB repository: file=.../duckdb_data/repository.duckdb, created=yes|no, executor threads=4
+# expect: DuckDB repository: file=.../duckdb_data/repository.duckdb, created=yes|no, executor threads=<cores>
+#         (duckdb_executor_threads = 0, the default: one per core)
 ls -la $DATADIR/duckdb_data/        # repository.duckdb  (repository.duckdb.wal)  tmp/   (mode drwxr-x---)
 ```
 
 ```sql
 SHOW ENGINES;                               -- duckdb listed
-SHOW VARIABLES LIKE 'duckdb%';              -- 7 variables (25 on 2026-11-25)
-SHOW STATUS    LIKE 'duckdb%';              -- duckdb_enabled=ON, duckdb_lake_path, 3 executor counters
+SHOW VARIABLES LIKE 'duckdb%';              -- 30 variables (on 2026-12-17)
+SHOW STATUS    LIKE 'duckdb%';              -- 62 on 2026-12-17: duckdb_version, duckdb_enabled=ON,
+                                            -- duckdb_lake_path, executor, applier, offload and guard counters
 SELECT @@thread_stack;                      -- server default
 ```
 
@@ -120,16 +123,21 @@ SELECT @@thread_stack;                      -- server default
 
 ```sql
 SELECT NAME, THREAD_OS_ID FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
--- expect 4 rows thread/duckdb/executor
+-- expect <cores> rows thread/duckdb/executor (default 0: one per core) and
+-- 3 rows thread/duckdb/binlog_reader (the applier's reader, committer and
+-- refresh worker, DWL-11): the counts below include those 3
 
-SET GLOBAL duckdb_executor_threads = 6;     -- 6 rows
+SET GLOBAL duckdb_executor_threads = 6;     -- 6 executor rows (9 in all)
 SELECT COUNT(*) FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
-SET GLOBAL duckdb_executor_threads = 2;     -- 2 rows (idle threads exit)
+SET GLOBAL duckdb_executor_threads = 2;     -- 2 executor rows, 5 in all (idle threads exit)
 SELECT COUNT(*) FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
-SET GLOBAL duckdb_executor_threads = 0;     -- EXPECTED ERROR: wrong value
-SET GLOBAL duckdb_executor_threads = 999;   -- EXPECTED ERROR: wrong value (above cores)
+SET GLOBAL duckdb_executor_threads = 0;     -- ok: one per core again (<cores> + 3 rows)
+SELECT COUNT(*) FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
+SET GLOBAL duckdb_executor_threads = -1;    -- EXPECTED ERROR: wrong value (below 0)
+SET GLOBAL duckdb_executor_threads = 999;   -- EXPECTED ERROR: wrong value (above the number of cores;
+                                            -- on a machine with 999 cores or more, use cores + 1)
 SET GLOBAL duckdb_executor_stack_size = 16777216;   -- EXPECTED ERROR: read-only
-SET GLOBAL duckdb_executor_threads = 4;
+SET GLOBAL duckdb_executor_threads = DEFAULT;       -- 0, one per core
 ```
 
 ## 4. Runtime variables (DWL#2)
@@ -311,7 +319,8 @@ the state is `waiting for the binary log`).
 SHOW STATUS LIKE 'duckdb_apply%';
 -- duckdb_apply_reader_state = idle, reader_file/position = end of the binlog
 SELECT NAME FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
--- executor threads + thread/duckdb/binlog_reader
+-- executor threads + 3 rows thread/duckdb/binlog_reader (reader, committer,
+-- refresh worker; one row before DWL-11)
 
 UPDATE mill1 SET active = 1 - active WHERE id <= 10;   -- mill1 loaded
 SHOW STATUS LIKE 'duckdb_apply%';
@@ -548,22 +557,35 @@ covered by code review only.
 
 `log_error_verbosity = 3`. `mill1` classic, `mill6` retain_history, both
 loaded after the last gap; a classic `mill5` for the rename. After each
-statement wait until `duckdb_apply_reader_state` is `idle`, then check the
-counters and the error log.
+statement wait until `duckdb_apply_reader_state` is `idle` and
+`duckdb_apply_refresh_queue` is 0 (since DWL-11 11c-2 a rebuild runs on the
+applier's refresh worker, and `idle` does not cover it), or until the
+table's `INFORMATION_SCHEMA.DUCKDB_TABLES.STATE` is `LOADED`; then check the
+counters and the error log. With `duckdb_ddl_wait_refresh = ON` (default)
+the session's next statement waits for the refresh anyway.
+
+Since DWL-11 11d some column changes are applied to the copy in place
+(`duckdb_apply_ddl_in_place`) instead of a refresh. A copy loaded before
+11d has no recorded column definitions, so its first column change is a
+refresh: reload `mill1` first (`SECONDARY_UNLOAD`, `SECONDARY_LOAD`).
 
 ```sql
-SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';   -- refreshes R, renames N, failures F
+SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';   -- refreshes R, in_place P, renames N, failures F
 SELECT @@gtid_executed;                        -- note it
 
 -- 1. Index only: no refresh
-ALTER TABLE mill1 ADD INDEX i_tmp (active);    -- refreshes R
-ALTER TABLE mill1 DROP INDEX i_tmp;            -- refreshes R
+ALTER TABLE mill1 ADD INDEX i_tmp (active);    -- refreshes R, in_place P
+ALTER TABLE mill1 DROP INDEX i_tmp;            -- refreshes R, in_place P
 
--- 2. Column added with a default, then type change
+-- 2. Column added with a constant default: in place (DWL-11 11d); then a
+--    type change: a refresh, on the refresh worker
 ALTER TABLE mill1 ADD COLUMN extra INT DEFAULT 7;
--- log: "refreshed windmills_small.mill1 in the lake: <N> rows"
+-- log: "changed windmills_small.mill1 in place (1 column change) in <s> s"
+--      "DuckDB copy of windmills_small.mill1 changed in place after DDL";
+--      in_place P+1, refreshes R (unchanged)
+ALTER TABLE mill1 MODIFY extra BIGINT;
+-- log: "refreshed windmills_small.mill1 in the lake: <N> rows in <s> s"
 --      "DuckDB copy of windmills_small.mill1 refreshed after DDL"; refreshes R+1
-ALTER TABLE mill1 MODIFY extra BIGINT;          -- refreshes R+2
 UPDATE mill1 SET extra = 5000000000 WHERE id = 7;   -- applied (BIGINT value)
 
 -- 3. History table: column rename and type change, archived rows kept
@@ -636,7 +658,8 @@ SELECT @@gtid_executed;                            -- equal to the source's
 --    replica duckdb_apply_* counters move; DuckDB count = InnoDB count.
 -- 2. Replicated DDL (ALTER ... MODIFY v BIGINT, ADD COLUMN, TRUNCATE,
 --    RENAME TABLE): replication does not stop (SHOW REPLICA STATUS: no
---    error); the copy is refreshed (section 17 checks).
+--    error); the copy is refreshed, or changed in place for ADD COLUMN
+--    with a constant default (DWL-11 11d; section 17 checks).
 -- 3. Multi-threaded applier (replica_parallel_workers = 4, commit order on):
 --    same results as 1.
 -- 4. Errant GTIDs: after all the above, the replica's gtid_executed has no
@@ -660,8 +683,9 @@ SELECT @@gtid_executed;                            -- equal to the source's
 Helpers used for the run (compare OFF and FORCED on the replica after
 waiting for the replica and the reader):
 `WAIT_FOR_EXECUTED_GTID_SET('<source gtid_executed>', 300)`, then wait until
-`duckdb_apply_reader_state = 'idle'` and `duckdb_apply_reader_position` >=
-`SHOW BINARY LOG STATUS` position.
+`duckdb_apply_reader_state = 'idle'`, `duckdb_apply_refresh_queue = 0`
+(refreshes after DDL run on the refresh worker since DWL-11 11c-2) and
+`duckdb_apply_reader_position` >= `SHOW BINARY LOG STATUS` position.
 
 Notes from the 2026-11-15 run:
 
@@ -687,7 +711,8 @@ Notes from the 2026-11-15 run:
 SET GLOBAL super_read_only = ON;                  -- replica
 -- source: ALTER TABLE ... MODIFY / ADD COLUMN / RENAME / TRUNCATE on a
 -- classic and a history table, then DML
--- replica: duckdb_apply_ddl_refreshes moves, duckdb_apply_ddl_failures does
+-- replica: duckdb_apply_ddl_refreshes moves (duckdb_apply_ddl_in_place for an
+-- ADD COLUMN with a constant default, DWL-11 11d), duckdb_apply_ddl_failures does
 -- not; DuckDB = InnoDB; FULL keeps the archived rows; error log
 -- "refreshed ... after DDL"; gtid_executed has no new replica GTID.
 -- User statements still refused (1290): SECONDARY_UNLOAD, INSERT.
@@ -1288,6 +1313,7 @@ CREATE PROCEDURE ph() SELECT COUNT(*) FROM hist;
 DROP TABLE IF EXISTS hcopy;
 CREATE TABLE hcopy (id INT PRIMARY KEY, v INT);
 SELECT PLUGIN_NAME, PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME LIKE 'duckdb%';  -- duckdb, duckdb_guard ACTIVE
+                                                       -- (and DUCKDB_HISTORY_REQUESTS, DUCKDB_TABLES ACTIVE: 4 rows)
 
 SET SESSION use_secondary_engine = OFF, duckdb_history_scope = FULL;   -- must succeed
 SELECT @@session.duckdb_history_scope;                                    -- FULL
@@ -1323,9 +1349,26 @@ On any instance with loaded tables (MTR: `i_s_tables`):
 SELECT PLUGIN_NAME, PLUGIN_STATUS, PLUGIN_TYPE FROM information_schema.PLUGINS
  WHERE PLUGIN_NAME = 'DUCKDB_TABLES';                  -- ACTIVE, INFORMATION SCHEMA
 SELECT * FROM information_schema.DUCKDB_TABLES ORDER BY TABLE_SCHEMA, TABLE_NAME\G
--- one row per loaded table: STATE LOADED, RETAIN_HISTORY YES for history
+-- one row per table in the lake: STATE, RETAIN_HISTORY YES for history
 -- tables, PRIMARY_KEY, WEIGHT_COLUMNS (the _ci / latin1 columns, not
--- utf8mb4_bin), the load binlog file / position / GTID set.
+-- utf8mb4_bin), the load binlog file / position / GTID set, and since
+-- DWL-8 / DWL-11:
+--   REFRESH_ROWS_DONE, REFRESH_ROWS_TOTAL  while REFRESHING: rows copied so far
+--                                          and InnoDB's estimate; NULL otherwise
+--   HISTORY_UNDO_DAYS                      the table's history_undo_days (0: no undo)
+--   APPLY_LAG_SECONDS                      age of the oldest change of this table not
+--                                          yet in DuckDB (0: nothing pending); NULL when
+--                                          the applier is stopped or in error, or STALE
+--   APPLIED_ROWS                           rows the applier wrote in the copy since the
+--                                          server started (an UPDATE counts 2)
+-- STATE values:
+--   LOADED           kept current by the applier
+--   REFRESHING       its refresh after a DDL is queued or running on the refresh
+--                    worker: queries on it run on InnoDB (section 46)
+--   REFRESH_PENDING  a refresh waits for a later RENAME (section 17 case 4b)
+--   DIVERGED         duckdb_history_delete with force removed live rows: not
+--                    offloaded until SECONDARY_LOAD again
+--   STALE            kept, no longer updated (dropped history table, failed refresh)
 -- Compare with the tables having SECONDARY_LOAD="1":
 SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES
  WHERE CREATE_OPTIONS LIKE '%SECONDARY_LOAD="1"%' ORDER BY 1, 2;

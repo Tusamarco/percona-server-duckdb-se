@@ -9,7 +9,7 @@ plugin (`ha_duckdb.so`), built from this source tree.
 |---|---|
 | `Dockerfile` | Two stages: `build` compiles Percona Server with `-DWITH_DUCKDB=ON`; the runtime stage holds only the installed server, clients and plugin. |
 | `Dockerfile.dockerignore` | What is left out of the build context (`.git`, build files). |
-| `my.cnf` | Defaults, installed as `/etc/my.cnf`: fixed settings and every `duckdb_*` variable; includes `/etc/mysql/auto.d` (sizing) and `/etc/mysql/conf.d` (yours). |
+| `my.cnf` | Defaults, installed as `/etc/my.cnf`: fixed settings and every `duckdb_*` variable (30); includes `/etc/mysql/auto.d` (sizing) and `/etc/mysql/conf.d` (yours). |
 | `docker-entrypoint.sh` | Every start: sizes InnoDB and DuckDB from the container's limits. First start: initializes the data directory, creates the accounts, runs `/docker-entrypoint-initdb.d`. Then starts mysqld. |
 
 Contents:
@@ -194,7 +194,7 @@ repository: file=/var/lib/mysql/duckdb_data/repository.duckdb, created=yes
   the plugin, build on the host (`project_duckdb/HOWTO.md`, section 1) and
   use the image for releases.
 - **Tags**: tag by version and commit, for example
-  `-t percona-server-duckdb:9.7.2-$(git rev-parse --short=12 HEAD)` and
+  `-t percona-server-duckdb:9.7.4-$(git rev-parse --short=12 HEAD)` and
   `-t percona-server-duckdb:9.7`.
 - **Moving the image** to a machine without the source:
   ```bash
@@ -323,7 +323,8 @@ Notes:
 
 ## 10. What was tested, known gaps
 
-Tested on 2026-11-28 with podman, with the runtime stage built from the
+Tested on 2026-11-28, before DWL-10 and DWL-11 and before DuckDB v2.0.1
+(not tested again since), with podman, with the runtime stage built from the
 binaries of an existing release build instead of the build stage: first
 start with a root password, a database and an account; login over TCP;
 `SECONDARY_LOAD`, a change through the binary log and an offloaded query;

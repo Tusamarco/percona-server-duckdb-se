@@ -1,6 +1,6 @@
 # DWL#11: Apply throughput, lag targets and refresh after DDL
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: done 2026-12-16, merged into `duckdb-beta` 2026-12-17 (created 2026-11-28; lag targets left to the beta users' workloads) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 

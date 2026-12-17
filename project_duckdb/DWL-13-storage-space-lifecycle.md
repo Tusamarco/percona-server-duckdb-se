@@ -50,8 +50,8 @@ measure). The lake size is not exposed.
 
 Measurements first. Free space and block counts from DuckDB's
 `pragma_database_size()`; per-table size from `duckdb_tables()` /
-storage info. Compaction: `COPY FROM DATABASE` into a new file (the
-mechanism of the DuckLake migration), verified by row counts, swapped at
+storage info. Compaction: `COPY FROM DATABASE` into a new file (as the
+former DuckLake migration did, removed 2026-12-17), verified by row counts, swapped at
 open.
 
 ## Low Level Design
