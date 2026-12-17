@@ -47,6 +47,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `guard` | FULL scope guard, UPDATE / DELETE / TRUNCATE under FULL stopped (34); a query DuckDB cannot run (`GET_LOCK`) refused, a window function run (2026-12-04) |
 | `apply_reader_position` | The reader position inside a reading pass (debug point `duckdb_hold_reader_after_trx`): not behind the applied position (2026-12-07, found on a 64-thread TPC-C run) |
 | `i_s_tables` | INFORMATION_SCHEMA.DUCKDB_TABLES: states, RENAME, stale history copy, unload, PROCESS privilege, lake closed (35) |
+| `lake_ducklake_refused` | A DuckLake lake of a version before 2026-11-25, never migrated: start refused with the upgrade path through the tag `duckdb-ducklake-migration`, files untouched (DuckLake removed 2026-12-17) |
 | `super_read_only` | refresh after DDL and a column change in place with `super_read_only=ON` (a replica), user statements refused (18) |
 | `cached_tables` | cached secondary tables across unload / reload, duckdb_enable, DROP (27) |
 | `decimal_overflow` | DECIMAL results declared above 38 digits: run first, FALLBACK / ROUND / ERROR, ON and FORCED |

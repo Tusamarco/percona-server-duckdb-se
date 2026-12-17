@@ -81,7 +81,7 @@ cmake "$SRC" \
 
 | CMake option | Meaning |
 |---|---|
-| `WITH_DUCKDB=ON` | Builds DuckDB, DuckLake, CRoaring and the plugin. Without it nothing DuckDB-related is built. |
+| `WITH_DUCKDB=ON` | Builds DuckDB, CRoaring and the plugin. Without it nothing DuckDB-related is built. |
 | `CMAKE_BUILD_TYPE` | `RelWithDebInfo` or `Release` for speed; `Debug` for development (much slower queries and loads). |
 | `DUCKDB_BUILD_TYPE` | Optional: build type of DuckDB alone (default: the server's). |
 | `WITH_UNIT_TESTS=ON` | Also builds the plugin's unit tests `duckdb_apply-t`. |
@@ -1429,12 +1429,6 @@ SET GLOBAL duckdb_enable = ON;
 `<datadir>/duckdb_data`). The lake directory. Not the datadir itself, not
 inside a schema directory, not world-writable.
 
-**`duckdb_lake_relocate`** (global, dynamic, default ON). The lake file
-stores no path, so a moved or restored lake simply opens. The variable
-matters only when a DuckLake lake of an earlier version is migrated at
-startup and its catalog stores another data path: ON reads its files from
-`duckdb_data_path`, OFF refuses (HOWTO.md section 2).
-
 **`duckdb_memory_limit`** (global, dynamic, mandatory, at least 256M).
 Memory DuckDB may use. Changes apply at once.
 
@@ -1717,8 +1711,9 @@ grep -i -E "duckdb|plugin" "$BASE/error.log" | tail -20
 Common causes: `duckdb_memory_limit` or `duckdb_threads` missing ("is not
 set ... Plugin not loaded"); `plugin-dir` or the `.so` link wrong; a
 `duckdb_*` option without `loose-` while the plugin is missing (the server
-does not start); `duckdb_encryption=ON`; a DuckLake lake of an earlier version, moved, and
-migrated with `duckdb_lake_relocate=OFF`.
+does not start); `duckdb_encryption=ON`; a DuckLake lake of a version
+before 2026-11-25 (`catalog.ducklake`): start once with the tag
+`duckdb-ducklake-migration` to migrate it (HOWTO.md section 2).
 
 ### 12.2 SECONDARY_LOAD is refused
 

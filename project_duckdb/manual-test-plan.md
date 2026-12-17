@@ -293,6 +293,7 @@ session 2; session 2 returns only after the load ends.
 | Inside a schema dir | `loose-duckdb_data_path=<datadir>/windmills_small/x` | `inside a directory of the datadir`, not loaded |
 | World-writable | `chmod o+w $DATADIR/duckdb_data`, restart | `is world-writable`, not loaded (then `chmod o-w`) |
 | Lost catalog (DuckLake lake of an earlier version, since 2026-11-25) | stop server, `repository.duckdb` and `catalog.ducklake` absent, a non-empty `data/` in the lake directory, start | `the DuckDB lake ... does not exist and the DuckLake catalog ... is missing, but .../data contains files`, not loaded |
+| DuckLake lake never migrated (since 2026-12-17) | stop server, `repository.duckdb` absent, a `catalog.ducklake` in the lake directory, start | `... is a DuckLake lake of a version before 2026-11-25, which this version cannot read: start once with a version up to the tag duckdb-ducklake-migration ...`, not loaded, the files untouched (MTR `lake_ducklake_refused`) |
 | Restart keeps tables | normal restart | `ALTER TABLE mill1 SECONDARY_LOAD` gives "already in the lake": the registry survived |
 | Startup abort after the binlog opens | a socket path longer than 107 characters (or a port in use) | `Aborting`, then `Shutdown complete`; no `got signal` (the reader stops at `BFN_BINLOG_END`) |
 | Pending batch at shutdown | `duckdb_apply_batch_max_delay_ms=60000`, one INSERT on a loaded table, wait for `transactions_read` to move, `mysqladmin shutdown` | after the start: `duckdb_applied_position` is after the INSERT and `duckdb_apply_transactions_read` stays 0 (committed during the shutdown, not read again) |
@@ -1207,7 +1208,7 @@ SHOW GLOBAL STATUS LIKE 'duckdb_offload_queries';            -- +1 (cost below t
 SET SESSION duckdb_offload_min_rows = 0;                     -- the same query stays on InnoDB
 ```
 
-## 31. Moving the lake, duckdb_lake_relocate (DWL#2, 2026-11-14)
+## 31. Moving the lake (DWL#2, 2026-11-14)
 
 On a throwaway instance (stop it first; paths are examples):
 
@@ -1216,18 +1217,12 @@ mv /path/inst /path/inst_moved
 sed -i "s|/path/inst|/path/inst_moved|g" /path/inst_moved/my.cnf /path/inst_moved/logs/binlog.index
 mysqld --defaults-file=/path/inst_moved/my.cnf &
 # since 2026-11-25 (native repository.duckdb, it stores no path): the lake opens, no move is logged,
-# queries in DuckDB give the same results, with relocate ON or OFF
+# queries in DuckDB give the same results
 ```
 
-Since 2026-11-25 `duckdb_lake_relocate` matters only when a moved DuckLake lake
-of an earlier version is migrated: copy such a lake (`catalog.ducklake`,
-`data/`) to another path, start there with ON: the warning `DuckDB lake
-migrated from DuckLake to ...: N tables, M rows checked` and the same results;
-with `--loose-duckdb-lake-relocate=OFF`: `cannot attach the DuckLake lake ...
-(it was moved: with duckdb_lake_relocate=ON it is read from
-duckdb_data_path)`, plugin not loaded. The 2026-11-14 expectations (the
-`DuckDB lake moved` line, a missing Parquet file refused) were for the DuckLake
-storage.
+`duckdb_lake_relocate` (for moved DuckLake lakes being migrated) was
+removed with DuckLake on 2026-12-17; migrating such a lake is done with the
+tag `duckdb-ducklake-migration` (HOWTO.md section 2).
 
 ## 32. Weight strings, storage (DWL#6 step A1, 2026-11-14)
 

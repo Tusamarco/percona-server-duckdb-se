@@ -13,8 +13,9 @@ standard as the server (C++23, `CMAKE_CXX_STANDARD` in the top-level CMakeLists.
 headers that the plugin (DWL#2) links into `ha_duckdb.so`.
 
 (2026-11-25: storage moved to a native DuckDB file, `repository.duckdb`; design
-document, Storage. The DuckLake extension and CRoaring are still built, now
-only to migrate a DuckLake lake of an earlier version.)
+document, Storage. The DuckLake extension was then built only to migrate a
+DuckLake lake of an earlier version, and was removed on 2026-12-17; the
+versions up to the tag `duckdb-ducklake-migration` still migrate.)
 
 ### UPSTREAM SOURCES
 

@@ -15,7 +15,7 @@
 #
 # Waits until the binlog applier has read and committed everything in the
 # binary log (state idle at the current end), so that DuckDB has every change
-# made so far. A debug build can need seconds for one DuckLake commit, longer
+# made so far. A debug build can need seconds for one DuckDB commit, longer
 # than the freshness wait of an offloaded query (duckdb_offload_wait_applied).
 --disable_query_log
 # The check reads performance_schema: never in the secondary engine.
