@@ -1,6 +1,6 @@
 # DWL#10: Crash safety and consistency check
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28; requirements 4-7 added 2026-12-11) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: done, merged into `duckdb-beta` 2026-12-13 (created 2026-11-28; requirements 4-7 added 2026-12-11); still to run: hours of the crash loop on a release build — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -222,7 +222,10 @@ next start.
 MTR `applier_lag` (debug build, the reader held) and `applier_gap` (a
 binary log purged before it was read: the applier stops and names the
 table, queries run on InnoDB, the documented recovery gives a copy equal
-to InnoDB).
+to InnoDB). Since 2026-12-15 (DWL-11 bug fix) a running applier keeps the
+server from purging the binary logs it needs, so `applier_gap` purges with
+the applier off (`duckdb_enable = OFF`) instead of held; `applier_purge`
+checks the protection.
 
 Bug found and fixed (read your own writes): the first time a connection
 ran a query in DuckDB, `freshness_target()` registered it with an empty

@@ -13,9 +13,11 @@ without losing the copies, and what happens with the server version.
 
 ### CURRENT STATE
 
-DuckDB v2.0.1 is pinned as a submodule (since 2026-12-13; v2.0.0 before). Pins are checked at every merge into `duckdb-beta`; DuckLake stays at 55cc50cf for the migration (design doc, Build). The
-repository file uses DuckDB's storage format; a one-time migration from
-DuckLake exists (2026-11-25). There is no version stamp of the plugin's
+DuckDB v2.0.1 is pinned as a submodule (since 2026-12-13; v2.0.0 before). Pins are checked at every merge into `duckdb-beta`. The
+repository file uses DuckDB's storage format. The one-time migration from
+DuckLake (2026-11-25) was removed with DuckLake on 2026-12-17: the first
+upgrade path, start once with the tag `duckdb-ducklake-migration`, then
+upgrade (HOWTO section 2). There is no version stamp of the plugin's
 own schema (`lake.__mysql`) and no upgrade procedure.
 
 ## Requirements

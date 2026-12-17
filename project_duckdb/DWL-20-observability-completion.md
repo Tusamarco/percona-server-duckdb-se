@@ -18,15 +18,18 @@ Status variables (lag in seconds and bytes, state code, memory, spill,
 offloaded query time, executor and query slots), Performance Schema
 stages with progress, `INFORMATION_SCHEMA.DUCKDB_TABLES`, a PMM / Grafana
 dashboard and custom queries (2026-11-20, extended 2026-11-28; not yet
-checked on a live PMM). Missing: lag per table, aggregated refusal
-reasons (only `duckdb_offload_last_refusal`), repository size, time split
-between decode and commit in the applier.
+checked on a live PMM). Since DWL#11: the applier's time split into
+reading, writing, committing and refreshing (`duckdb_apply_time_*_us`,
+11a) and lag and rows applied per table in `DUCKDB_TABLES`
+(`APPLY_LAG_SECONDS`, `APPLIED_ROWS`, 11f). Missing: aggregated refusal
+reasons (only `duckdb_offload_last_refusal`), repository size.
 
 ## Requirements
 
 1. Refusal reasons aggregated: an I_S or Performance Schema table with a
    count per reason code (and the last example query digest).
-2. Apply lag per table and changes applied per table.
+2. Apply lag per table and changes applied per table. **Done in DWL#11
+   11f (2026-12-16)**: `DUCKDB_TABLES.APPLY_LAG_SECONDS`, `APPLIED_ROWS`.
 3. Repository size, free space, size per copy (DWL#13).
 4. Applier time split: reading, decoding, DuckDB commit.
 5. The PMM dashboard checked on a live PMM; alert rules shipped.

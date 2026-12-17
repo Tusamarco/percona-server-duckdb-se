@@ -14,7 +14,7 @@ stage usable on its own.
    done            done             ◀ we are here       next              GA          beyond GA
 ```
 
-Status on 2026-12-13. "Done" refers to the `duckdb-beta` branch, where work
+Status on 2026-12-17. "Done" refers to the `duckdb-beta` branch, where work
 is integrated after its tests; `9.7-duckdb`, the main line, holds the proof
 of concept on Percona Server 9.7.4 and receives the beta when it is
 consolidated. Each line below names the worklog (DWL) that holds the
@@ -57,7 +57,14 @@ Real-world SQL, real workloads, and the confidence that nothing is lost.
 - Done: crash safety proven: kill tests at every step, a consistency
   check (`duckdb_check_copy`), a crash loop users can run themselves
   (DWL#10)
-- Next: apply throughput: the copy keeps up with heavy writes (DWL#11)
+- Done: apply throughput (DWL#11): reading without copies, reading
+  beside committing, batches that grow with the backlog, refreshes after
+  DDL beside the applier and in place, lag per table
+- Done: a lighter build: DuckLake and CRoaring removed (2026-12-17);
+  Parquet stays through DuckDB's own extension, and lakes of the first
+  versions migrate through the tag `duckdb-ducklake-migration`
+- Next: the motorcycle below, starting with resource governance
+  (DWL#12)
 
 ## 🏍️ Motorcycle: fast and safe in traffic (planned, Beta complete)
 
@@ -92,6 +99,8 @@ Where the engine can race.
 
 - Vector search in the copy: similarity search with filters and over
   history, portable to Oracle MySQL (DWL#25, proposal)
-- Parallel apply for the heaviest write loads (DWL#11, later phase)
+- Parallel apply for the heaviest write loads (closed in DWL#11 as not
+  needed: reading is no longer the limit; to reconsider if commits get
+  cheaper, DWL#12)
 - Indexes in DuckDB where measurements ask for them (DWL#24)
 - MySQL 8.4 LTS (DWL#16, if chosen)
