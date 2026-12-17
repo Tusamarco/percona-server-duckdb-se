@@ -1,6 +1,6 @@
 # DWL#9: SQL coverage extension
 
-Affects: Percona Server 9.7 — Status: in progress (created 2026-11-28; item 2: design note 2026-11-30, steps 2a LIKE and 2b string expressions done 2026-12-01, 2c DISTINCT and set operations, 2d INSTR / LOCATE 2026-12-04, item 2 complete; branch duckdb-beta-dwl9) — Target: Beta (high priority items), GA (the rest)
+Affects: Percona Server 9.7 — Status: Beta items done, merged into `duckdb-beta` 2026-12-11; GA items (7 to 12) open (created 2026-11-28; item list and dates: `worklog-index.md`) — Target: Beta (high priority items), GA (the rest)
 
 Copyright (c) 2026-present, Marco Tusa.
 

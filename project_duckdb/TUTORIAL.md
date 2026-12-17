@@ -3,7 +3,7 @@
 Copyright (c) 2026-present, Marco Tusa.
 
 A step by step guide to the DuckDB secondary engine plugin of Percona
-Server 9.7 (branch `9.7-duckdb`): build it, start a server with it, create
+Server 9.7 (beta, branch `duckdb-beta`, as on 2026-12-17): build it, start a server with it, create
 tables with and without history, query them on InnoDB and on DuckDB, delete
 with and without archiving, archive whole partitions, then every variable,
 every status variable, how to debug, and what the plugin can and cannot do.
@@ -65,7 +65,7 @@ m() { "$BUILD/runtime_output_directory/mysql" -S "$BASE/mysql.sock" -uroot "$@";
 
 ```bash
 cd "$SRC"
-git submodule update --init --recursive
+git submodule update --init extra/duckdb/duckdb   # DuckDB, the only one the plugin needs
 ```
 
 ### 1.3 Configure
@@ -105,7 +105,7 @@ cmake --build . --target duckdb duckdb_apply-t -j "$(nproc)"
 ```bash
 cd "$BUILD"
 ls -l plugin_output_directory/ha_duckdb.so            # the plugin library
-./runtime_output_directory/duckdb_apply-t | tail -1   # [  PASSED  ] 42 tests.
+./runtime_output_directory/duckdb_apply-t | tail -1   # [  PASSED  ] 51 tests.
 ```
 
 The test suite (optional, long): see `storage/duckdb/mysql-test/duckdb/README.md`.
@@ -200,17 +200,20 @@ m -e "SHOW GLOBAL STATUS LIKE 'duckdb_enabled'; SHOW GLOBAL STATUS LIKE 'duckdb_
 grep -i duckdb "$BASE/error.log" | tail -5
 ```
 
-Expected: `duckdb` (STORAGE ENGINE), `duckdb_guard` (AUDIT) and
-`DUCKDB_TABLES` (INFORMATION SCHEMA) ACTIVE; `duckdb_enabled` ON; the error
-log shows the lake path and `binlog reader started`.
+Expected: `duckdb` (STORAGE ENGINE), `duckdb_guard` (AUDIT),
+`DUCKDB_TABLES` and `DUCKDB_HISTORY_REQUESTS` (INFORMATION SCHEMA) ACTIVE;
+`duckdb_enabled` ON; the error log shows `DuckDB repository:
+file=.../repository.duckdb, created=yes, executor threads=N` and `binlog
+reader started`.
 
-The three plugins in the library:
+The four plugins in the library:
 
 | Plugin | What it is |
 |---|---|
 | `duckdb` | The secondary engine: copies, applier, query offload. |
 | `duckdb_guard` | Audit plugin: keeps queries on history tables under `duckdb_history_scope=FULL` in DuckDB (section 6). |
 | `DUCKDB_TABLES` | The table `INFORMATION_SCHEMA.DUCKDB_TABLES` (section 11). |
+| `DUCKDB_HISTORY_REQUESTS` | The table `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`: history maintenance requests (section 7). |
 
 The lake (where DuckDB keeps the copies) is the directory
 `duckdb_data_path`: one native DuckDB database file, `repository.duckdb` (with its
@@ -314,8 +317,11 @@ plugin can translate it exactly, and one of these holds:
   rows (default 1,000,000) by a full scan, full index scan or non-unique
   index lookup.
 
-The table has 300,000 rows, below the default `duckdb_offload_min_rows`.
-Lower it (or the cost threshold) for this session:
+The table has 300,000 rows, below the default `duckdb_offload_min_rows`,
+but the query below reads all of them: MySQL's cost estimate (about
+303,000) is above the threshold, so it runs in DuckDB with the defaults
+too. Lowering `duckdb_offload_min_rows` matters for cheaper plans, such as
+the full scan of section 4.5 (cheaper only because it groups by an integer):
 
 ```sql
 SET SESSION use_secondary_engine = ON;
@@ -871,7 +877,7 @@ FROM imports GROUP BY month ORDER BY month LIMIT 3;
 -- 2024-01 44639 2218248.00, 2024-02 41760 2085432.00, 2024-03 44640 2239848.00
 
 SELECT COUNT(*) AS n, COUNT(STR_TO_DATE(raw_date, '%d/%m/%Y')) AS parsed FROM imports;
--- 300000 300000, 300 warnings 1292 "Truncated incorrect datetime value"
+-- 300000 300000, 300 warnings 1292 "Truncated incorrect date value"
 --   (the ' x' after the date is ignored, as MySQL does)
 SET SESSION use_secondary_engine = ON;
 DROP TABLE imports;
@@ -880,7 +886,8 @@ DROP TABLE imports;
 `'1/1/2024'` matches `%d/%m/%Y` (one digit is enough, as in MySQL). The
 grouped query takes 0.15 s in DuckDB against 0.46 s on InnoDB (release
 build, 2026-12-07); on InnoDB it raises 600 warnings, as MySQL evaluates
-the grouped expression twice per row, from DuckDB 300.
+the grouped expression twice per row, and in DuckDB 600 as well (checked
+2026-12-17).
 
 ### 4.11 GROUP_CONCAT, BIT and statistical aggregates
 
@@ -943,7 +950,7 @@ FROM orders GROUP BY region, status WITH ROLLUP;
 -- west   NULL      75000   3757500.00  1
 -- NULL   NULL     300000  14985000.00  3    (grand total)
 
-SELECT IF(GROUPING(region) = 1, 'all regions', region) AS region,
+SELECT IF(GROUPING(region) = 1, 'all regions', region) AS region_label,
        SUM(amount) AS total
 FROM orders GROUP BY region WITH ROLLUP;
 -- east 3750000.00, north 3735000.00, south 3742500.00, west 3757500.00,
@@ -1028,9 +1035,13 @@ have to wait for it yourself:
 
 - After your own DML, a query that runs in DuckDB first waits until your
   last commit is in the copy (`duckdb_offload_wait_applied`, section 10).
-- After a DDL on a table with a copy (ALTER, RENAME, partition changes ...)
-  the applier reloads the copy, which takes as long as a SECONDARY_LOAD.
-  Your **next statement** waits until that is done
+- After a DDL on a table with a copy, the applier follows it. RENAME, and
+  column changes that keep the stored rows (ADD COLUMN with a constant
+  default, DROP COLUMN, RENAME COLUMN, MODIFY with the same type), change
+  the copy in place, in moments. Other DDL (a new type, TRUNCATE, DROP
+  PARTITION ...) reloads the copy on the applier's refresh worker, which
+  takes as long as a SECONDARY_LOAD; the other tables keep being applied.
+  Your **next statement** waits until the copy is ready
   (`duckdb_ddl_wait_refresh`, section 10); the DDL itself returns at once.
 
 While a statement waits, another session sees what for:
@@ -1094,7 +1105,7 @@ GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
 ```sql
 DELETE FROM readings WHERE id <= 100;
 
-SET SESSION duckdb_history_scope = FULL;
+SET SESSION use_secondary_engine = ON, duckdb_history_scope = FULL;
 SELECT COUNT(*) FROM readings;          -- 99900: deleted rows are not kept
 SET SESSION duckdb_history_scope = LIVE;
 ```
@@ -1292,11 +1303,13 @@ ALTER TABLE sales DROP PARTITION p_oldest;
 
 Notes:
 
-- Each partition DDL (DROP, ADD, REORGANIZE) refreshes the copy: the live
-  rows are loaded again from InnoDB and the archived rows are kept. On a
-  large table this takes as long as a SECONDARY_LOAD; it runs on the
-  applier's refresh worker, so the changes of the other tables keep being
-  applied meanwhile.
+- DROP PARTITION and TRUNCATE PARTITION refresh the copy: the live rows
+  are loaded again from InnoDB and the archived rows are kept. On a large
+  table this takes as long as a SECONDARY_LOAD; it runs on the applier's
+  refresh worker, so the changes of the other tables keep being applied
+  meanwhile. ADD, REORGANIZE and COALESCE PARTITION move rows between
+  partitions without changing them: the copy has no partitions, so it
+  stays as it is (`duckdb_apply_ddl_refreshes` does not move).
 - For a very large partition, purge it in chunks (several tagged DELETE
   transactions with `LIMIT`) to keep transactions small; the applier applies
   a transaction larger than `duckdb_apply_batch_max_rows` in pieces anyway.
@@ -1309,15 +1322,20 @@ Notes:
 
 ```sql
 ALTER TABLE orders ADD COLUMN channel VARCHAR(10) NOT NULL DEFAULT 'web';
+SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place';   -- 1: changed in place, no reload
 RENAME TABLE orders TO orders2;       -- waits until the copy has the new column
 SELECT TABLE_NAME, STATE FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'tut';
 RENAME TABLE orders2 TO orders;
 ```
 
-DDL never blocks: the applier refreshes the copy from InnoDB after column
-changes, TRUNCATE and partition DDL (history tables keep their archived
-rows, converted to the new column types), follows RENAME TABLE, and ignores
-what does not change the data (indexes, comments). A copy that cannot
+DDL never blocks: the applier follows RENAME TABLE, changes the copy in
+place for column changes that keep the stored rows (ADD COLUMN with a
+constant default as above, DROP COLUMN, RENAME COLUMN, MODIFY / CHANGE with
+the same type), and reloads it from InnoDB on its refresh worker after
+other column changes, TRUNCATE, DROP / TRUNCATE PARTITION (history tables
+keep their archived rows, converted to the new column types); the other
+tables keep being applied meanwhile. It ignores what does not change the
+data (indexes, comments, ADD / REORGANIZE PARTITION). A copy that cannot
 follow is marked `STALE` (shown in `DUCKDB_TABLES`, reason in the error
 log); queries then run on InnoDB.
 
@@ -1385,10 +1403,16 @@ SELECT COUNT(*) FROM information_schema.DUCKDB_TABLES
 first, then drop:
 
 ```sql
+CREATE TABLE gone_h (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO gone_h VALUES (1, 10), (2, 20);
+ALTER TABLE gone_h SECONDARY_LOAD;
 SET SESSION duckdb_unload_history_confirm = ON;
-ALTER TABLE some_history_table SECONDARY_UNLOAD;   -- copy and archived rows deleted
+ALTER TABLE gone_h SECONDARY_UNLOAD;   -- copy and archived rows deleted
 SET SESSION duckdb_unload_history_confirm = OFF;
-DROP TABLE some_history_table;
+DROP TABLE gone_h;
+SELECT COUNT(*) FROM information_schema.DUCKDB_TABLES
+ WHERE TABLE_SCHEMA = 'tut' AND TABLE_NAME = 'gone_h';     -- 0: nothing left
 ```
 
 **Any other stale copy** is removed the same way, with
@@ -1443,13 +1467,30 @@ cores). DuckDB's own worker threads for one query.
 SET GLOBAL duckdb_threads = 4;
 ```
 
-**`duckdb_executor_threads`** (global, dynamic, default 4). Threads that run
-DuckDB calls (loads, queries, applier commits): at most this many DuckDB
-operations at the same time; others wait in a queue
-(`duckdb_executor_queue_length`).
+**`duckdb_executor_threads`** (global, dynamic, default 0 = one per core).
+Threads that run DuckDB calls (loads, queries, applier commits): at most
+this many DuckDB operations at the same time; others wait in a queue
+(`duckdb_executor_queue_length`). Above the number of cores: lowered with a
+warning at startup, refused by `SET GLOBAL`.
 
 **`duckdb_executor_stack_size`** (global, my.cnf only, default 8M, 2M to
 64M). Stack of those threads.
+
+**`duckdb_max_concurrent_queries`** (global, dynamic, default 0 =
+max(2, cores / 4)). Offloaded queries that compute in DuckDB at the same
+time; the others wait for a slot (SHOW PROCESSLIST: `Waiting for a DuckDB
+query slot`; `duckdb_query_slot_waits`). KILL QUERY and
+`max_execution_time` end the wait; EXPLAIN takes no slot.
+
+```sql
+SHOW GLOBAL VARIABLES LIKE 'duckdb_max_concurrent_queries';
+SHOW GLOBAL STATUS LIKE 'duckdb_quer%';   -- duckdb_queries_running, duckdb_query_slot_waits, _wait_us
+```
+
+**`duckdb_tmp_path`** (global, my.cnf only, default empty =
+`<duckdb_data_path>/tmp`). Where DuckDB spills large sorts, joins and
+aggregates. Same location checks as `duckdb_data_path`; leftover spill
+files are removed at startup.
 
 **`duckdb_encryption`** (global, my.cnf only, default OFF). Not supported in
 this version: ON keeps the plugin from loading.
@@ -1509,21 +1550,21 @@ SET SESSION duckdb_decimal_overflow = ROUND;
 SET SESSION duckdb_decimal_overflow = DEFAULT;
 ```
 
-**`duckdb_offload_wait_applied`** (session or `SET_VAR` hint, default ON).
+**`duckdb_offload_wait_applied`** (session, global or `SET_VAR` hint, default ON).
 Before a query
 runs in DuckDB, wait until the applier has applied this connection's last
 commit (at most `duckdb_offload_wait_timeout_ms`; after that the query runs
 on InnoDB). OFF: a query may miss a commit made less than about a second
 before.
 
-**`duckdb_offload_wait_timeout_ms`** (session or `SET_VAR` hint, default
+**`duckdb_offload_wait_timeout_ms`** (session, global or `SET_VAR` hint, default
 5000, 0 to 3600000). How long that wait lasts, in milliseconds.
 
 ```sql
 SELECT /*+ SET_VAR(duckdb_offload_wait_timeout_ms = 20000) */ COUNT(*) FROM orders;
 ```
 
-**`duckdb_ddl_wait_refresh`** (session or global, default ON). After a
+**`duckdb_ddl_wait_refresh`** (session, global or `SET_VAR` hint, default ON). After a
 DDL on a table with a copy, your next statement waits until the applier
 has reloaded the copy (section 5.1), so it sees the copy in DuckDB. Turn it
 off before a series of DDL statements:
@@ -1534,7 +1575,7 @@ SET SESSION duckdb_ddl_wait_refresh = OFF;
 SET SESSION duckdb_ddl_wait_refresh = ON;
 ```
 
-**`duckdb_ddl_wait_refresh_timeout`** (session or global, default 0 = no
+**`duckdb_ddl_wait_refresh_timeout`** (session, global or `SET_VAR` hint, default 0 = no
 limit). The longest wait, in seconds. A timeout or `KILL QUERY` stops only
 the wait: the DDL is committed and the copy is still reloaded; meanwhile
 queries on the table run on InnoDB.
@@ -1548,8 +1589,8 @@ collation). STRICT: such queries run on InnoDB, so results match
 InnoDB's bytes (section 4.7).
 
 ```sql
-SELECT /*+ SET_VAR(duckdb_grouped_spelling = STRICT) */ city, COUNT(*)
-  FROM customers c JOIN vip v ON v.name = c.name GROUP BY city;
+SELECT /*+ SET_VAR(duckdb_grouped_spelling = STRICT) */ region, COUNT(*)
+  FROM orders GROUP BY region ORDER BY region;   -- one spelling per region: DuckDB
 ```
 
 **`duckdb_offload_float_aggregates`** (session, global or `SET_VAR` hint,
@@ -1574,7 +1615,7 @@ FORCED; section 4) and **`secondary_engine_cost_threshold`** (default
 
 ### History copies
 
-**`duckdb_unload_history_confirm`** (session, default OFF). Must be ON to
+**`duckdb_unload_history_confirm`** (session or global, default OFF). Must be ON to
 unload a history copy or discard a stale history copy (the archived rows
 are deleted).
 
@@ -1584,7 +1625,7 @@ table, or after a refresh that failed), whether the MySQL table still exists
 or not. A history copy needs `duckdb_unload_history_confirm = ON`. Reads
 back as empty. Example in section 9.3.
 
-**`duckdb_history_check_only`** (session, default OFF). ON: SECONDARY_LOAD
+**`duckdb_history_check_only`** (session or global, default OFF). ON: SECONDARY_LOAD
 of a history table only checks whether it can take over an existing
 history copy (reattach, resync, adopt) and ends with an error that gives
 the result; nothing is loaded.
@@ -1593,6 +1634,24 @@ the result; nothing is loaded.
 SET SESSION duckdb_history_check_only = ON;
 ALTER TABLE readings SECONDARY_LOAD;    -- error with the check result
 SET SESSION duckdb_history_check_only = OFF;
+```
+
+**`duckdb_history_undo`** (session or global, default ON). OFF: this
+session's history requests (`duckdb_history_delete` / `_update`, section
+7.3) keep no undo, even on a table with `history_undo_days` (legal
+erasure: the data must really go). The bypass is recorded in
+`DUCKDB_HISTORY_REQUESTS` and the error log.
+
+**`duckdb_history_undo_max_retention_days`** (global, dynamic, default 1,
+1 to 3650). Upper limit of the `history_undo_days` table attribute: how
+many days a history request can be undone.
+
+**`duckdb_history_request_wait_timeout`** (session or global, default 300
+seconds, 0 = no limit). How long `duckdb_history_delete` / `_update` wait
+for the applier.
+
+```sql
+SHOW VARIABLES LIKE 'duckdb_history_%';
 ```
 
 ### Server variables the plugin requires
@@ -1630,12 +1689,15 @@ Counters restart at 0 when the server starts.
 | `duckdb_executor_threads_busy` | Executor threads running a DuckDB call now. | up to `duckdb_executor_threads` |
 | `duckdb_executor_queue_length` | Calls waiting for a thread. | 0; often above 0: raise `duckdb_executor_threads` |
 | `duckdb_executor_tasks` | Calls run since start. | grows |
+| `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited more than 1 ms for an executor thread, and their total wait. | low |
+| `duckdb_queries_running` | Offloaded queries holding a query slot now. | up to `duckdb_max_concurrent_queries` |
+| `duckdb_query_slot_waits` / `duckdb_query_slot_wait_us` | Queries that waited for a slot, and their total wait. | low |
 
 ### Applier
 
 | Variable | Meaning | Normal |
 |---|---|---|
-| `duckdb_apply_reader_state` | `idle` (all applied), `reading`, `waiting to commit` (a batch waits for its delay), `committing`, `refreshing db.t` (a refresh after DDL), `error: <reason>`. | `idle` most of the time |
+| `duckdb_apply_reader_state` | `idle` (all applied), `reading`, `waiting to commit` (a batch waits for its delay), `committing`, `refreshing db.t` (a change in place), `error: <reason>`, `stopped` (`duckdb_enable = OFF`). Reloads after DDL run on the refresh worker: see `duckdb_apply_refresh_queue`. | `idle` most of the time |
 | `duckdb_apply_reader_file`, `duckdb_apply_reader_position` | Next binary log position to read. | the end of the binary log (`SHOW BINARY LOG STATUS`) |
 | `duckdb_applied_file`, `duckdb_applied_position`, `duckdb_applied_gtid` | What DuckDB contains: the last applied position and GTID. | close to the reader position |
 | `duckdb_apply_last_gtid` | Last transaction read that changes a loaded table. | |
@@ -1649,6 +1711,14 @@ Counters restart at 0 when the server starts.
 | `duckdb_apply_ddl_renames` | Copies renamed after RENAME TABLE. | |
 | `duckdb_apply_ddl_deferred` | Refreshes waiting for a later RENAME (a table renamed right after its DDL). | |
 | `duckdb_apply_ddl_failures` | Copies marked stale by a DDL. | 0; above 0: see the error log |
+| `duckdb_apply_ddl_in_place` | Column changes made in place, without a reload (since DWL-11 11d). | grows with ADD / DROP / RENAME COLUMN |
+| `duckdb_apply_refresh_queue` | Refreshes after DDL queued or running on the refresh worker. | 0 |
+| `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds`. | small numbers when caught up |
+| `duckdb_apply_batch_scale` | Factor of the batch size limits: 1 when caught up, doubling after each batch while behind, up to 16. | 1 |
+| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch since the applier started; two can be in memory at once (one filling, one committing). | well below `duckdb_memory_limit` |
+| `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | Where the applier's time goes, in microseconds: reading and decoding, writing batches in DuckDB, DuckDB commits, its own changes in place. | commit grows fastest under load |
+| `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer thread (a batch is committed while the next is read). | grows during a catch-up |
+| `duckdb_apply_time_refresh_worker_us` | Time of the refresh worker's reloads. | grows with DDL |
 
 How late is DuckDB? Compare the reader with the binary log end:
 
@@ -1677,6 +1747,8 @@ SHOW GLOBAL STATUS LIKE 'duckdb_applied%';
 | `duckdb_offload_last_refusal` | Reason of the last refusal (section 12.3). | |
 | `duckdb_guard_forced` | Statements on history tables under FULL sent to DuckDB only. | |
 | `duckdb_guard_rejected` | Statements under FULL stopped (OFF, not a SELECT, stale copy...). | |
+| `duckdb_history_requests` / `duckdb_history_request_rows` / `duckdb_history_request_failures` | History requests done on this server (section 7.3), the rows they changed, the requests refused or failed. | |
+| `duckdb_history_undo_rows_final` | Rows made final at the end of an undo window. | |
 
 ### Tables
 
@@ -1695,6 +1767,7 @@ SELECT * FROM information_schema.DUCKDB_TABLES;
 | `PRIMARY_KEY`, `WEIGHT_COLUMNS` | Key columns; columns with a hidden weight column. |
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | Where the load was taken: the applier starts from there for this table. |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | While `REFRESHING`: rows reloaded so far, rows expected (section 5.1); NULL otherwise. |
+| `HISTORY_UNDO_DAYS` | The table's `history_undo_days` attribute (0: no undo of history requests). |
 | `APPLY_LAG_SECONDS` | How far behind this copy is, in seconds: 0 when nothing of this table waits to be applied. Never lower than the real lag (the binary log not read yet counts for every table). NULL when the applier is stopped or the copy is stale. |
 | `APPLIED_ROWS` | Rows written in this copy by the applier since the server started (an UPDATE counts 2: a delete and an insert). |
 
@@ -1797,6 +1870,22 @@ SELECT region, COUNT(*), SUM(amount) FROM orders GROUP BY region ORDER BY region
 
 For many queries: `project_duckdb/duckdb_offload_compare.sh` runs a file of
 queries both ways and reports the differences.
+
+To check a whole copy against InnoDB, row by row (DWL-10):
+
+```sql
+SELECT duckdb_check_copy('tut.orders');
+-- tut.orders: identical, N rows in InnoDB and in the copy at binlog.000002:...
+SELECT duckdb_check_copy('tut.readings');
+-- ... identical, N rows ... (M archived rows not compared)
+```
+
+It waits for the applier, blocks writes on the table while it reads it
+(as a SECONDARY_LOAD does), and compares every column both ways. A history
+copy compares its live rows only: the archived rows have no InnoDB
+counterpart. `DIFFERENT` names the first differing keys and is a bug to
+report; the repair is a reload (HOWTO section 10). Use it after a crash or
+any doubt.
 
 ### 12.7 More detail
 
@@ -1929,10 +2018,10 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
 
 - Write to DuckDB directly: all writes go to InnoDB.
 - Offload everything: UPPER / LOWER, CAST of strings,
-  DATE_FORMAT week codes (%U %u %V %v %X %x), SYSDATE(),
-  UPPER / LOWER, a grouped string in a join whose groups mix 'a' and
-  'a ' (or 'A' and 'a'), JSON
-  functions, recursive CTEs, LATERAL. They run on InnoDB.
+  DATE_FORMAT week codes (%U %u %V %v %X %x), SYSDATE(), REGEXP, `<=>`,
+  bit operators, JSON functions, recursive CTEs, LATERAL; with
+  `duckdb_grouped_spelling = STRICT`, a grouped string whose group holds
+  'a' and 'A' (or 'a '). They run on InnoDB.
 - Column type VECTOR, DECIMAL above 38 digits: the table cannot be loaded.
   JSON and spatial columns load (2026-11-23), but only selecting them,
   `IS NULL` and `COUNT` run in DuckDB; JSON / spatial functions and

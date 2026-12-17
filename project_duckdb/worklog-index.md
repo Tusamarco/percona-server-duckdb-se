@@ -1,10 +1,10 @@
 # DuckDB secondary engine: worklogs
 
-Worklogs for the DuckDB secondary engine POC, one per function, in the style of
+Worklogs for the DuckDB secondary engine, one per function, in the style of
 MySQL worklogs (Description, Requirements, Dependent Tasks, High Level
 Architecture, Low Level Design), plus a Test Plan. The overall design is in
-`duckdb-secondary-engine-design.md` (v0.3); each worklog refers to it instead of
-repeating it, and the design document wins in case of conflict.
+`duckdb-secondary-engine-design.md` (v0.6, 2026-12-17); each worklog refers to
+it instead of repeating it, and the design document wins in case of conflict.
 
 Numbering uses the local prefix DWL (DuckDB worklog) to avoid confusion with
 MySQL WL numbers.
@@ -20,21 +20,22 @@ work from POC to beta and to general availability, from the design
 document's "Production readiness", "SQL gaps by priority", "Phased plan"
 and "Open questions"; each says its target (Beta or GA), the target being
 a proposal to agree. DWL#24 (created 2026-12-04) came from a discussion
-with Marco on indexes in the DuckDB copies.
+with Marco on indexes in the DuckDB copies, DWL#25 (created 2026-12-11)
+from a proposal for vector search in the copies.
 
 | ID | Title | Status | Depends on |
 |---|---|---|---|
-| [DWL#1](DWL-01-build-integration.md) | Build integration of DuckDB, DuckLake and CRoaring | Implemented, verified | none |
-| [DWL#2](DWL-02-plugin-infrastructure.md) | Plugin infrastructure, configuration and DuckLake storage | Implemented (2a, executor pool); MTR `duckdb_plugin`; 2026-11-25: storage moved to a native DuckDB file, `repository.duckdb`, with a one-time migration of DuckLake lakes | DWL#1 |
+| [DWL#1](DWL-01-build-integration.md) | Build integration of DuckDB, DuckLake and CRoaring | Implemented, verified; DuckLake and CRoaring removed 2026-12-17 (DuckDB is the only submodule) | none |
+| [DWL#2](DWL-02-plugin-infrastructure.md) | Plugin infrastructure, configuration and DuckLake storage | Implemented (2a, executor pool); MTR `duckdb_plugin`; 2026-11-25: storage moved to a native DuckDB file, `repository.duckdb`, with a one-time migration of DuckLake lakes (removed 2026-12-17: such a lake now refuses the start and names the tag `duckdb-ducklake-migration`; MTR `lake_ducklake_refused`) | DWL#1 |
 | [DWL#3](DWL-03-secondary-load-unload.md) | Secondary tables: SECONDARY_LOAD and SECONDARY_UNLOAD | 3a implemented, under test; 3b (reattach, resync, adopt_history_from, structure check, confirmed discard, two-transaction load) implemented, verified on a throwaway instance; MTR `duckdb_plugin`, `history`, `foreign_keys`, `json_geometry` | DWL#2 |
 | [DWL#4](DWL-04-binlog-applier.md) | Change propagation: binlog applier | 4a verified; 4b implemented, under test; 4c-1 implemented, under test (gaps and repoint verified); 4c-2 implemented, under test; 4d (DDL refresh, compressed payloads) implemented, verified on a throwaway instance; MTR `applier`, `super_read_only`, `binlog_reset`, `ddl_wait`, `json_geometry` | DWL#3 |
 | [DWL#5](DWL-05-history-retention.md) | History retention: purge marker and archive marks | Implemented (fixed purge tag, counters, `duckdb_history_scope` and `DUCKDB_HISTORY_READER`), verified on a throwaway instance; MTR `history` | DWL#4 |
 | [DWL#6](DWL-06-query-offload.md) | Query offload through the external executor | Done for the POC (2026-11-28); the remaining SQL coverage continues in DWL#9. 6a (single table, external executor, read your own writes) and 6b (expressions, PAD SPACE collations, TIMESTAMP constants) verified on the reference instance; 6c-1 (joins, semi/anti joins, derived tables, views, CTEs) and 6c-2 (UNION, INTERSECT, EXCEPT) verified on the reference instance; 6c-3 (subqueries) implemented, verified on a throwaway instance; types, DECIMAL overflow, LIKE, grouped CHAR, function review implemented, MTR tests; T1 parameters and variables, T2 DuckDB errors at the start of execution, JSON and spatial columns (2026-11-23); NOW() family, CAST / CONVERT, DATE_FORMAT, NOT EXISTS as anti join (2026-11-24), MTR tests; TPC-H 22 of 22 | DWL#3, DWL#4, DWL#5 |
 | [DWL#7](DWL-07-full-scope-guard.md) | FULL scope guard plugin | Implemented (duckdb_guard audit plugin), verified on a throwaway instance; MTR `guard` | DWL#6 |
 | [DWL#8](DWL-08-history-maintenance.md) | History maintenance: `duckdb_history_delete` and `duckdb_history_update` (loadable functions; local by default, replicated through the binary log on request) | Done (2026-11-29): `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, undo per table, local and replicated mode (MTR `history_request_local`, `_update`, `_undo`, `_replicated`, `_rpl`); part of the POC | DWL#4, DWL#5, DWL#6, DWL#7 |
-| [DWL#9](DWL-09-sql-coverage-extension.md) | SQL coverage extension: window functions, `_ci` LIKE, TIMESTAMPDIFF / STR_TO_DATE, named time zones, ROLLUP, GROUP_CONCAT, CAST rest, ... | In progress (branch `duckdb-beta-dwl9`) — target Beta (high priority), GA (rest). Done: item 2 (`_ci` LIKE, string expressions, DISTINCT / set operations, LOCATE; 2026-12-01 to 12-04), item 13 (dependent GROUP BY columns, 2026-12-02), item 1, window functions (1a ranking, 1b aggregates over a window and frames, 2026-12-04; 1c LEAD / LAG, FIRST / LAST / NTH_VALUE, INTERVAL frames, 2026-12-05), item 3 (3a TIMESTAMPDIFF and MySQL's warnings raised from DuckDB, 2026-12-05; 3b intervals of any unit, 2026-12-06; 3c STR_TO_DATE through MySQL's parser, 2026-12-07), item 6 (6a BIT_AND / OR / XOR, STD / VARIANCE; 6b GROUP_CONCAT; 2026-12-07), item 5 ROLLUP and GROUPING() (2026-12-08), 7a YEAR as a number and checked unsigned subtraction, 7b simple CASE on ENUM / SET (2026-12-09), 7c expressions in MySQL's temporary tables (2026-12-10): the gaps found by windmills_htap closed; item 4 named time zones (2026-12-10), 5b CUBE / GROUPING SETS, ROUND of DOUBLE and ENUM ordered through derived tables (2026-12-11): **Beta items done** (7 to 12 are GA) | DWL#6 |
-| [DWL#10](DWL-10-crash-safety-consistency.md) | Crash safety and consistency check | Done (merged into `duckdb-beta` 2026-12-13): 10a crash points and `crash_*` tests, 10b lag and gap tests (two bugs fixed), 10c `duckdb_check_copy()`, 10d `crash_loop.sh` (5 kills under load, PASS on a debug instance); still to run: hours of the crash loop on a release build (thebeast). Libraries checked at the merge: DuckDB v2.0.1, CRoaring v5.6.1, DuckLake kept at 55cc50cf | DWL#3, DWL#4, DWL#8 |
-| [DWL#11](DWL-11-apply-throughput-ddl-refresh.md) | Apply throughput, lag targets and refresh after DDL (non-blocking, incremental) | Done 2026-12-16 (`duckdb-beta-dwl11`, full MTR suite: 85 of 86 then the one test fixed and passing; lag targets left to the beta users' workloads) — target Beta (must-have); first measurement 2026-12-07 (sysbench-tpcc on thebeast: larger batches keep up with 498 writers, defaults too small); 11a timings 2026-12-13, 11d column changes in place 2026-12-13; 11c-1 fix (purges kept by a history refresh) 2026-12-13; check / resync deadlock with a refresh fixed 2026-12-14; concurrent loads into a new schema fixed 2026-12-14; second measurement and 11b adaptive batches 2026-12-14; 11c-2 refreshes on a worker thread 2026-12-15; reader profiled 2026-12-15 (malloc and per-row copies about 40% of the reader), collapse-key bug fixed (VARBINARY / DOUBLE / composite text keys); the applier keeps the binary logs it needs from PURGE / expiry (false gap fixed); 11g read path without copies 2026-12-15 (reading -35 to -38% per transaction); 11h reading overlaps committing 2026-12-16 (catch-up +26% at equal commit cost; the DuckDB commit, mostly checkpoints, is now the limit); 11f lag and rows applied per table in DUCKDB_TABLES 2026-12-16; 11e closed as not needed (reading no longer the limit); next: full MTR suite and the merge into duckdb-beta | DWL#4 |
+| [DWL#9](DWL-09-sql-coverage-extension.md) | SQL coverage extension: window functions, `_ci` LIKE, TIMESTAMPDIFF / STR_TO_DATE, named time zones, ROLLUP, GROUP_CONCAT, CAST rest, ... | Beta items done, merged into `duckdb-beta` 2026-12-11; GA items (7 to 12) open — target Beta (high priority), GA (rest). Done: item 2 (`_ci` LIKE, string expressions, DISTINCT / set operations, LOCATE; 2026-12-01 to 12-04), item 13 (dependent GROUP BY columns, 2026-12-02), item 1, window functions (1a ranking, 1b aggregates over a window and frames, 2026-12-04; 1c LEAD / LAG, FIRST / LAST / NTH_VALUE, INTERVAL frames, 2026-12-05), item 3 (3a TIMESTAMPDIFF and MySQL's warnings raised from DuckDB, 2026-12-05; 3b intervals of any unit, 2026-12-06; 3c STR_TO_DATE through MySQL's parser, 2026-12-07), item 6 (6a BIT_AND / OR / XOR, STD / VARIANCE; 6b GROUP_CONCAT; 2026-12-07), item 5 ROLLUP and GROUPING() (2026-12-08), 7a YEAR as a number and checked unsigned subtraction, 7b simple CASE on ENUM / SET (2026-12-09), 7c expressions in MySQL's temporary tables (2026-12-10): the gaps found by windmills_htap closed; item 4 named time zones (2026-12-10), 5b CUBE / GROUPING SETS, ROUND of DOUBLE and ENUM ordered through derived tables (2026-12-11): **Beta items done** (7 to 12 are GA) | DWL#6 |
+| [DWL#10](DWL-10-crash-safety-consistency.md) | Crash safety and consistency check | Done (merged into `duckdb-beta` 2026-12-13): 10a crash points and `crash_*` tests, 10b lag and gap tests (two bugs fixed), 10c `duckdb_check_copy()`, 10d `crash_loop.sh` (5 kills under load, PASS on a debug instance); still to run: hours of the crash loop on a release build (thebeast). Libraries checked at the merge: DuckDB v2.0.1, CRoaring v5.6.1, DuckLake kept at 55cc50cf (both removed 2026-12-17) | DWL#3, DWL#4, DWL#8 |
+| [DWL#11](DWL-11-apply-throughput-ddl-refresh.md) | Apply throughput, lag targets and refresh after DDL (non-blocking, incremental) | Done 2026-12-16, merged into `duckdb-beta` 2026-12-17 (full MTR suite: 85 of 86 then the one test fixed and passing; lag targets left to the beta users' workloads) — target Beta (must-have); first measurement 2026-12-07 (sysbench-tpcc on thebeast: larger batches keep up with 498 writers, defaults too small); 11a timings 2026-12-13, 11d column changes in place 2026-12-13; 11c-1 fix (purges kept by a history refresh) 2026-12-13; check / resync deadlock with a refresh fixed 2026-12-14; concurrent loads into a new schema fixed 2026-12-14; second measurement and 11b adaptive batches 2026-12-14; 11c-2 refreshes on a worker thread 2026-12-15; reader profiled 2026-12-15 (malloc and per-row copies about 40% of the reader), collapse-key bug fixed (VARBINARY / DOUBLE / composite text keys); the applier keeps the binary logs it needs from PURGE / expiry (false gap fixed); 11g read path without copies 2026-12-15 (reading -35 to -38% per transaction); 11h reading overlaps committing 2026-12-16 (catch-up +26% at equal commit cost; the DuckDB commit, mostly checkpoints, is now the limit); 11f lag and rows applied per table in DUCKDB_TABLES 2026-12-16; 11e closed as not needed (reading no longer the limit) | DWL#4 |
 | [DWL#12](DWL-12-resource-governance.md) | Resource governance: per-query memory, short queries behind heavy ones, container-aware CPUs | Planned — target Beta (must-have) | DWL#2, DWL#6 |
 | [DWL#13](DWL-13-storage-space-lifecycle.md) | Storage space lifecycle: repository size, checkpoints, compaction | Planned — target Beta (must-have) | DWL#2, DWL#4, DWL#8 |
 | [DWL#14](DWL-14-backup-restore-provisioning.md) | Backup, restore and replica provisioning | Planned — target Beta (must-have) | DWL#2, DWL#4, DWL#5 |
@@ -85,7 +86,7 @@ on TIMESTAMP columns (design doc "TODO from 2026-11-18").
 Done 2026-11-25: the lake storage moved from DuckLake to a native DuckDB
 database file, `repository.duckdb` (DuckLake scans were 2-3x slower); a DuckLake
 lake of an earlier version is migrated at the first start (DWL-02, design
-document "Storage"). DuckLake compaction and snapshot expiry no longer apply.
+document "Storage"; the migration was removed on 2026-12-17 with DuckLake). DuckLake compaction and snapshot expiry no longer apply.
 
 Done 2026-11-25/26 (DWL-06, "Performance review against AliSQL and
 MariaDB"): correlated subqueries as LATERAL, EXISTS / IN / NOT EXISTS inside
@@ -97,6 +98,15 @@ query is never retried on InnoDB), `duckdb_tmp_path`, leftover spill files
 removed at startup, `tpch/tpch_spill_check.sh`, PMM dashboard row
 "Offloaded queries now"; DWL#8 design note (history maintenance). MTR
 suite: 46 tests; unit tests: 42.
+
+Done 2026-12-17: DuckLake and CRoaring removed from the build (branch
+`duckdb-beta-ducklake`, merged into `duckdb-beta`), with
+`duckdb_lake_relocate`; the tag `duckdb-ducklake-migration` marks the last
+version that migrates a DuckLake lake, and a lake never migrated refuses
+the start and names it (MTR `lake_ducklake_refused`). Parquet stays
+readable and writable through DuckDB's own extension (DWL#14). The
+documents reviewed against the beta code (design document v0.6, HOWTO,
+TUTORIAL, test plan, READMEs). MTR suite: 86 tests; unit tests: 51.
 
 Development order follows the table. DWL#6 must not be enabled before DWL#4:
 without the applier, DML on InnoDB does not reach DuckDB and offloaded queries
@@ -115,9 +125,10 @@ every step that changes coverage). TPC-H / HammerDB readiness and its plan:
 Manual test commands for what is implemented: `manual-test-plan.md` (and the MTR suite
 `storage/duckdb/mysql-test/duckdb`).
 
-Outside the POC, to be written later: encryption, DROP PARTITION as purge,
-backup integration, compaction and snapshot expiry (2026-11-25: obsolete with
-native storage), `orders_history` name.
+Outside the POC, now in their worklogs: encryption (DWL#19), DROP PARTITION
+as purge and the `orders_history` name (DWL#17), backup integration
+(DWL#14); compaction and snapshot expiry became obsolete with native
+storage (2026-11-25).
 (The freshness wait, `duckdb_offload_wait_applied`, and DDL on history
 tables, by refresh with the archived rows kept, were added to the POC.)
 

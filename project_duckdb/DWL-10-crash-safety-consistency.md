@@ -1,6 +1,6 @@
 # DWL#10: Crash safety and consistency check
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28; requirements 4-7 added 2026-12-11) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: done, merged into `duckdb-beta` 2026-12-13 (created 2026-11-28; requirements 4-7 added 2026-12-11); still to run: hours of the crash loop on a release build — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 

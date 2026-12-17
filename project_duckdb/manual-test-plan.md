@@ -5,7 +5,8 @@ the test checks, not a problem.
 
 Manual checks for what is implemented so far: DWL#1 to DWL#5 and DWL#6
 steps 6a to 6d, A1, A2 and DWL#7 (sections 1 to 34; later additions in
-sections 35 to 42; T0 to T3, 2026-11-19 to 2026-11-24, only in MTR:
+sections 35 to 44; DWL#10 and DWL#11 in sections 45 to 47; T0 to T3,
+2026-11-19 to 2026-11-24, only in MTR:
 ddl_wait, offload_params, offload_exec_errors, offload_now, offload_cast,
 offload_date_format, json_geometry). Since 2026-11-15 most of them are also in the MTR suite
 `storage/duckdb/mysql-test/duckdb` (its README maps tests to sections); the
@@ -37,7 +38,7 @@ plugin-load-add                = ha_duckdb.so
 loose-duckdb_memory_limit      = 1G
 loose-duckdb_threads           = 2
 # optional, these are the defaults:
-# loose-duckdb_executor_threads    = 4
+# loose-duckdb_executor_threads    = 0     (one per core)
 # loose-duckdb_executor_stack_size = 8M
 
 log_bin                  = binlog
@@ -84,8 +85,8 @@ $MYSQL < project_duckdb/duckdb_test_helpers.sql
 
 Commit speed: on the reference instance (HDD, btrfs, about 32 ms per fsync)
 each commit takes about 200 ms with `sync_binlog=1` and
-`innodb_flush_log_at_trx_commit=1`. For functional tests you may set both to
-0 and 2: `after_sync` is still called, so the applier is notified. Set them
+`innodb_flush_log_at_trx_commit=1`. For functional tests we may set them to
+0 and 2: `after_commit` is still called, so the applier is notified. Set them
 back to 1 for crash and restart tests (section 14 last case, section 16 cases
 6 and 7).
 
@@ -105,14 +106,16 @@ nm -D --defined-only plugin_output_directory/ha_duckdb.so | grep -ci duckdb_   #
 
 ```bash
 grep -i duckdb $ERRLOG | tail -5
-# expect: DuckDB repository: file=.../duckdb_data/repository.duckdb, created=yes|no, executor threads=4
+# expect: DuckDB repository: file=.../duckdb_data/repository.duckdb, created=yes|no, executor threads=<cores>
+#         (duckdb_executor_threads = 0, the default: one per core)
 ls -la $DATADIR/duckdb_data/        # repository.duckdb  (repository.duckdb.wal)  tmp/   (mode drwxr-x---)
 ```
 
 ```sql
 SHOW ENGINES;                               -- duckdb listed
-SHOW VARIABLES LIKE 'duckdb%';              -- 7 variables (25 on 2026-11-25)
-SHOW STATUS    LIKE 'duckdb%';              -- duckdb_enabled=ON, duckdb_lake_path, 3 executor counters
+SHOW VARIABLES LIKE 'duckdb%';              -- 30 variables (on 2026-12-17)
+SHOW STATUS    LIKE 'duckdb%';              -- 62 on 2026-12-17: duckdb_version, duckdb_enabled=ON,
+                                            -- duckdb_lake_path, executor, applier, offload and guard counters
 SELECT @@thread_stack;                      -- server default
 ```
 
@@ -120,16 +123,21 @@ SELECT @@thread_stack;                      -- server default
 
 ```sql
 SELECT NAME, THREAD_OS_ID FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
--- expect 4 rows thread/duckdb/executor
+-- expect <cores> rows thread/duckdb/executor (default 0: one per core) and
+-- 3 rows thread/duckdb/binlog_reader (the applier's reader, committer and
+-- refresh worker, DWL-11): the counts below include those 3
 
-SET GLOBAL duckdb_executor_threads = 6;     -- 6 rows
+SET GLOBAL duckdb_executor_threads = 6;     -- 6 executor rows (9 in all)
 SELECT COUNT(*) FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
-SET GLOBAL duckdb_executor_threads = 2;     -- 2 rows (idle threads exit)
+SET GLOBAL duckdb_executor_threads = 2;     -- 2 executor rows, 5 in all (idle threads exit)
 SELECT COUNT(*) FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
-SET GLOBAL duckdb_executor_threads = 0;     -- EXPECTED ERROR: wrong value
-SET GLOBAL duckdb_executor_threads = 999;   -- EXPECTED ERROR: wrong value (above cores)
+SET GLOBAL duckdb_executor_threads = 0;     -- ok: one per core again (<cores> + 3 rows)
+SELECT COUNT(*) FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
+SET GLOBAL duckdb_executor_threads = -1;    -- EXPECTED ERROR: wrong value (below 0)
+SET GLOBAL duckdb_executor_threads = 999;   -- EXPECTED ERROR: wrong value (above the number of cores;
+                                            -- on a machine with 999 cores or more, use cores + 1)
 SET GLOBAL duckdb_executor_stack_size = 16777216;   -- EXPECTED ERROR: read-only
-SET GLOBAL duckdb_executor_threads = 4;
+SET GLOBAL duckdb_executor_threads = DEFAULT;       -- 0, one per core
 ```
 
 ## 4. Runtime variables (DWL#2)
@@ -311,7 +319,8 @@ the state is `waiting for the binary log`).
 SHOW STATUS LIKE 'duckdb_apply%';
 -- duckdb_apply_reader_state = idle, reader_file/position = end of the binlog
 SELECT NAME FROM performance_schema.threads WHERE NAME LIKE 'thread/duckdb/%';
--- executor threads + thread/duckdb/binlog_reader
+-- executor threads + 3 rows thread/duckdb/binlog_reader (reader, committer,
+-- refresh worker; one row before DWL-11)
 
 UPDATE mill1 SET active = 1 - active WHERE id <= 10;   -- mill1 loaded
 SHOW STATUS LIKE 'duckdb_apply%';
@@ -548,22 +557,35 @@ covered by code review only.
 
 `log_error_verbosity = 3`. `mill1` classic, `mill6` retain_history, both
 loaded after the last gap; a classic `mill5` for the rename. After each
-statement wait until `duckdb_apply_reader_state` is `idle`, then check the
-counters and the error log.
+statement wait until `duckdb_apply_reader_state` is `idle` and
+`duckdb_apply_refresh_queue` is 0 (since DWL-11 11c-2 a rebuild runs on the
+applier's refresh worker, and `idle` does not cover it), or until the
+table's `INFORMATION_SCHEMA.DUCKDB_TABLES.STATE` is `LOADED`; then check the
+counters and the error log. With `duckdb_ddl_wait_refresh = ON` (default)
+the session's next statement waits for the refresh anyway.
+
+Since DWL-11 11d some column changes are applied to the copy in place
+(`duckdb_apply_ddl_in_place`) instead of a refresh. A copy loaded before
+11d has no recorded column definitions, so its first column change is a
+refresh: reload `mill1` first (`SECONDARY_UNLOAD`, `SECONDARY_LOAD`).
 
 ```sql
-SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';   -- refreshes R, renames N, failures F
+SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl%';   -- refreshes R, in_place P, renames N, failures F
 SELECT @@gtid_executed;                        -- note it
 
 -- 1. Index only: no refresh
-ALTER TABLE mill1 ADD INDEX i_tmp (active);    -- refreshes R
-ALTER TABLE mill1 DROP INDEX i_tmp;            -- refreshes R
+ALTER TABLE mill1 ADD INDEX i_tmp (active);    -- refreshes R, in_place P
+ALTER TABLE mill1 DROP INDEX i_tmp;            -- refreshes R, in_place P
 
--- 2. Column added with a default, then type change
+-- 2. Column added with a constant default: in place (DWL-11 11d); then a
+--    type change: a refresh, on the refresh worker
 ALTER TABLE mill1 ADD COLUMN extra INT DEFAULT 7;
--- log: "refreshed windmills_small.mill1 in the lake: <N> rows"
+-- log: "changed windmills_small.mill1 in place (1 column change) in <s> s"
+--      "DuckDB copy of windmills_small.mill1 changed in place after DDL";
+--      in_place P+1, refreshes R (unchanged)
+ALTER TABLE mill1 MODIFY extra BIGINT;
+-- log: "refreshed windmills_small.mill1 in the lake: <N> rows in <s> s"
 --      "DuckDB copy of windmills_small.mill1 refreshed after DDL"; refreshes R+1
-ALTER TABLE mill1 MODIFY extra BIGINT;          -- refreshes R+2
 UPDATE mill1 SET extra = 5000000000 WHERE id = 7;   -- applied (BIGINT value)
 
 -- 3. History table: column rename and type change, archived rows kept
@@ -636,7 +658,8 @@ SELECT @@gtid_executed;                            -- equal to the source's
 --    replica duckdb_apply_* counters move; DuckDB count = InnoDB count.
 -- 2. Replicated DDL (ALTER ... MODIFY v BIGINT, ADD COLUMN, TRUNCATE,
 --    RENAME TABLE): replication does not stop (SHOW REPLICA STATUS: no
---    error); the copy is refreshed (section 17 checks).
+--    error); the copy is refreshed, or changed in place for ADD COLUMN
+--    with a constant default (DWL-11 11d; section 17 checks).
 -- 3. Multi-threaded applier (replica_parallel_workers = 4, commit order on):
 --    same results as 1.
 -- 4. Errant GTIDs: after all the above, the replica's gtid_executed has no
@@ -660,8 +683,9 @@ SELECT @@gtid_executed;                            -- equal to the source's
 Helpers used for the run (compare OFF and FORCED on the replica after
 waiting for the replica and the reader):
 `WAIT_FOR_EXECUTED_GTID_SET('<source gtid_executed>', 300)`, then wait until
-`duckdb_apply_reader_state = 'idle'` and `duckdb_apply_reader_position` >=
-`SHOW BINARY LOG STATUS` position.
+`duckdb_apply_reader_state = 'idle'`, `duckdb_apply_refresh_queue = 0`
+(refreshes after DDL run on the refresh worker since DWL-11 11c-2) and
+`duckdb_apply_reader_position` >= `SHOW BINARY LOG STATUS` position.
 
 Notes from the 2026-11-15 run:
 
@@ -687,7 +711,8 @@ Notes from the 2026-11-15 run:
 SET GLOBAL super_read_only = ON;                  -- replica
 -- source: ALTER TABLE ... MODIFY / ADD COLUMN / RENAME / TRUNCATE on a
 -- classic and a history table, then DML
--- replica: duckdb_apply_ddl_refreshes moves, duckdb_apply_ddl_failures does
+-- replica: duckdb_apply_ddl_refreshes moves (duckdb_apply_ddl_in_place for an
+-- ADD COLUMN with a constant default, DWL-11 11d), duckdb_apply_ddl_failures does
 -- not; DuckDB = InnoDB; FULL keeps the archived rows; error log
 -- "refreshed ... after DDL"; gtid_executed has no new replica GTID.
 -- User statements still refused (1290): SECONDARY_UNLOAD, INSERT.
@@ -1288,6 +1313,7 @@ CREATE PROCEDURE ph() SELECT COUNT(*) FROM hist;
 DROP TABLE IF EXISTS hcopy;
 CREATE TABLE hcopy (id INT PRIMARY KEY, v INT);
 SELECT PLUGIN_NAME, PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME LIKE 'duckdb%';  -- duckdb, duckdb_guard ACTIVE
+                                                       -- (and DUCKDB_HISTORY_REQUESTS, DUCKDB_TABLES ACTIVE: 4 rows)
 
 SET SESSION use_secondary_engine = OFF, duckdb_history_scope = FULL;   -- must succeed
 SELECT @@session.duckdb_history_scope;                                    -- FULL
@@ -1323,9 +1349,26 @@ On any instance with loaded tables (MTR: `i_s_tables`):
 SELECT PLUGIN_NAME, PLUGIN_STATUS, PLUGIN_TYPE FROM information_schema.PLUGINS
  WHERE PLUGIN_NAME = 'DUCKDB_TABLES';                  -- ACTIVE, INFORMATION SCHEMA
 SELECT * FROM information_schema.DUCKDB_TABLES ORDER BY TABLE_SCHEMA, TABLE_NAME\G
--- one row per loaded table: STATE LOADED, RETAIN_HISTORY YES for history
+-- one row per table in the lake: STATE, RETAIN_HISTORY YES for history
 -- tables, PRIMARY_KEY, WEIGHT_COLUMNS (the _ci / latin1 columns, not
--- utf8mb4_bin), the load binlog file / position / GTID set.
+-- utf8mb4_bin), the load binlog file / position / GTID set, and since
+-- DWL-8 / DWL-11:
+--   REFRESH_ROWS_DONE, REFRESH_ROWS_TOTAL  while REFRESHING: rows copied so far
+--                                          and InnoDB's estimate; NULL otherwise
+--   HISTORY_UNDO_DAYS                      the table's history_undo_days (0: no undo)
+--   APPLY_LAG_SECONDS                      age of the oldest change of this table not
+--                                          yet in DuckDB (0: nothing pending); NULL when
+--                                          the applier is stopped or in error, or STALE
+--   APPLIED_ROWS                           rows the applier wrote in the copy since the
+--                                          server started (an UPDATE counts 2)
+-- STATE values:
+--   LOADED           kept current by the applier
+--   REFRESHING       its refresh after a DDL is queued or running on the refresh
+--                    worker: queries on it run on InnoDB (section 46)
+--   REFRESH_PENDING  a refresh waits for a later RENAME (section 17 case 4b)
+--   DIVERGED         duckdb_history_delete with force removed live rows: not
+--                    offloaded until SECONDARY_LOAD again
+--   STALE            kept, no longer updated (dropped history table, failed refresh)
 -- Compare with the tables having SECONDARY_LOAD="1":
 SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES
  WHERE CREATE_OPTIONS LIKE '%SECONDARY_LOAD="1"%' ORDER BY 1, 2;
@@ -1476,6 +1519,115 @@ instances, in addition:
 3. A replica with the replica SQL thread stopped during the request: the
    source answers at once; after `START REPLICA` the replica applies it.
 4. Not run yet. (Crash safety of requests: DWL-10, beta.)
+
+## 45. duckdb_check_copy() on a real instance (DWL-10 10c, 2026-12-17)
+
+MTR covers the function on small tables (`check_copy`). On the reference
+instance we check it on real copies. The function waits for the applier to
+reach the end of the binary log and blocks writes on the table for the
+whole scan, as `SECONDARY_LOAD` does: on `mill1` (about one million rows)
+writers wait for it. HOWTO.md section 10, "Check a copy against InnoDB".
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SELECT duckdb_check_copy('windmills_small.mill1');` | `windmills_small.mill1: identical, <N> rows in InnoDB and in the copy at binlog.<nnnnnn>:<pos>`, N = `SELECT COUNT(*) FROM mill1`; the same line in the error log after `duckdb_check_copy: ` |
+| 2 | `USE windmills_small; SELECT duckdb_check_copy('mill1');` | the same answer (a name without a database is looked up in the current database) |
+| 3 | `SELECT duckdb_check_copy('windmills_small.mill6');` (history table) | `windmills_small.mill6: identical, <live> rows in InnoDB and in the copy (<A> archived rows not compared) at ...`; live = InnoDB count |
+| 4 | `SELECT duckdb_check_copy('windmills_small.mill4');` (not loaded) | EXPECTED ERROR 3200: `duckdb_check_copy UDF failed; windmills_small.mill4 has no DuckDB copy` |
+| 5 | `BEGIN; SELECT COUNT(*) FROM mill1; SELECT duckdb_check_copy('mill1'); COMMIT;` | EXPECTED ERROR 3200 on the check: `duckdb_check_copy UDF failed; not accepted inside a transaction` |
+| 6 | as an account with SELECT on another table only: `SELECT duckdb_check_copy('windmills_small.mill1');` | EXPECTED ERROR 3200: `... the SELECT privilege on windmills_small.mill1 is required` |
+| 7 | `SET GLOBAL duckdb_enable = OFF; SELECT duckdb_check_copy('mill1'); SET GLOBAL duckdb_enable = ON;` | EXPECTED ERROR 3200: `... the DuckDB repository is not open (duckdb_enable)` |
+| 8 | during a refresh after DDL (section 46 step 13) | `<db>.<table>: the copy is not in use (being refreshed after a DDL): nothing to compare` |
+
+A `DIFFERENT` answer is a bug: we keep the error log line and the table,
+and report the case before repairing the copy (HOWTO.md: a classic copy with
+`SECONDARY_UNLOAD` + `SECONDARY_LOAD`, a history copy with
+`SECONDARY_LOAD`).
+
+## 46. Apply throughput and refresh after DDL (DWL-11, 2026-12-17)
+
+MTR covers each step on small tables (`apply_batch_scale`, `apply_overlap`,
+`ddl_in_place`, `refresh_async`, `apply_lag_table`, `applier_purge`). On
+the reference instance: `mill1` loaded after DWL-11 (reload it, section 17),
+`log_error_verbosity = 3`. For the backlog we may set `sync_binlog = 0` and
+`innodb_flush_log_at_trx_commit = 2` (section 0) and set them back to 1
+afterwards. Sustained load and lag curves on the release build are in
+`perf/DWL-11-apply-test-plan.md` (runs R1-R6, `perf/apply_sample.sh`).
+
+The counters used below (one query, repeated):
+
+```sql
+SHOW GLOBAL STATUS WHERE Variable_name IN ('duckdb_apply_reader_state',
+  'duckdb_apply_batches', 'duckdb_apply_batch_scale', 'duckdb_apply_last_batch',
+  'duckdb_apply_time_read_us', 'duckdb_apply_time_write_us',
+  'duckdb_apply_time_commit_us', 'duckdb_apply_time_refresh_us',
+  'duckdb_apply_time_refresh_worker_us', 'duckdb_apply_time_wait_commit_us',
+  'duckdb_apply_batch_memory_max', 'duckdb_apply_refresh_queue',
+  'duckdb_apply_ddl_refreshes', 'duckdb_apply_ddl_in_place');
+```
+
+A backlog: growing batches (11b), the committer beside the reader (11h)
+and the time split (11a):
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | the counters | note each value; `duckdb_apply_batch_scale` 1, reader `idle` |
+| 2 | `SET GLOBAL duckdb_apply_batch_max_trx = 10; SET GLOBAL duckdb_enable = OFF;` then `CALL duckdb_many_updates(2000, 500);` | 2000 one-row transactions on `mill1`, not read yet |
+| 3 | `SET GLOBAL duckdb_enable = ON;` then the counters every second until the reader is `idle` | while behind, `duckdb_apply_batch_scale` doubles after each batch up to 16 (if the catch-up lasts long enough to see it); `duckdb_apply_batches` grows by far fewer than 200 (batches of 10, 20, 40, 80, then 160 transactions: about 16); caught up, the scale is 1 again |
+| 4 | the counters | `_time_read_us`, `_time_write_us`, `_time_commit_us` grew; `_time_wait_commit_us` grew (the reader waited for the committer: one batch commits while the next is read, at most one in flight); `duckdb_apply_batch_memory_max` > 0 (estimated bytes of the largest batch) |
+| 5 | `SET GLOBAL duckdb_apply_batch_max_trx = DEFAULT; SELECT duckdb_check_copy('windmills_small.mill1');` | `identical` |
+
+DDL in place (11d), a rebuild on the refresh worker (11c-2) and the lag per
+table (11f). A scratch copy of `mill1`, large enough for the rebuild to last
+some seconds:
+
+| Step | Command | Expected |
+|---|---|---|
+| 6 | `CREATE TABLE tmp_refresh LIKE mill1; INSERT INTO tmp_refresh SELECT * FROM mill1; ALTER TABLE tmp_refresh SECONDARY_LOAD;` | loaded (LIKE copies `SECONDARY_ENGINE`) |
+| 7 | `SET SESSION duckdb_ddl_wait_refresh = OFF;` then the counters | note `_ddl_refreshes` R, `_ddl_in_place` P, `_time_refresh_us`, `_time_refresh_worker_us` |
+| 8 | `ALTER TABLE tmp_refresh ADD COLUMN r INT DEFAULT 1;` | log `changed windmills_small.tmp_refresh in place (1 column change) in <s> s` and `DuckDB copy of windmills_small.tmp_refresh changed in place after DDL`; in_place P+1, refreshes R; `_time_refresh_us` grew (the applier itself), `_time_refresh_worker_us` unchanged; STATE stays `LOADED` |
+| 9 | `ALTER TABLE tmp_refresh MODIFY r BIGINT;` then at once `SELECT TABLE_NAME, STATE, REFRESH_ROWS_DONE, REFRESH_ROWS_TOTAL, APPLY_LAG_SECONDS, APPLIED_ROWS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME IN ('tmp_refresh', 'mill1');` and the counters | `tmp_refresh` `REFRESHING`, REFRESH_ROWS_DONE growing towards REFRESH_ROWS_TOTAL, APPLY_LAG_SECONDS = age of the DDL; `mill1` `LOADED`; `duckdb_apply_refresh_queue` 1; the reader state is not `refreshing ...` (the reader goes on) |
+| 10 | during the rebuild: `UPDATE mill1 SET active = 1 - active WHERE id <= 10;` then the DUCKDB_TABLES query of step 9 | `mill1` APPLIED_ROWS +20 (an UPDATE counts 2), its APPLY_LAG_SECONDS back to 0 within about a second: the other tables keep being applied |
+| 11 | during the rebuild: `SET SESSION use_secondary_engine = ON, secondary_engine_cost_threshold = 0; SELECT COUNT(*) FROM tmp_refresh; SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal';` | InnoDB answers; last refusal `table_refreshing:windmills_small.tmp_refresh` |
+| 12 | during the rebuild: `SET SESSION use_secondary_engine = FORCED; SELECT COUNT(*) FROM tmp_refresh;` | EXPECTED ERROR 3877: `... The DuckDB copy is being refreshed after a DDL` |
+| 13 | during the rebuild: `SELECT duckdb_check_copy('windmills_small.tmp_refresh');` | `windmills_small.tmp_refresh: the copy is not in use (being refreshed after a DDL): nothing to compare` |
+| 14 | when `duckdb_apply_refresh_queue` is 0 and STATE is `LOADED`: the counters, the DUCKDB_TABLES query, `SELECT COUNT(*) FROM tmp_refresh;` (FORCED), `SELECT duckdb_check_copy('windmills_small.tmp_refresh');` | log `refreshed windmills_small.tmp_refresh in the lake: <N> rows in <s> s` and `DuckDB copy of windmills_small.tmp_refresh refreshed after DDL`; refreshes R+1, in_place P+1; `_time_refresh_worker_us` grew, `_time_refresh_us` did not; REFRESH_ROWS_DONE / _TOTAL NULL; the count equals InnoDB; `identical` |
+| 15 | `SET SESSION use_secondary_engine = DEFAULT, secondary_engine_cost_threshold = DEFAULT, duckdb_ddl_wait_refresh = DEFAULT; DROP TABLE tmp_refresh;` | a classic copy: dropped with the table |
+
+The binary log purge guard (bug fix 2026-12-15). It purges binary logs of
+the instance: we run it only where the older binary logs are not needed,
+and on a quiet server (a transaction on any table moves the applied
+position):
+
+| Step | Command | Expected |
+|---|---|---|
+| 16 | `FLUSH BINARY LOGS; SHOW GLOBAL STATUS LIKE 'duckdb_applied_file'; SHOW BINARY LOG STATUS;` | the applied file F is older than the current file C |
+| 17 | `PURGE BINARY LOGS TO '<C>'; SHOW WARNINGS; SHOW BINARY LOGS;` | warning 1867 `file ...binlog.<F> was not purged because it was being read by 1 thread(s), purged only N out of M files.`; error log `file ... was not purged because it was being read by thread number 0`; the first binary log is F; `duckdb_apply_reader_state` not `error` |
+| 18 | `UPDATE mill1 SET active = 1 - active WHERE id = 1;` wait for `idle`, then `PURGE BINARY LOGS TO '<C>';` | no warning: the applied position is in C, F is purged; the applier goes on (no gap) |
+
+Binary log expiry stops at the same file, and an applier that is behind or
+stopped in `error:` state keeps its files too (MTR `applier_purge`). Only
+`SET GLOBAL duckdb_enable = OFF` releases them, and purging them then makes
+a gap (section 15): not on the reference instance.
+
+## 47. Crash loop on a release build (DWL-10 10d)
+
+`windmills_htap/crash_loop.sh` in the sysbench repository (here
+`/opt/sysbench/src/lua`; README.md section "Crash loop"; its header lists
+every setting). Each cycle runs the windmills_htap load, kills mysqld with
+SIGKILL at a random moment, starts it again, waits for the applier, and
+checks that the applied position did not go back, that `duckdb_check`
+finds every report and row count right, and that `duckdb_check_copy()`
+finds every copy identical. First run PASS on a debug instance
+(2026-12-12); still to run (worklog-index, DWL#10): hours of cycles on a
+release build under heavy writes (thebeast), with the lag curve.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | release build instance with the plugin, `sync_binlog = 1`, `innodb_flush_log_at_trx_commit = 1`; data prepared and loaded as in the windmills_htap README (prepare, duckdb_load, archive) | loaded copies, applier `idle` |
+| 2 | from `src/lua`: `SB="sysbench windmills_htap/windmills_htap.lua <connection and size options>" MYSQL="mysql <options> <db>" START_CMD="<how to start mysqld>" PID_FILE=<pid file> CYCLES=<n> MIN_S=60 MAX_S=300 windmills_htap/crash_loop.sh` | each cycle logged in `LOG_DIR` (default `./crash_loop_logs`); at the end `VERDICT: PASS: <n> crashes under load, nothing lost, every copy identical to InnoDB` |
+| 3 | on a difference | the loop stops: `VERDICT: FAIL in cycle <c>: ...`, the evidence in `LOG_DIR`; we keep the instance as it is and report it |
+| 4 | after the run | a results log line: build, cycles, hours, verdict; the lag curve in DWL-10 |
 
 ## Results log
 

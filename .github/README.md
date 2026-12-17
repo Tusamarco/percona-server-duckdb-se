@@ -1,10 +1,12 @@
 # DuckDB secondary engine for Percona Server 9.7
 
-> **Branch `9.7-duckdb`** — Percona Server 9.7 plus a DuckDB secondary engine
-> plugin under [`storage/duckdb`](/storage/duckdb). This page describes the
-> plugin; the upstream Percona Server README is at [`/README.md`](/README.md).
+> **Branch `duckdb-beta`** — Percona Server 9.7.4-4 plus a DuckDB secondary
+> engine plugin under [`storage/duckdb`](/storage/duckdb). This page describes
+> the plugin; the upstream Percona Server README is at [`/README.md`](/README.md).
 >
-> **Status: proof of concept.** Not for production use.
+> **Status: beta in progress.** Not for production use. The proof of concept
+> is the tag `duckdb-poc`; the main line `9.7-duckdb` receives the beta when
+> it is consolidated.
 
 InnoDB stays the source of truth. A loadable plugin keeps a columnar copy of
 selected tables in [DuckDB](https://duckdb.org) (one native DuckDB
@@ -50,12 +52,25 @@ flowchart LR
   `SELECT duckdb_history_delete('DELETE FROM t WHERE ...', FALSE)` and
   `duckdb_history_update('UPDATE t SET flag = 1 WHERE ...', FALSE)`,
   functions of the plugin that evaluate the statement exactly as MySQL
-  would (`DUCKDB_HISTORY_ADMIN`; local to each server for now). Tables that
+  would (`DUCKDB_HISTORY_ADMIN`; locally, or on every server through the
+  binary log). Tables that
   ask for it (`"history_undo_days": 1`) can undo such a request for a day.
 - **Consistent with InnoDB.** A transaction becomes visible in DuckDB only
   after its InnoDB commit. The applied position is committed in the same
   DuckDB transaction as the data. `duckdb_offload_wait_applied` gives
   read-your-own-writes.
+- **Crash-safe, and checked.** The server killed at every step of an
+  applier batch, a load, a refresh after DDL or a history request restarts
+  with a copy equal to InnoDB and an applied position that never goes back
+  (MTR `crash_*` tests). `SELECT duckdb_check_copy('db.table')` compares a
+  copy with InnoDB row by row.
+- **Apply throughput.** A committer thread commits a batch to DuckDB while
+  the reader reads the next one; batches grow with the backlog; a rebuild
+  after DDL runs on a refresh worker without stopping the other tables, and
+  column changes that keep the other columns as they are (ADD, DROP, RENAME
+  COLUMN and others) are made in place. `DUCKDB_TABLES` shows the lag
+  (`APPLY_LAG_SECONDS`) and the rows applied per table. The running applier
+  keeps the binary logs it still needs from `PURGE BINARY LOGS`.
 - **Replicas.** It works on a replica of a source that doesn't have the
   plugin, including the multi-threaded applier, restarts, tagged purges and
   `super_read_only`.
@@ -74,8 +89,8 @@ flowchart LR
     RD --> DC[Decode rows<br/>UTF-8 text + collation weights]
     DC --> CL[Collapse per primary key<br/>tagged purges = archive marks]
     CL --> BT[Batch: deletes, archive marks,<br/>inserts + applied position]
-    BT -->|one DuckDB commit| DL[(DuckDB repository.duckdb)]
-    RD -->|DDL on a loaded table| RF[Rename or refresh the copy]
+    BT -->|committer thread:<br/>one DuckDB commit| DL[(DuckDB repository.duckdb)]
+    RD -->|DDL on a loaded table| RF[Rename, change columns in place,<br/>or rebuild on the refresh worker]
     RF --> DL
     RD -->|change it cannot apply exactly| SC[Copy marked stale,<br/>applier goes on]
 ```
@@ -111,35 +126,40 @@ The function-by-function version of both paths is in the
 | Binlog applier: DML, large transactions, DDL follow-up, compressed payloads (DWL-04) | done |
 | History retention, tagged purges, LIVE/FULL scope (DWL-05) | done |
 | History maintenance: `duckdb_history_delete` / `duckdb_history_update` on archived rows, local or replicated, with undo (DWL-08) | done (`duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, undo per table, local and replicated mode, 2026-11-28/29) |
-| From POC to beta and GA: SQL coverage, crash safety and consistency check, apply throughput, resource governance, storage space, backup, CI, target release; then history completion, types, security, observability, packaging, upgrades, operations guide (DWL-09 … DWL-23) | planned — [worklog index](/project_duckdb/worklog-index.md) |
-| Query offload: expressions, joins, subqueries, derived tables, views, CTEs, UNION / INTERSECT / EXCEPT, LIKE, collations, prepared statement parameters and variables, CAST / CONVERT, DATE_FORMAT, NOW() and the other clock functions (DWL-06) | done for the POC; the remaining SQL (window functions, ROLLUP, `_ci` LIKE, GROUP_CONCAT, ...) is [DWL-09](/project_duckdb/DWL-09-sql-coverage-extension.md) |
+| Query offload: expressions, joins, subqueries, derived tables, views, CTEs, UNION / INTERSECT / EXCEPT, LIKE, collations, prepared statement parameters and variables, CAST / CONVERT, DATE_FORMAT, NOW() and the other clock functions (DWL-06) | done |
+| SQL coverage, Beta items ([DWL-09](/project_duckdb/DWL-09-sql-coverage-extension.md)): window functions; LIKE, string expressions, DISTINCT / set operations and LOCATE on non-binary collations; TIMESTAMPDIFF, intervals of any unit, STR_TO_DATE; named time zones with daylight saving; ROLLUP, CUBE, GROUPING SETS, GROUPING(); GROUP_CONCAT; BIT_AND / OR / XOR, STD / VARIANCE; unsigned subtraction checked as MySQL does | done (merged 2026-12-11); the remaining items are GA |
+| Crash safety and consistency check (DWL-10): crash points and `crash_*` tests, lag and gap tests, `duckdb_check_copy()`, `crash_loop.sh` | done (merged 2026-12-13) |
+| Apply throughput and refresh after DDL (DWL-11): committer thread beside the reader, growing batches, rebuilds on a refresh worker, column changes in place, lag and rows applied per table, binary logs kept from PURGE | done (merged 2026-12-17) |
+| Storage: one native DuckDB file (`repository.duckdb`); DuckLake and CRoaring removed 2026-12-17. A DuckLake lake from before 2026-11-25 that was never migrated refuses the start and names the tag `duckdb-ducklake-migration`, which migrates it | done |
+| Resource governance, storage space, backup, CI, target release; then history completion, types, security, observability, packaging, upgrades, operations guide, data layout and indexes, vector search (DWL-12 … DWL-25) | planned or proposed — [worklog index](/project_duckdb/worklog-index.md) |
 | JSON and spatial columns (loaded; the column itself, IS NULL and COUNT offloaded) | done |
 | DuckDB errors at the start of execution (out of memory, temporary disk full): the query runs on InnoDB | done |
 | Performance work against AliSQL and MariaDB: native DuckDB storage (`repository.duckdb`), correlated subqueries as LATERAL, NOT EXISTS / EXISTS inside OR as anti / semi joins, fewer casts, CHAR compared without rtrim | done (2026-11-25/26) — see [Performance](#performance) |
 | FULL scope guard (DWL-07) | done |
 | TPC-H, 22 queries (correctness check at scale factor 0.01) | **22 of 22 offloaded with identical results**, none wrong — [details](/project_duckdb/tpch/README.md); all 22 also run offloaded in HammerDB TPROC-H at scale factor 100 on a release build |
-| Tests | 57 MTR tests (one with a source and a replica), each offloaded query run with offload OFF and FORCED and the results compared; 43 unit tests |
+| Tests | 86 MTR tests (one with a source and a replica), each offloaded query run with offload OFF and FORCED and the results compared; 51 unit tests |
 
-Not yet supported:
-- Window functions, ROLLUP, GROUP_CONCAT.
-- Functions on TIMESTAMP columns when the session time zone has daylight
-  saving (UTC and fixed offsets are translated).
+Not yet supported (examples; such queries run on InnoDB):
+- UPPER / LOWER, CAST of strings, REGEXP, `<=>`, bit operators.
+- Recursive CTEs, LATERAL derived tables, row constructors.
 - Functions and comparisons on JSON and spatial columns (the columns
   themselves are loaded and can be selected).
-- VECTOR columns, DECIMAL columns above precision 38, tables without a
-  primary key.
+- VECTOR columns, DECIMAL columns above precision 38, zero dates, tables
+  without a primary key (such tables cannot be loaded).
 - Offload inside multi-statement transactions (`autocommit = 0`, `BEGIN`):
   MySQL never uses a secondary engine there.
 
-The full list is in [HOWTO § 12](/project_duckdb/HOWTO.md); the plan to
-cover them is [DWL-09](/project_duckdb/DWL-09-sql-coverage-extension.md).
+The construct-by-construct state is the
+[SQL coverage tracker](/project_duckdb/duckdb-secondary-engine-design.md#sql-coverage-tracker)
+of the design document; the plan for the rest is
+[DWL-09](/project_duckdb/DWL-09-sql-coverage-extension.md) (GA items).
 
 ## Quick start
 
 Build (the first build compiles DuckDB and takes a while):
 
 ```bash
-git clone -b 9.7-duckdb https://github.com/Tusamarco/percona-server-duckdb-se.git percona-server
+git clone -b duckdb-beta https://github.com/Tusamarco/percona-server-duckdb-se.git percona-server
 cd percona-server
 git submodule update --init extra/duckdb/duckdb
 mkdir ../build && cd ../build
@@ -197,7 +217,9 @@ loading tables on a replica.
 ## Performance
 
 HammerDB TPROC-H at scale factor 100 (about 600 million LINEITEM rows),
-release build, results of 28 November 2026. duckdb_SE is this secondary
+release build, results of 28 November 2026: measured on the proof of
+concept, before DuckDB v2.0.1 and before DWL-09 and DWL-11 (not measured
+again since). duckdb_SE is this secondary
 engine; the AliSQL and MariaDB DuckDB engines ran the same HammerDB
 workload at the same scale factor. Each value is the mean query time in
 seconds over 3 runs (per run: the mean over its VUsers). Ratios are duckdb_SE's time divided by the
@@ -381,11 +403,12 @@ earlier measurements in [`project_duckdb/perf`](/project_duckdb/perf).
 
 | Document | For |
 |---|---|
-| [POC summary](/project_duckdb/POC-summary.md) | What the proof of concept built and proves, its limits, the plan to beta and GA |
+| [Roadmap](/project_duckdb/ROADMAP.md) | Where the project is and where it is going, stage by stage |
+| [POC summary](/project_duckdb/POC-summary.md) | What the proof of concept built and proves, its limits, the plan to beta and GA (historical, 2026-11-29) |
 | [Design](/project_duckdb/duckdb-secondary-engine-design.md) | Goals, architecture, decisions and risks |
 | [Tutorial](/project_duckdb/TUTORIAL.md) | A first session, step by step |
 | [HOWTO](/project_duckdb/HOWTO.md) | Reference: configuration, variables, status, limitations |
-| [Worklogs](/project_duckdb/worklog-index.md) | DWL-01 … DWL-08 (POC), DWL-09 … DWL-23 (beta and GA), the work item by item |
+| [Worklogs](/project_duckdb/worklog-index.md) | DWL-01 … DWL-08 (POC), DWL-09 … DWL-25 (beta, GA and beyond), the work item by item |
 | [Manual test plan](/project_duckdb/manual-test-plan.md) | Scenarios run by hand, with results |
 | [MTR suite](/storage/duckdb/mysql-test/duckdb) | Automated tests |
 | [TPC-H check](/project_duckdb/tpch/README.md) | Query-by-query status |

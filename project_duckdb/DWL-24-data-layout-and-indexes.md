@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: measured; indexes deferred, clustering and IN-list batches planned after DWL#9 (decided with Marco 2026-12-05) — Target: Beta
+Affects: Percona Server 9.7 — Status: measured; indexes deferred, clustering and IN-list batches planned after DWL#9 (decided with Marco 2026-12-05; DWL#9's Beta items done 2026-12-11; not started yet) — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 

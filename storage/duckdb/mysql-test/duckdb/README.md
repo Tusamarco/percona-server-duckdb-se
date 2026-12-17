@@ -18,8 +18,9 @@ MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb
 
 `t/suite.opt` loads `ha_duckdb.so` from `<build>/plugin_output_directory`
 (`$MTR_BINDIR`, set by the build's `mtr` wrapper); `my.cnf` sets the binlog
-options the engine needs and a small DuckDB (512M, 2 threads). A debug build
-needs about 1.5 hours for the suite with `--parallel=2` (an HDD machine),
+options the engine needs and a small DuckDB (512M, 2 threads). On a debug build
+the last full run (2026-12-17: 86 tests, `--parallel=2`) took about 55
+minutes of wall time (MTR: 6,328 s of test time over the two workers),
 mostly loads and DuckDB commits. On a busy machine a test can exceed MTR's
 default 15-minute limit: add `--testcase-timeout=45`.
 
@@ -31,6 +32,8 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `include/have_duckdb.inc` | skips without the plugin; suppressions for the plugin's expected warnings |
 | `include/wait_applier.inc` | waits until the applier is idle at the binary log end (a debug build's DuckDB commit can exceed the freshness wait) |
 | `include/duckdb_compare.inc` | `$query` with OFF and FORCED: results compared (`--diff_files`), the FORCED run must have run in DuckDB |
+| `include/duckdb_compare_ci.inc` | as `duckdb_compare.inc`, with both results lowercased before the comparison: grouped strings that may show any spelling of values equal under a case-insensitive collation (`duckdb_grouped_spelling = ANY`) |
+| `include/duckdb_compare_sets.inc` | statements InnoDB cannot run (CUBE, GROUPING SETS: error 6033): `$query` in DuckDB (FORCED) against `$reference`, its UNION ALL equivalent on InnoDB, rows compared sorted, then shown in DuckDB's order |
 | `include/duckdb_refused.inc` | `$query` refused with FORCED (reason recorded), ON gives the InnoDB rows |
 | `include/tables_*.inc` | test tables (as `project_duckdb/offload_queries/duckdb_offload_setup.sql`) |
 | `include/cleanup.inc` | drops the test tables, discards stale history copies |
@@ -66,7 +69,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_aggregates` | DWL-09 item 6 against InnoDB: BIT_AND / BIT_OR / BIT_XOR (signed as two's complement, unsigned maximum, DECIMAL rounded, BIT columns, no row, only NULLs, over a window); the STD / VARIANCE family (grouped and over a window, data exact in binary); GROUP_CONCAT (numbers, `_bin` text, DECIMAL, dates, separators, ORDER BY with ENUM, several fields, DISTINCT by value and by `_ci` collation, no row, only NULLs, a join, the cut at group_concat_max_len on a character boundary with warning 1260); refused: DOUBLE / string BIT_* arguments, STD under REFUSE, DISTINCT ordered by another expression, no order in a join under STRICT, a self-join reading both copies (2026-12-07) |
 | `offload_cube` | DWL-09 5b: CUBE and GROUPING SETS (InnoDB cannot run them: error 6033) against their UNION ALL definition on InnoDB, rows compared sorted (`duckdb_compare_sets.inc`), then recorded in the documented order (2026-12-11) |
 | `offload_round_enum` | DWL-09: ROUND of DOUBLE / FLOAT (MySQL's half-to-even rounding and its edge cases) and an ENUM / SET of a derived table or CTE ordered outside (by index), against InnoDB (2026-12-11) |
-| `offload_rollup` | DWL-09 item 5: WITH ROLLUP / ROLLUP() and GROUPING() against InnoDB, most queries without ORDER BY so MySQL's order is compared too (numbers, dates, YEAR() / MONTH(), three levels, COUNT(DISTINCT), GROUPING() in each clause, ORDER BY ties, LIMIT, ENUM, a join, `_ci` and PAD SPACE keys); STRICT refusal; CUBE / GROUPING SETS: 6033 on InnoDB, refused in DuckDB (2026-12-08) |
+| `offload_rollup` | DWL-09 item 5: WITH ROLLUP / ROLLUP() and GROUPING() against InnoDB, most queries without ORDER BY so MySQL's order is compared too (numbers, dates, YEAR() / MONTH(), three levels, COUNT(DISTINCT), GROUPING() in each clause, ORDER BY ties, LIMIT, ENUM, a join, `_ci` and PAD SPACE keys); STRICT refusal; CUBE / GROUPING SETS: 6033 on InnoDB, run in DuckDB since 5b (`offload_cube`) (2026-12-08) |
 | `offload_grouped_spelling` | `duckdb_grouped_spelling`: groups holding `'Paris'`, `'paris'`, `'PARIS'` (a column in a join, an expression, a dependent column, MIN / MAX in a join) offloaded under ANY (compared with InnoDB case-insensitively, `duckdb_compare_ci.inc`), refused under STRICT, the SET_VAR hint (2026-12-02) |
 | `offload_group_dependent` | DWL-09 item 13: columns dependent on the GROUP BY columns shown without an aggregate, as `any_value()` (TPC-C checks 8 and 9 of sysbench-tpcc, a primary key, an equality, select list / HAVING / ORDER BY); a `_ci` string with two spellings in a group and the mode without `ONLY_FULL_GROUP_BY` refused (2026-12-02) |
 | `offload_string_expr_ci` | DWL-09 2b: string expressions under non-binary collations through `mysql_weight()` (MySQL's weight computed in DuckDB), 30 queries against InnoDB: comparisons with constants and columns, a join on an expression, IN, BETWEEN, ORDER BY, GROUP BY counts and values, HAVING, COUNT(DISTINCT), MIN / MAX, simple CASE, IN / NOT IN subqueries (NULL, correlated); a group with two spellings refused (2026-12-01) |
@@ -93,7 +96,6 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_yb` | YEAR and BIT: load, applier, results (YEAR columns zero-filled, BIT as bytes), unsigned arithmetic, refusals (36) |
 | `offload_refusals` | the refusal lists `project_duckdb/offload_queries/duckdb_offload_*_refusals.sql` |
 | `offload_counters` | SUM / AVG of FLOAT and DOUBLE (`duckdb_offload_float_aggregates`), FLOAT sent as FLOAT, the offload counters (runs, EXPLAIN, waits), `duckdb_offload_wait_timeout_ms`, the user's `optimizer_switch` kept around offload |
-
 | `binlog_safety` | writes the binary log would not carry in full refused on tables with a copy (sql_log_bin = 0, binlog_format STATEMENT / MIXED, binlog_row_image MINIMAL / NOBLOB); with the guard skipped (debug point) the applier marks the copy stale; binlog_order_commits switched OFF stops the applier (2026-11-26) |
 | `binlog_reset` | RESET BINARY LOGS AND GTIDS while copies are loaded; repoint to FIRST |
 | `ddl_wait` | T0: the statement after a DDL waits for the copy refresh, with progress; timeout and KILL |
@@ -106,7 +108,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_exists_pair` | EXISTS and NOT EXISTS on the same column (TPC-H Q21), NOT IN; the DuckDB plan checked (no cross product, anti join) |
 | `offload_lateral` | correlated scalar / ALL / ANY subqueries as LATERAL; uncorrelated IN with GROUP BY left as it is |
 | `offload_char_or` | CHAR compared without rtrim (load under PAD_CHAR_TO_FULL_LENGTH), constant SUBSTRING, EXISTS / IN / NOT EXISTS inside OR |
-| `offload_timestamp_fn` | functions, DATE_FORMAT, arithmetic and CAST on TIMESTAMP columns under UTC and fixed-offset session zones; a zone with daylight saving refused (2026-11-26) |
+| `offload_timestamp_fn` | functions, DATE_FORMAT, arithmetic and CAST on TIMESTAMP columns under UTC and fixed-offset session zones (2026-11-26); a zone with daylight saving through MySQL's own conversion in DuckDB since DWL-09 item 4 |
 | `offload_edge_strings` | D1: edge strings (combining marks, emoji modifiers, ß, Turkish i, trailing spaces vs tabs) under 8 collations: equality, ordering, grouping, distinct, MIN / MAX, joins |
 | `generated_columns` | VIRTUAL and STORED generated columns, expression defaults: load, applier, queries, DDL refresh |
 | `client_charsets` | results to clients with latin1, utf8mb3, cp1251 and no conversion |
@@ -122,7 +124,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 
 Not in MTR (manual-test-plan.md): restarts with special options and long
 runs: startup failures (11), replica with a source (18), the applier
-waiting for the InnoDB commit with semi-sync (24), lake relocation (31),
+waiting for the InnoDB commit with semi-sync (24), moving the repository file (31),
 performance (29).
 
 ## Adding a test
