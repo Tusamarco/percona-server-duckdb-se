@@ -21,12 +21,10 @@ duckdb_extension_load(core_functions)
 duckdb_extension_load(parquet)
 duckdb_extension_load(json)
 duckdb_extension_load(icu)
-duckdb_extension_load(ducklake SOURCE_DIR ${DUCKLAKE_SOURCE_DIR})
-duckdb_extension_statically_link(core_functions parquet json icu ducklake)
+duckdb_extension_statically_link(core_functions parquet json icu)
 
 # We compile every DuckDB component with the C++ standard of the server build.
-# Some components force their own: DuckLake sets CMAKE_CXX_STANDARD 17 and the
-# bundled re2 adds -std=c++17. At the end of configuration we set the standard on
+# Some components force their own: the bundled re2 adds -std=c++17. At the end of configuration we set the standard on
 # every target and drop hard-coded -std options. No upstream file is modified.
 IF(NOT PS_DUCKDB_CXX_STANDARD)
   MESSAGE(FATAL_ERROR "PS_DUCKDB_CXX_STANDARD must be set by cmake/duckdb.cmake")

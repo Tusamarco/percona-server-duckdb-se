@@ -1,0 +1,18 @@
+call mtr.add_suppression("DuckDB repository .* does not exist and .*catalog.ducklake is a DuckLake lake");
+call mtr.add_suppression("Plugin 'duckdb' registration as a STORAGE ENGINE failed");
+call mtr.add_suppression("Plugin 'duckdb' init function returned error");
+call mtr.add_suppression("Plugin duckdb reported: .*Plugin not loaded");
+# Started on a DuckLake lake never migrated: the plugin is not loaded
+# restart: --loose-duckdb_data_path=MYSQLTEST_VARDIR/tmp/old_ducklake
+SELECT COUNT(*) AS duckdb_loaded FROM information_schema.PLUGINS
+WHERE PLUGIN_NAME = 'duckdb';
+duckdb_loaded
+0
+Pattern "is a DuckLake lake of a version before 2026-11-25, which this version cannot read: start once with a version up to the tag duckdb-ducklake-migration" found
+# Nothing was created next to the old lake, and it is untouched
+not a real catalog: the plugin must not open it
+# Back on the suite's repository: loaded again
+# restart
+SELECT PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'duckdb';
+PLUGIN_STATUS
+ACTIVE

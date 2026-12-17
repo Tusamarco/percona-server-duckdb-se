@@ -41,7 +41,11 @@ rebuilt from purged binary logs).
    after reviewers' comments on dropping Parquet: files of other systems
    ease adoption and migration). DuckDB's readers are still built
    (`parquet`, `json` extensions); Parquet was dropped only as the
-   storage of the copy (DuckLake, 2026-11-25: scans 2-3x slower). Two
+   storage of the copy (DuckLake, 2026-11-25: scans 2-3x slower). The
+   DuckLake library itself was removed on 2026-12-17 (Marco): Parquet
+   needs only DuckDB's `parquet` extension; reading or writing DuckLake
+   catalogs, if wanted, brings DuckLake back at the head of its branch
+   for our DuckDB version. Two
    paths, because the copy must equal InnoDB:
    - **history into a history copy, directly**: rows archived elsewhere
      (a data lake, an old warehouse export) loaded as archived rows of a

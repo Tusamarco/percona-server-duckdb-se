@@ -54,7 +54,7 @@ the TPC-H measurements, without what a server image does not need:
 | `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER` | clang / clang++ (21 on Fedora 43) | reference compiler; the server is C++23 |
 | `CMAKE_BUILD_TYPE` | `RelWithDebInfo` (`BUILD_TYPE` argument) | optimized; debug info removed by `--strip` at install |
 | `CMAKE_INSTALL_PREFIX` | `/usr/local/mysql` | |
-| `WITH_DUCKDB` | `ON` | builds DuckDB, DuckLake, CRoaring (submodules) and the plugin |
+| `WITH_DUCKDB` | `ON` | builds DuckDB (submodule) and the plugin |
 | `WITH_SSL`, `WITH_CURL` | `system` | Fedora's OpenSSL and libcurl (installed in the runtime stage too) |
 | `WITH_UNIT_TESTS`, `WITH_ROUTER`, `WITH_NDB` | `OFF` | not part of a server image |
 | `WITH_PERCONA_TELEMETRY`, `WITH_AUTHENTICATION_KERBEROS` | `OFF` | as in the release build |
@@ -89,13 +89,13 @@ the TPC-H measurements, without what a server image does not need:
 
 ## 3. Prepare the source tree
 
-The DuckDB, DuckLake and CRoaring sources are git submodules: they must be
+The DuckDB sources are a git submodule: they must be
 checked out before the build, the image build has no `.git` to fetch them.
 
 ```bash
 cd /opt/mysql_source/percona-server          # the repository root
-git submodule update --init extra/duckdb/duckdb extra/duckdb/ducklake extra/duckdb/croaring
-git submodule status extra/duckdb            # three lines, no leading "-"
+git submodule update --init extra/duckdb/duckdb
+git submodule status extra/duckdb            # one line, no leading "-"
 ```
 
 The build context is the whole working tree as it is, uncommitted changes

@@ -17,7 +17,7 @@
 # this source tree. Build from the repository root (the submodules under
 # extra/duckdb must be checked out):
 #
-#   git submodule update --init extra/duckdb/duckdb extra/duckdb/ducklake extra/duckdb/croaring
+#   git submodule update --init extra/duckdb/duckdb
 #   docker build -f project_duckdb/docker/Dockerfile \
 #     --build-arg JOBS=8 --build-arg GIT_COMMIT=$(git describe --always --dirty --abbrev=12) \
 #     -t percona-server-duckdb:9.7 .

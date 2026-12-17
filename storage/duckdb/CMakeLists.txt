@@ -83,7 +83,7 @@ IF(LINUX)
   # library (libmysqlservices.a) must stay visible: mysqld binds the plugin
   # service pointers with dlsym() when it loads the plugin.
   SET(_duckdb_hidden_libs)
-  FOREACH(lib ${DUCKDB_STATIC_LIBS} roaring)
+  FOREACH(lib ${DUCKDB_STATIC_LIBS})
     LIST(APPEND _duckdb_hidden_libs lib${lib}.a)
   ENDFOREACH()
   STRING(REPLACE ";" ":" _duckdb_hidden_libs "${_duckdb_hidden_libs}")

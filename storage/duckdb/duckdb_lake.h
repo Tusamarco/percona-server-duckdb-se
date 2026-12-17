@@ -41,11 +41,6 @@ struct LakeSettings {
   unsigned int threads;
   unsigned int executor_threads;
   unsigned long long executor_stack_size;
-  /** duckdb_lake_relocate: when an earlier version's DuckLake lake is
-      migrated and its catalog stores another data path (moved or restored
-      elsewhere), read its files from duckdb_data_path. The native lake
-      file stores no path: a moved lake always opens. */
-  bool relocate;
   /** duckdb_tmp_path: where DuckDB spills (empty: <data_path>/tmp; a
       relative path against the datadir). */
   const char *tmp_path;
@@ -54,8 +49,9 @@ struct LakeSettings {
 /**
   The DuckDB instance of this server, in memory, with the lake attached as
   "lake": a native DuckDB database file, repository.duckdb (2026-11-25,
-  named lake.duckdb until 2026-11-26; DuckLake
-  before, migrated at the first start). There is one per process. Callers hold mutex() around open(), close()
+  named lake.duckdb until 2026-11-26). A DuckLake lake of a version before
+  2026-11-25 is refused: the versions up to the tag duckdb-ducklake-migration
+  migrate it. There is one per process. Callers hold mutex() around open(), close()
   and the setters. Every DuckDB call runs on an executor thread. All functions
   follow the server convention: true means error, with the message in *err.
 */
@@ -142,15 +138,11 @@ class Lake {
   bool run_all(const char *const *statements, std::string *err);
   /** DuckDB part of open(): runs on an executor thread. */
   bool open_duckdb(const std::string &lake, const std::string &tmp,
-                   const LakeSettings &settings, bool migrate,
-                   std::string *err);
+                   const LakeSettings &settings, std::string *err);
   /** Closes DuckDB: runs on an executor thread. */
   void close_duckdb();
   /** Drops build tables left by a load interrupted before its swap. */
   void drop_build_leftovers();
-  /** Copies a DuckLake lake of an earlier version into the native file. */
-  bool migrate_from_ducklake(const std::string &lake,
-                             const LakeSettings &settings, std::string *err);
 
   std::mutex m_mutex;
   std::mutex m_apply_mutex;
