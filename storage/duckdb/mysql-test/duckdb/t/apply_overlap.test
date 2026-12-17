@@ -39,6 +39,9 @@ SET GLOBAL debug = '+d,duckdb_hold_committer';
 INSERT INTO ov VALUES (4, 4, 'd');
 --let $wait_condition= SELECT VARIABLE_VALUE = 'committing' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
 --source include/wait_condition.inc
+# Batch B stays open while we write (a slow machine must not close it on
+# the delay: the reader would wait for batch A before reading the rest).
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 600000;
 --let $applied_held= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_position', Value, 1)
 # Each update depends on the one before: applied out of order, v differs.
 --disable_query_log
@@ -58,6 +61,7 @@ DELETE FROM ov WHERE id = 2;
 --disable_query_log
 --eval SELECT $applied_now = $applied_held AS applied_still_held, $applied_now < $binlog_end AS reader_ahead
 --enable_query_log
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;
 
 --echo # 2. A query waits for both batches (duckdb_offload_wait_applied)
 --connect (con1, localhost, root,,)
@@ -101,6 +105,7 @@ SET GLOBAL debug = '+d,duckdb_hold_committer';
 INSERT INTO ov VALUES (6, 6, 'f', 6);
 --let $wait_condition= SELECT VARIABLE_VALUE = 'committing' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
 --source include/wait_condition.inc
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 600000;
 UPDATE ov SET v = v * 2 WHERE id = 6;
 INSERT INTO ov VALUES (7, 7, 'g', 7);
 --let $binlog_end= query_get_value(SHOW BINARY LOG STATUS, Position, 1)

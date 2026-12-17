@@ -38,7 +38,8 @@ duckdb_apply_rows_written duckdb_apply_batches duckdb_apply_time_read_us
 duckdb_apply_time_write_us duckdb_apply_time_commit_us duckdb_apply_time_refresh_us
 duckdb_apply_reader_state_code duckdb_memory_used_bytes duckdb_apply_last_batch
 duckdb_offload_queries duckdb_offload_waits duckdb_query_slot_waits
-duckdb_query_slot_wait_us duckdb_executor_queue_waits duckdb_executor_queue_wait_us"
+duckdb_query_slot_wait_us duckdb_executor_queue_waits duckdb_executor_queue_wait_us
+duckdb_apply_time_wait_commit_us duckdb_apply_batch_memory_max"
 IN=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
 # One query per sample, the values in the order of VARS.
 ORDER=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
@@ -76,15 +77,21 @@ summary() {
              sw = b[18] - a[18]; swus = b[19] - a[19]
              qw = b[20] - a[20]; qwus = b[21] - a[21]
              qd = (q > 0 ? q : 1)
+             # DWL-11 11h (columns 22-23; empty in older CSVs): the committer
+             # writes and commits beside the reader, so busy can pass 100%;
+             # reader = reading + waiting for the committer, committer =
+             # write + commit, each as a share of the wall time.
+             wt = b[22] - a[22]; bmem = b[23] + 0
+             rdr = 100 * (rd + wt) / (secs * 1e6); cmt = 100 * (wr + cm) / (secs * 1e6)
              if (fmt == "csv") {
-               print "run,samples,seconds,lag_max,lag_p50,lag_p95,lag_p99,trx_per_s,rows_per_s,batches,trx_per_batch,busy_pct,read_pct,write_pct,commit_pct,refresh_pct,write_ms_per_batch,commit_ms_per_batch,behind_until_s,memory_max_mb,queries_per_s,slot_waited_pct,slot_wait_ms_per_query,queue_waits,queue_wait_ms_per_query,ryw_waits"
-               printf "%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.0f,%.0f,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%.0f,%.1f,%.1f,%.2f,%d,%.2f,%d\n",
+               print "run,samples,seconds,lag_max,lag_p50,lag_p95,lag_p99,trx_per_s,rows_per_s,batches,trx_per_batch,busy_pct,read_pct,write_pct,commit_pct,refresh_pct,write_ms_per_batch,commit_ms_per_batch,behind_until_s,memory_max_mb,queries_per_s,slot_waited_pct,slot_wait_ms_per_query,queue_waits,queue_wait_ms_per_query,ryw_waits,reader_pct,reader_wait_commit_pct,committer_pct,batch_memory_max_mb"
+               printf "%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.0f,%.0f,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%.0f,%.1f,%.1f,%.2f,%d,%.2f,%d,%.1f,%.1f,%.1f,%.0f\n",
                       run, n, secs, max, p50, p95, p99, trx / secs, rows / secs, batches,
                       (batches > 0 ? trx / batches : 0), 100 * busy / (secs * 1e6),
                       100 * rd / busy, 100 * wr / busy, 100 * cm / busy, 100 * rf / busy,
                       (batches > 0 ? wr / batches / 1000 : 0), (batches > 0 ? cm / batches / 1000 : 0),
                       behind, mem / 1048576, q / secs, 100 * sw / qd, swus / qd / 1000,
-                      qw, qwus / qd / 1000, ryw
+                      qw, qwus / qd / 1000, ryw, rdr, 100 * wt / (secs * 1e6), cmt, bmem / 1048576
                exit
              }
              printf "samples %d over %d s\n", n, secs
@@ -96,6 +103,8 @@ summary() {
              if (batches > 0)
                printf "per batch: write %.1f ms, commit %.1f ms\n", wr / batches / 1000, cm / batches / 1000
              printf "last sample behind (lag > 0): %d s after the start; DuckDB memory max %.0f MB\n", behind, mem / 1048576
+             printf "since DWL-11 11h: reader %.1f%% of the time (of it waiting for the committer %.1f%%), committer %.1f%%; largest batch %.0f MB\n",
+                    rdr, 100 * wt / (secs * 1e6), cmt, bmem / 1048576
              printf "queries offloaded: %.1f/s; %.1f%% waited for a slot (%.2f ms per query); %d executor queue waits (%.2f ms per query, applier tasks included); %d read-your-writes waits\n",
                     q / secs, 100 * sw / qd, swus / qd / 1000, qw, qwus / qd / 1000, ryw
            }' "$OUT"
@@ -107,7 +116,7 @@ if [ "${1:-}" = "--summary" ]; then
 fi
 : "${MYSQL:?set MYSQL to the mysql command with connection options}"
 trap 'echo >&2; summary; exit 0' INT TERM
-echo "time,lag_seconds,lag_bytes,transactions_read,rows_written,batches,time_read_us,time_write_us,time_commit_us,time_refresh_us,state_code,memory_used_bytes,last_batch_trx,last_batch_rows,last_batch_ms,offload_queries,offload_waits,slot_waits,slot_wait_us,queue_waits,queue_wait_us" > "$OUT"
+echo "time,lag_seconds,lag_bytes,transactions_read,rows_written,batches,time_read_us,time_write_us,time_commit_us,time_refresh_us,state_code,memory_used_bytes,last_batch_trx,last_batch_rows,last_batch_ms,offload_queries,offload_waits,slot_waits,slot_wait_us,queue_waits,queue_wait_us,wait_commit_us,batch_memory_max" > "$OUT"
 
 # On stderr: stdout carries only the summary (SUMMARY_FORMAT=csv: one row).
 echo "sampling every ${INTERVAL}s into $OUT$( [ "$DURATION" -gt 0 ] && echo " for ${DURATION}s"), Ctrl-C to stop" >&2
