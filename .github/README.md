@@ -381,6 +381,7 @@ earlier measurements in [`project_duckdb/perf`](/project_duckdb/perf).
 
 | Document | For |
 |---|---|
+| [Roadmap](/project_duckdb/ROADMAP.md) | Where the project is and where it is going, stage by stage |
 | [POC summary](/project_duckdb/POC-summary.md) | What the proof of concept built and proves, its limits, the plan to beta and GA |
 | [Design](/project_duckdb/duckdb-secondary-engine-design.md) | Goals, architecture, decisions and risks |
 | [Tutorial](/project_duckdb/TUTORIAL.md) | A first session, step by step |
