@@ -396,7 +396,7 @@ sequenceDiagram
 6. **Starting in DuckDB.** DuckDB prepares the SQL (a bind error is a
    refusal). The query then waits for its turn in its lane (DWL#12): at
    most `duckdb_max_concurrent_queries` compute at once, of which
-   `duckdb_short_queries_reserved` (default half) are kept for short
+   `duckdb_short_queries_reserved` (default 1) are kept for short
    queries; the others wait (stage `waiting to run in DuckDB (short lane)`
    or `(heavy lane)`). The lane comes from `duckdb_query_lane`, else from
    the average time of earlier runs of the same statement shape (digest
@@ -481,7 +481,7 @@ All variables are plugin variables of the `duckdb` plugin, so the server adds th
 | `duckdb_encryption` | BOOL | OFF | global | no | Not implemented: ON makes the plugin init fail ("not supported in this version"); designed in Encryption, DWL#19 |
 | `duckdb_executor_threads` | int | 0 = one per core (since 2026-11-26; was 4) | global | yes | Threads that run DuckDB calls; 0, or 1 to the number of cores; above the cores at startup it is lowered with a warning. An offloaded query holds one while DuckDB computes its first rows |
 | `duckdb_max_concurrent_queries` | int | 0 = max(2, cores / 4) | global | yes | Offloaded queries computing in DuckDB at once; the others wait (stages `waiting to run in DuckDB (short lane)` / `(heavy lane)`), KILL ends the wait (since 2026-11-27) |
-| `duckdb_short_queries_reserved` | int | 0 = half | global | yes | Of `duckdb_max_concurrent_queries`, kept for short queries; heavy queries run in the others; at least 1, at most the limit - 1 (DWL#12, 2026-12-18) |
+| `duckdb_short_queries_reserved` | int | 1 | global | yes | Of `duckdb_max_concurrent_queries`, kept for short queries; heavy queries run in the others; at least 1, at most the limit - 1 (DWL#12, 2026-12-18) |
 | `duckdb_short_query_time` | int (ms) | 500 | global | yes | A shape whose earlier runs averaged less is short; 0: earlier runs not used |
 | `duckdb_short_query_cost` | int | 0 = not used | global | yes | First run with `use_secondary_engine = ON`: short when the InnoDB plan cost is below |
 | `duckdb_lane_history_size` | int | 4096 | global | yes | Statement shapes whose average time is kept (least recently used dropped); 0: none |
@@ -1429,7 +1429,7 @@ history)
       `query_slots`.
 - [x] Lanes (DWL#12, 2026-12-18): at 16 streams short queries (Q2, Q11,
       Q22) were 2-3x slower waiting behind heavy ones.
-      `duckdb_short_queries_reserved` (default half) of the running
+      `duckdb_short_queries_reserved` (default 1) of the running
       queries are kept for short ones; the lane comes from
       `duckdb_query_lane`, the average time of earlier runs of the same
       statement digest, the InnoDB plan cost (ON only: with FORCED and in

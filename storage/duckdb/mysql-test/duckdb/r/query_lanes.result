@@ -11,12 +11,12 @@ SELECT @@GLOBAL.duckdb_short_query_time, @@GLOBAL.duckdb_short_query_cost,
 @@GLOBAL.duckdb_short_queries_reserved, @@GLOBAL.duckdb_lane_history_size,
 @@SESSION.duckdb_query_lane;
 @@GLOBAL.duckdb_short_query_time	@@GLOBAL.duckdb_short_query_cost	@@GLOBAL.duckdb_short_queries_reserved	@@GLOBAL.duckdb_lane_history_size	@@SESSION.duckdb_query_lane
-500	0	0	4096	AUTO
+500	0	1	4096	AUTO
 SET SESSION duckdb_query_lane = 'FAST';
 ERROR 42000: Variable 'duckdb_query_lane' can't be set to the value of 'FAST'
-# 4 at once, half kept for short queries: at most 2 heavy queries
+# 4 at once, 2 kept for short queries: at most 2 heavy queries
 SET GLOBAL duckdb_max_concurrent_queries = 4;
-SET GLOBAL duckdb_short_queries_reserved = 0;
+SET GLOBAL duckdb_short_queries_reserved = 2;
 SELECT VARIABLE_VALUE INTO @hw0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits_heavy';
 SELECT VARIABLE_VALUE INTO @sw0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits_short';
 # h1 and h2 (HEAVY) fill the heavy lane and stay there
@@ -81,8 +81,14 @@ SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g;
 g	SUM(v)
 1	30
 2	70
-SET DEBUG_SYNC = 'RESET';
+# 0 is below the minimum: 1
 SET GLOBAL duckdb_short_queries_reserved = 0;
+Warnings:
+Warning	1292	Truncated incorrect duckdb_short_queries_reserved value: '0'
+SELECT @@GLOBAL.duckdb_short_queries_reserved;
+@@GLOBAL.duckdb_short_queries_reserved
+1
+SET DEBUG_SYNC = 'RESET';
 # AUTO: the first run of a shape is heavy (FORCED: no InnoDB plan),
 # the next ones use its average time; other values, same shape.
 # (FORCED in a hint: the session reads performance_schema too.)

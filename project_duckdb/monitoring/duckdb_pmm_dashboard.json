@@ -3355,7 +3355,7 @@
             "uid": "${datasource}"
           },
           "expr": "mysql_global_variables_duckdb_short_queries_reserved{service_name=~\"$service_name\"}",
-          "legendFormat": "kept for short queries (0: half)",
+          "legendFormat": "kept for short queries",
           "refId": "D"
         }
       ],

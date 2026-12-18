@@ -1483,7 +1483,7 @@ time; the others wait (SHOW PROCESSLIST: `Waiting to run in DuckDB: ...`;
 EXPLAIN is not counted.
 
 **Lanes** (since 2026-12-18): `duckdb_short_queries_reserved` (global,
-dynamic, default 0 = half) of those are kept for short queries, so that a
+dynamic, default 1) of those are kept for short queries, so that a
 short query does not wait behind heavy ones. A statement is short when its
 earlier runs (same shape: values replaced by `?`) took less than
 `duckdb_short_query_time` (500 ms) on average; a first run is short when

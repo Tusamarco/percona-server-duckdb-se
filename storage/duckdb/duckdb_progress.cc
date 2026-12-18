@@ -199,8 +199,7 @@ void admit(Lane lane) {
 
 unsigned QuerySlot::resolve_reserved(unsigned limit, unsigned setting) {
   if (limit <= 1) return 0;
-  unsigned r = setting == 0 ? limit / 2 : setting;
-  if (r < 1) r = 1;
+  unsigned r = setting < 1 ? 1 : setting;
   if (r > limit - 1) r = limit - 1;
   return r;
 }

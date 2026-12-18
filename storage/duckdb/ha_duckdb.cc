@@ -83,7 +83,7 @@ unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, cores / 4)
 // Lanes (DWL#12, 2026-12-18).
 unsigned int srv_short_query_time = 500;          // ms
 unsigned long long srv_short_query_cost = 0;      // 0: not used
-unsigned int srv_short_queries_reserved = 0;      // 0: half
+unsigned int srv_short_queries_reserved = 1;
 unsigned int srv_lane_history_size = 4096;        // 0: no history
 const char *query_lane_names[] = {"AUTO", "SHORT", "HEAVY", nullptr};
 TYPELIB query_lane_typelib = {3, "", query_lane_names, nullptr};
@@ -774,9 +774,9 @@ MYSQL_SYSVAR_UINT(short_queries_reserved, srv_short_queries_reserved,
                   PLUGIN_VAR_RQCMDARG,
                   "Lanes (DWL#12): how many of duckdb_max_concurrent_queries "
                   "are kept for short queries; heavy queries run in the "
-                  "others, short queries in any. 0 (default): half. Always "
-                  "at least 1 and at most duckdb_max_concurrent_queries - 1.",
-                  nullptr, nullptr, 0, 0, 65536, 0);
+                  "others, short queries in any. At most "
+                  "duckdb_max_concurrent_queries - 1 (none when that is 1).",
+                  nullptr, nullptr, 1, 1, 65536, 0);
 
 MYSQL_SYSVAR_UINT(lane_history_size, srv_lane_history_size,
                   PLUGIN_VAR_RQCMDARG,

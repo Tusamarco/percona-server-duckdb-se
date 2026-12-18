@@ -79,8 +79,8 @@ class QuerySlot {
   /** Milliseconds since the query was admitted. */
   double held_ms() const;
 
-  /** Places kept for short queries out of `limit`: `setting` 0 is half
-      (rounded down), always at least 1 and at most limit - 1; 0 when
+  /** Places kept for short queries out of `limit`: `setting`, at least
+      1 and at most limit - 1; 0 when
       limit is 0 or 1 (no lanes possible). */
   static unsigned resolve_reserved(unsigned limit, unsigned setting);
 

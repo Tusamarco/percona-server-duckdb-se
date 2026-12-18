@@ -14,7 +14,7 @@
 # Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 #
 # Lanes (DWL#12, 2026-12-18): of duckdb_max_concurrent_queries, some are
-# kept for short queries (duckdb_short_queries_reserved, 0 = half). Heavy
+# kept for short queries (duckdb_short_queries_reserved, default 1). Heavy
 # queries wait when the heavy lane is full; a short query still runs. The
 # lane comes from duckdb_query_lane (also a SET_VAR hint), else from the
 # average time of earlier runs of the same statement shape (digest:
@@ -39,9 +39,9 @@ SELECT @@GLOBAL.duckdb_short_query_time, @@GLOBAL.duckdb_short_query_cost,
 --error ER_WRONG_VALUE_FOR_VAR
 SET SESSION duckdb_query_lane = 'FAST';
 
---echo # 4 at once, half kept for short queries: at most 2 heavy queries
+--echo # 4 at once, 2 kept for short queries: at most 2 heavy queries
 SET GLOBAL duckdb_max_concurrent_queries = 4;
-SET GLOBAL duckdb_short_queries_reserved = 0;
+SET GLOBAL duckdb_short_queries_reserved = 2;
 
 --connect (h1, localhost, root,,)
 --connect (h2, localhost, root,,)
@@ -124,8 +124,10 @@ SET GLOBAL duckdb_short_queries_reserved = 100;
 --connection h1
 SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g;
 --connection default
-SET DEBUG_SYNC = 'RESET';
+--echo # 0 is below the minimum: 1
 SET GLOBAL duckdb_short_queries_reserved = 0;
+SELECT @@GLOBAL.duckdb_short_queries_reserved;
+SET DEBUG_SYNC = 'RESET';
 --disconnect h1
 --disconnect h2
 --disconnect h3

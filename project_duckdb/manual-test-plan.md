@@ -1637,13 +1637,13 @@ with debug sync; here we check it with real queries and the monitoring.
 
 | Step | Command | Expected |
 |---|---|---|
-| 1 | `SHOW GLOBAL VARIABLES LIKE 'duckdb_short%'; SHOW GLOBAL VARIABLES LIKE 'duckdb_%lane%';` | `duckdb_short_queries_reserved` 0, `duckdb_short_query_time` 500, `duckdb_short_query_cost` 0, `duckdb_lane_history_size` 4096, `duckdb_query_lane` AUTO |
-| 2 | `SET GLOBAL duckdb_max_concurrent_queries = 4;` then in four sessions a heavy query each (`/*+ SET_VAR(duckdb_query_lane = HEAVY) */`, one that runs for seconds) | two run, two wait: `SHOW PROCESSLIST` shows `Waiting to run in DuckDB: heavy lane, 2 of 2 heavy queries running ...`; `performance_schema.processlist` the stage `waiting to run in DuckDB (heavy lane)` |
+| 1 | `SHOW GLOBAL VARIABLES LIKE 'duckdb_short%'; SHOW GLOBAL VARIABLES LIKE 'duckdb_%lane%';` | `duckdb_short_queries_reserved` 1, `duckdb_short_query_time` 500, `duckdb_short_query_cost` 0, `duckdb_lane_history_size` 4096, `duckdb_query_lane` AUTO |
+| 2 | `SET GLOBAL duckdb_max_concurrent_queries = 4;` then in four sessions a heavy query each (`/*+ SET_VAR(duckdb_query_lane = HEAVY) */`, one that runs for seconds) | three run, one waits: `SHOW PROCESSLIST` shows `Waiting to run in DuckDB: heavy lane, 3 of 3 heavy queries running ...`; `performance_schema.processlist` the stage `waiting to run in DuckDB (heavy lane)` |
 | 3 | meanwhile a short query in a fifth session (`/*+ SET_VAR(duckdb_query_lane = SHORT) */`) | it runs at once, its time close to its time alone |
-| 4 | `SHOW GLOBAL STATUS LIKE 'duckdb_quer%';` | `duckdb_queries_running_heavy` 2, `duckdb_query_waits_heavy` grows, `duckdb_query_waits_short` does not |
+| 4 | `SHOW GLOBAL STATUS LIKE 'duckdb_quer%';` | `duckdb_queries_running_heavy` 3, `duckdb_query_waits_heavy` grows, `duckdb_query_waits_short` does not |
 | 5 | the same report query twice with other values (AUTO), with `SET optimizer_trace = 'enabled=on'` and `SELECT JSON_EXTRACT(TRACE, '$**.duckdb_lane') FROM information_schema.OPTIMIZER_TRACE` after each | first: `HEAVY`, `first run ...` (or the InnoDB cost with ON and `duckdb_short_query_cost` set); second: the lane from `average_ms`, `duckdb_lane_history_hits` + 1 |
 | 6 | PMM: the dashboard of `monitoring/` (regenerated 2026-12-18) and its custom queries | the panels "Waiting to run", "Running queries and lanes", "Waits to run, per lane" show the two lanes |
-| 7 | TPC-H at 16 streams (`tpch/tpch_spill_check.sh`, `STREAMS=16 SOLO=1`) three times: `duckdb_short_queries_reserved` 1, 0 (half), and lanes off (`SET GLOBAL duckdb_query_lane = SHORT`: every query takes any free place, as before DWL-12; new sessions) | the short queries (Q2, Q11, Q22) closer to their solo times with lanes; total time compared; `duckdb_lane_history_hits` / `_misses` (the hit rate) |
+| 7 | TPC-H at 16 streams (`tpch/tpch_spill_check.sh`, `STREAMS=16 SOLO=1`) three times: `duckdb_short_queries_reserved` 1, 2 (half), and lanes off (`SET GLOBAL duckdb_query_lane = SHORT`: every query takes any free place, as before DWL-12; new sessions) | the short queries (Q2, Q6, Q11: under 500 ms alone) close to their solo times with 1 kept; total time compared; `duckdb_lane_history_hits` / `_misses` (the hit rate) |
 
 ## Results log
 

@@ -110,7 +110,7 @@ loose-duckdb_threads            = 2      # mandatory, 1 .. number of cores
 # loose-duckdb_data_path          =        # empty: <datadir>/duckdb_data
 # loose-duckdb_executor_threads   = 0      # 0: one per core
 # loose-duckdb_max_concurrent_queries = 0  # 0: max(2, cores / 4)
-# loose-duckdb_short_queries_reserved = 0  # 0: half of them kept for short queries
+# loose-duckdb_short_queries_reserved = 1  # of them kept for short queries
 # loose-duckdb_short_query_time  = 500    # ms: shapes faster than this are short
 # loose-duckdb_short_query_cost  = 0      # 0: InnoDB cost not used for first runs
 # loose-duckdb_tmp_path           =        # empty: <duckdb_data_path>/tmp
@@ -1982,9 +1982,13 @@ lane `_short` / `_heavy`; many waits with little spill: raise it.
 
 **Lanes (DWL#12, since 2026-12-18).** So that short queries do not wait
 behind heavy ones, `duckdb_short_queries_reserved` of the running queries
-are kept for short queries (0, the default: half). Heavy queries run in
-the other places; short queries in any free place. With 6 running queries
-at most, 3 and 3; with 4, 2 and 2. The lane only decides who may start:
+are kept for short queries (default 1). Heavy queries run in the other
+places; short queries in any free place. With 4 running queries at most,
+3 heavy and 1 kept for short ones. Measured on TPC-H SF10 at 16 streams
+(2026-12-18): with 1 kept, short queries stay close to their time alone
+and the total time grows 7%; with half kept, the total time doubled
+(places kept for short queries stay idle while heavy ones wait). The lane
+only decides who may start:
 each running query uses all of DuckDB's threads (`duckdb_threads`), so
 fewer heavy queries at once do not mean less CPU for them. The lane of a
 statement, in this order:
@@ -2034,7 +2038,7 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_threads` | global | yes | none (mandatory) | 1 .. cores | DuckDB worker threads, applied at once. |
 | `duckdb_executor_threads` | global | yes | 0 (one per core) | 0, 1 .. cores | Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`). Above the number of cores: lowered with a warning at startup, refused by `SET GLOBAL`. |
 | `duckdb_max_concurrent_queries` | global | yes | 0 (max(2, cores / 4)) | 0 .. 65536 | Offloaded queries that compute in DuckDB at the same time; the others wait (processlist `Waiting to run in DuckDB: ...`, `duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait. Bounds memory use and spills of concurrent heavy queries (since 2026-11-27). EXPLAIN is not counted. Split in two lanes by `duckdb_short_queries_reserved` (section 10). |
-| `duckdb_short_queries_reserved` | global | yes | 0 (half) | 0 .. 65536 | Of `duckdb_max_concurrent_queries`, how many are kept for short queries: heavy queries run in the others, short ones in any. Always at least 1 and at most `duckdb_max_concurrent_queries` - 1 (no lanes when that is 1). Since 2026-12-18 (DWL#12). |
+| `duckdb_short_queries_reserved` | global | yes | 1 | 1 .. 65536 | Of `duckdb_max_concurrent_queries`, how many are kept for short queries: heavy queries run in the others, short ones in any. At most `duckdb_max_concurrent_queries` - 1 (no lanes when that is 1). Since 2026-12-18 (DWL#12). |
 | `duckdb_short_query_time` | global | yes | 500 | 0 .. 86,400,000 (ms) | A statement whose earlier runs of the same shape (digest and database) took less than this on average runs in the short lane, the others in the heavy lane. 0: earlier runs are not used. |
 | `duckdb_short_query_cost` | global | yes | 0 | 0 .. 2^64-1 | First run of a shape with `use_secondary_engine = ON`: short lane when the cost of the InnoDB plan is below this. 0: not used (first runs are heavy). |
 | `duckdb_lane_history_size` | global | yes | 4096 | 0 .. 1,048,576 | Statement shapes whose average time is kept for the lane choice, the least recently used dropped first (about 150 bytes each). 0: none kept. |

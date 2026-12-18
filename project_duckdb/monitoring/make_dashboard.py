@@ -571,7 +571,7 @@ panels += [
         target(gs("duckdb_queries_running_short"), "running, short lane"),
         target(gs("duckdb_queries_running_heavy"), "running, heavy lane"),
         target(gv("duckdb_max_concurrent_queries"), "configured (0: max(2, cores / 4))"),
-        target(gv("duckdb_short_queries_reserved"), "kept for short queries (0: half)")],
+        target(gv("duckdb_short_queries_reserved"), "kept for short queries")],
         0, y, unit="short",
         desc="Offloaded queries running per lane against "
              "duckdb_max_concurrent_queries (0 means the default, "

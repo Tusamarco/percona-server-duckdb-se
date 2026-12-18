@@ -80,11 +80,12 @@ admission.
 ### Requirement 2: two lanes (decided 2026-12-18, done in step 2)
 
 Of the `duckdb_max_concurrent_queries` running queries,
-`duckdb_short_queries_reserved` are kept for short queries (0, the
-default: half, at least 1 and at most the limit - 1; with a limit of 1
-there are no lanes). Heavy queries run in the other places; short queries
-in any free place. With 6: 3 and 3; with 4: 2 and 2 (Marco, 2026-12-18:
-heavy queries keep enough room to run in parallel). The lane only decides
+`duckdb_short_queries_reserved` are kept for short queries (default 1,
+at most the limit - 1; with a limit of 1 there are no lanes). Heavy
+queries run in the other places; short queries in any free place. The
+default was half at first (Marco, 2026-12-18: heavy queries keep enough
+room to run in parallel); the 16-stream run showed that half doubles the
+total time and 1 costs 7%, so the default became 1 (Marco, 2026-12-18). The lane only decides
 who may start: every running query uses all of DuckDB's threads, so fewer
 heavy queries at once is not less CPU for them. An earlier idea, heavy
 queries borrowing a free short place one at a time while one place stays
@@ -203,8 +204,11 @@ earlier runs, the cost only for a first run.
    (bench instance, release build). Done 2026-12-17.
 2. Two lanes, the lane choice (hint, history of shapes, InnoDB cost), the
    stages, status variables; MTR `query_lanes`. Code done 2026-12-18;
-   TPC-H at 16 streams (lanes off, reserved 1, half; hit rate of the
-   history) to run. Progress in the running stage
+   TPC-H at 16 streams done 2026-12-18
+   (`perf/results-2026-12-17-dwl12-cost-vs-time.txt`): with 1 kept,
+   Q2, Q6, Q11 stay close to their solo times (worst 0.84 s, against up
+   to 17 s with lanes off), total 121 s against 113 s without lanes and
+   261 s with half kept; history 353 hits, 0 misses. Default changed to 1. Progress in the running stage
    (`duckdb_query_progress()`) still to do.
 3. Out of memory during a query: a clean error, or InnoDB before rows
    were sent (requirement 3); MTR with a small memory limit.
@@ -223,15 +227,17 @@ earlier runs, the cost only for a first run.
 
 ## Open points
 
-- Queueing policy for requirement 2: decided 2026-12-18 (two lanes, half
-  kept for short queries; lane from the hint, earlier runs, the InnoDB
+- Queueing policy for requirement 2: decided 2026-12-18 (two lanes, 1
+  kept for short queries by default; lane from the hint, earlier runs, the InnoDB
   cost), see Low Level Design.
 - Requirement 1: replaced by the memory gate (decided 2026-12-17).
-- Defaults: `duckdb_short_query_time` 500 ms and
-  `duckdb_short_queries_reserved` half to confirm with the 16-stream run;
+- Defaults: `duckdb_short_query_time` 500 ms;
+  `duckdb_short_queries_reserved` 1 (measured 2026-12-18);
   `duckdb_short_query_cost` 0 (no universal value); the memory gate share
   from its measurement.
 - A short query slowed by a busy server can cross
-  `duckdb_short_query_time` and move to the heavy lane: watch in the
-  16-stream run.
+  `duckdb_short_query_time` and move to the heavy lane: seen in the
+  16-stream run (2026-12-18). Q15, Q19 and Q14 (0.41, 0.42, 0.52 s
+  alone) averaged 510, 586 and 603 ms after it, even after two solo
+  runs, so they stay in the heavy lane. Fix to decide (Marco).
 - Per-account limits: GA, not beta.
