@@ -130,3 +130,36 @@ Reading:
   and their average can cross 500 ms, moving them to the heavy lane
   when the server is busy (C: Q15 x28, Q19 x24 slower than solo). To
   confirm per query (optimizer trace) before changing the rule.
+
+== Step 2b: fair-share time in the lane history, tried and rejected (2026-12-18) ==
+
+Idea: record each run's fair share of the time it held its place (a
+global clock advancing at 1 / queries running) instead of the wall time,
+so that queries near duckdb_short_query_time do not drift to the heavy
+lane under load (Q14, Q15, Q19 above).
+
+Run D: same setup, release build with the clock, plugin restarted (empty
+history), duckdb_short_queries_reserved=1 (default), SOLO=1, 16 streams.
+Total 111 s, 352 ok, no spill, peak DuckDB memory 3.1 GB.
+
+                          B (wall time)   D (fair share)
+queries short             59              235
+queries heavy             294             140
+waits short               10              225
+wait time short (s)       1.9             669
+waits heavy               285             114
+wait time heavy (s)       1328            493
+Q2 / Q6 / Q11 worst (s)   0.66/0.64/0.84  11.47/9.63/11.00
+
+History average after run D (trace): every query under 500 ms except Q9
+589, Q10 557, Q13 596, Q18 764, Q21 652; Q1 312 ms while Q1 alone takes
+about 1.3 s warm (three solo runs recorded about 1.5 s each: alone the
+clock equals the wall time).
+
+Reading: 4 queries at once are only 1.5-2x slower each, not 4x (the
+session threads also work inside DuckDB, besides duckdb_threads=4, on 8
+cores), so dividing by the number running made heavy queries 2-3x
+lighter; the short lane filled with them and the real short queries
+waited. Rejected (Marco, 2026-12-18): wall time stays; a query near the
+limit drifting to the heavy lane under load is the safe direction.
+(Run D's solo pass ran right after the restart, cold: Q1 3.88 s.)

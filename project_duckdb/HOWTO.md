@@ -2004,7 +2004,12 @@ statement, in this order:
    `duckdb_lane_history_size` shapes are kept (4096, least recently used
    dropped first; 0: none); the time counted is from admission to the end
    of the statement, sending rows included; each new run counts for 30% of
-   the average. Statements longer than `max_digest_length` have no shape.
+   the average. On a busy server queries run slower, so a statement close
+   to the limit (a 400 ms query with a 500 ms limit) can move to the heavy
+   lane while the load lasts: when it matters, raise
+   `duckdb_short_query_time` or use `duckdb_query_lane = SHORT` for it.
+   This is the safe direction: a heavy query in the short lane would slow
+   every short query. Statements longer than `max_digest_length` have no shape.
    Prepared statements have one.
 3. First run with `use_secondary_engine = ON`: short when MySQL's cost of
    the InnoDB plan (`Last_query_cost` after `EXPLAIN` with

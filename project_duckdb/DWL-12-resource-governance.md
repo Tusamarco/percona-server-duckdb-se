@@ -239,5 +239,15 @@ earlier runs, the cost only for a first run.
   `duckdb_short_query_time` and move to the heavy lane: seen in the
   16-stream run (2026-12-18). Q15, Q19 and Q14 (0.41, 0.42, 0.52 s
   alone) averaged 510, 586 and 603 ms after it, even after two solo
-  runs, so they stay in the heavy lane. Fix to decide (Marco).
+  runs, so they stay in the heavy lane. Tried 2026-12-18: record each
+  run's fair share (a clock advancing at 1 / queries running). Rejected
+  after measuring (run D, `perf/results-2026-12-17-dwl12-cost-vs-time.txt`):
+  4 queries at once are only 1.5-2x slower each, not 4x (the session
+  threads work in DuckDB too), so heavy queries looked 2-3x lighter, 235
+  of 375 went to the short lane and Q2, Q6, Q11 waited up to 11.5 s
+  (0.84 s with wall time). A heavy query in the short lane slows every
+  short query; a short query in the heavy lane only itself. Decided
+  (Marco, 2026-12-18): wall time stays; queries near the limit may move
+  to the heavy lane when the server is busy (documented in HOWTO: raise
+  `duckdb_short_query_time` or use `duckdb_query_lane`).
 - Per-account limits: GA, not beta.
