@@ -50,6 +50,7 @@ MYSQL_ADD_PLUGIN(duckdb
   duckdb_offload_literals.cc
   duckdb_offload_strings.cc
   duckdb_progress.cc
+  duckdb_lanes.cc
   duckdb_registry.cc
   duckdb_row_decoder.cc
   duckdb_session.cc

@@ -74,6 +74,7 @@
 #include "storage/duckdb/duckdb_guard.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_lake.h"
+#include "storage/duckdb/duckdb_lanes.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_mysql_functions.h"  // warnings
@@ -122,6 +123,7 @@ bool g_observer_registered = false;
 int close_connection(handlerton *, THD *thd) {
   guard_forget(thd);
   try {
+    forget_innodb_cost(thd);
     std::lock_guard<std::mutex> guard(g_commit_mutex);
     g_last_commit.erase(thd->thread_id());
   } catch (...) {
@@ -183,6 +185,14 @@ std::string g_last_refusal;
 class OffloadContext : public Secondary_engine_execution_context {
  public:
   ~OffloadContext() override {
+    // The time this statement held its place, for the lane of the next
+    // statement of the same shape (DWL#12); only when it ran in DuckDB.
+    if (slot && executed && lane.has_key) {
+      try {
+        lane_history_record(lane.key, slot->held_ms());
+      } catch (...) {
+      }
+    }
     restore_optimizer_switch();
     if (duck_conn_known) warnings_clear(duck_conn);  // never handed over
     if (!con) return;
@@ -211,9 +221,10 @@ class OffloadContext : public Secondary_engine_execution_context {
   idx_t duck_conn{0};
   bool duck_conn_known{false};
   std::unique_ptr<Lake::Connection> con;
-  // A slot of duckdb_max_concurrent_queries, held until the statement ends
-  // (destroyed after the DuckDB result above is released).
+  // Admitted among duckdb_max_concurrent_queries, until the statement ends
+  // (destroyed after the DuckDB result above is released), in `lane`.
   std::unique_ptr<QuerySlot> slot;
+  LaneChoice lane;
   duckdb_prepared_statement stmt{nullptr};
   // A statement with DECIMAL values declared above 38 digits ran during
   // optimization (duckdb_decimal_overflow): its materialized result, sent by
@@ -821,6 +832,7 @@ bool pre_prepare(THD *thd) {
       oto.add_utf8("table", big.c_str());
       oto.add("cost", thd->m_current_query_cost);
     }
+    remember_innodb_cost(thd, thd->m_current_query_cost);
     return true;
   }
   if (thd->m_current_query_cost <=
@@ -837,6 +849,9 @@ bool pre_prepare(THD *thd) {
     }
     return false;
   }
+  // The lane of the statement uses this cost (DWL#12): the plan made for
+  // DuckDB is costed as if its tables had no indexes, far too high.
+  remember_innodb_cost(thd, thd->m_current_query_cost);
   return true;
 }
 
@@ -1019,9 +1034,25 @@ bool optimize(THD *thd, LEX *lex) {
   // From here DuckDB may run the statement (first run, first chunk): the
   // session shows it (stage/duckdb/running query in DuckDB).
   // At most duckdb_max_concurrent_queries statements compute in DuckDB at
-  // once: wait for a slot first (2026-11-27).
+  // once: wait to be admitted first (2026-11-27), in the statement's lane
+  // (DWL#12).
   if (reason.empty() && !lex->is_explain() && ctx->slot == nullptr) {
-    ctx->slot = QuerySlot::acquire(thd, max_concurrent_queries());
+    ctx->lane = choose_lane(thd, take_innodb_cost(thd));
+    Opt_trace_context *const trace = &thd->opt_trace;
+    if (trace->is_started()) {
+      const Opt_trace_object wrapper(trace);
+      Opt_trace_object oto(trace, "duckdb_lane");
+      oto.add_alnum("lane", ctx->lane.lane == Lane::SHORT ? "SHORT" : "HEAVY");
+      oto.add_alnum("reason", ctx->lane.reason);
+      if (ctx->lane.cost >= 0) oto.add("innodb_cost", ctx->lane.cost);
+      if (ctx->lane.history_ms >= 0)
+        oto.add("average_ms", ctx->lane.history_ms);
+    }
+    const unsigned limit = max_concurrent_queries();
+    ctx->slot = QuerySlot::acquire(
+        thd, limit,
+        QuerySlot::resolve_reserved(limit, short_queries_reserved()),
+        ctx->lane.lane);
     if (ctx->slot == nullptr) {
       // KILL QUERY / max_execution_time while waiting: the statement ends
       // here, never on InnoDB (see stop_killed).

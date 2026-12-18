@@ -35,6 +35,22 @@ def sess(state, col="sessions"):
             f"or vector(0)")
 
 
+WAITING = "waiting to run in DuckDB.*"  # both lanes (DWL#12), a regex
+SHORT_WAIT = "waiting to run in DuckDB (short lane)"
+HEAVY_WAIT = "waiting to run in DuckDB (heavy lane)"
+
+
+def sess_re(regex, col="sessions"):
+    """Sessions in the DuckDB states matching a regex; 0 when none."""
+    return (f"sum(mysql_duckdb_sessions_{col}{{{SVC},state=~\"{regex}\"}}) "
+            f"or vector(0)")
+
+
+def sess_re_max(regex):
+    return (f"max(mysql_duckdb_sessions_oldest_seconds{{{SVC},state=~\"{regex}\"}}) "
+            f"or vector(0)")
+
+
 def sess_max(state):
     return (f"max(mysql_duckdb_sessions_oldest_seconds{{{SVC},state=\"{state}\"}}) "
             f"or vector(0)")
@@ -220,27 +236,27 @@ y += 4
 # ------------------------------------------------------------- Concurrency
 panels.append(row("Offloaded queries now (concurrency)", y)); y += 1
 panels += [
-    stat("Holding a slot", [target(f"sum({gs('duckdb_queries_running')})",
-                                   "running")], 0, y, w=4, graph=True,
-         desc="duckdb_queries_running: offloaded queries holding a query "
-              "slot now (computing in DuckDB or sending rows)."),
+    stat("Running", [target(f"sum({gs('duckdb_queries_running')})",
+                            "running")], 0, y, w=4, graph=True,
+         desc="duckdb_queries_running: offloaded queries admitted now "
+              "(computing in DuckDB or sending rows), in both lanes."),
     stat("Computing in DuckDB", [target(sess("running query in DuckDB"),
                                         "computing")], 4, y, w=4, graph=True,
          desc="Sessions in the stage 'running query in DuckDB': DuckDB "
               "computes their first rows (joins, aggregates, sorts). "
               "Custom query mysql_duckdb_sessions."),
-    stat("Waiting for a slot", [target(sess("waiting for query slot"),
-                                       "waiting")], 8, y, w=4, graph=True,
-         desc="Sessions waiting for a query slot "
-              "(duckdb_max_concurrent_queries), SHOW PROCESSLIST 'Waiting "
-              "for a DuckDB query slot'.",
+    stat("Waiting to run", [target(sess_re(WAITING), "waiting")], 8, y, w=4,
+         graph=True,
+         desc="Sessions waiting to run in DuckDB, both lanes "
+              "(duckdb_max_concurrent_queries, DWL#12 lanes), SHOW "
+              "PROCESSLIST 'Waiting to run in DuckDB: ...'.",
          thresholds=[{"color": "green", "value": None},
                      {"color": "orange", "value": 1},
                      {"color": "red", "value": 10}]),
-    stat("Oldest slot wait", [target(sess_max("waiting for query slot"),
-                                     "oldest")], 12, y, w=4, unit="s",
-         desc="How long the oldest session waiting for a slot has been in "
-              "its statement.",
+    stat("Oldest wait to run", [target(sess_re_max(WAITING), "oldest")], 12,
+         y, w=4, unit="s",
+         desc="How long the oldest session waiting to run in DuckDB (either "
+              "lane) has been in its statement.",
          thresholds=[{"color": "green", "value": None},
                      {"color": "orange", "value": 10},
                      {"color": "red", "value": 60}]),
@@ -263,29 +279,35 @@ panels += [
 y += 4
 panels += [
     timeseries("Offloaded queries by state", [
-        target(f"sum({gs('duckdb_queries_running')})", "holding a slot"),
+        target(f"sum({gs('duckdb_queries_running_short')})", "running, short lane"),
+        target(f"sum({gs('duckdb_queries_running_heavy')})", "running, heavy lane"),
         target(sess("running query in DuckDB"), "computing first rows"),
-        target(sess("waiting for query slot"), "waiting for a slot"),
+        target(sess(SHORT_WAIT), "waiting, short lane"),
+        target(sess(HEAVY_WAIT), "waiting, heavy lane"),
         target(sess("waiting for applier"), "waiting for the applier"),
         target(sess("waiting for copy refresh"), "waiting for a copy refresh"),
         target(f"sum({gv('duckdb_max_concurrent_queries')})",
                "duckdb_max_concurrent_queries (0: max(2, cores / 4))")],
         0, y, w=12, unit="short",
-        desc="Running: holding a slot (duckdb_queries_running), of which "
-             "computing the first rows in DuckDB. Pending: waiting for a "
-             "slot, for the applier (read your own writes), for a copy "
+        desc="Running per lane (duckdb_queries_running_short / _heavy), of "
+             "which computing the first rows in DuckDB. Pending: waiting to "
+             "run per lane, for the applier (read your own writes), for a copy "
              "refresh after DDL. From the status variables and the custom "
              "query mysql_duckdb_sessions."),
     timeseries("Average wait per query", [
-        target(f"sum({rate('duckdb_query_slot_wait_us')}) / clamp_min("
-               f"sum({rate('duckdb_query_slot_waits')}), 1e-9) / 1e6",
-               "query slot"),
+        target(f"sum({rate('duckdb_query_wait_us_short')}) / clamp_min("
+               f"sum({rate('duckdb_query_waits_short')}), 1e-9) / 1e6",
+               "to run, short lane"),
+        target(f"sum({rate('duckdb_query_wait_us_heavy')}) / clamp_min("
+               f"sum({rate('duckdb_query_waits_heavy')}), 1e-9) / 1e6",
+               "to run, heavy lane"),
         target(f"sum({rate('duckdb_executor_queue_wait_us')}) / clamp_min("
                f"sum({rate('duckdb_executor_queue_waits')}), 1e-9) / 1e6",
                "executor thread")],
         12, y, w=6, unit="s",
-        desc="Average wait of the queries that waited: for a query slot "
-             "(duckdb_query_slot_wait_us / _waits) and for a free executor "
+        desc="Average wait of the queries that waited: to run, per lane "
+             "(duckdb_query_wait_us_short / _waits_short, _heavy) and for a "
+             "free executor "
              "thread (duckdb_executor_queue_wait_us / _waits)."),
     timeseries("Memory and spill", [
         target(f"sum({gs('duckdb_memory_used_bytes')})", "memory used"),
@@ -295,13 +317,14 @@ panels += [
         desc="Concurrency against memory: when the running queries need "
              "more than duckdb_memory_limit, DuckDB spills and all of them "
              "slow down. Lower duckdb_max_concurrent_queries if the spill "
-             "grows with the slots full."),
+             "grows while it is reached."),
 ]
 y += 8
 panels += [
     timeseries("Oldest session per state", [
         target(sess_max("running query in DuckDB"), "computing first rows"),
-        target(sess_max("waiting for query slot"), "waiting for a slot"),
+        target(sess_max(SHORT_WAIT), "waiting to run, short lane"),
+        target(sess_max(HEAVY_WAIT), "waiting to run, heavy lane"),
         target(sess_max("waiting for applier"), "waiting for the applier"),
         target(sess_max("waiting for copy refresh"), "waiting for a copy refresh"),
         target(sess_max("copy load"), "copy load (SECONDARY_LOAD)")],
@@ -309,11 +332,11 @@ panels += [
         desc="Seconds the oldest session in each state has been in its "
              "statement (custom query mysql_duckdb_sessions)."),
     timeseries("Waits per second", [
-        target(f"sum({rate('duckdb_query_slot_waits')})", "query slot waits"),
+        target(f"sum({rate('duckdb_query_waits')})", "waits to run"),
         target(f"sum({rate('duckdb_executor_queue_waits')})", "executor queue waits"),
         target(f"sum({rate('duckdb_offload_waits')})", "read-your-own-writes waits")],
         12, y, w=12, unit="reqps",
-        desc="Queries that waited for a query slot, for an executor thread "
+        desc="Queries that waited to run (duckdb_max_concurrent_queries), for an executor thread "
              "(more than 1 ms), for the applier."),
 ]
 y += 8
@@ -544,21 +567,29 @@ panels += [
 ]
 y += 8
 panels += [
-    timeseries("Query slots", [
-        target(gs("duckdb_queries_running"), "running"),
-        target(gv("duckdb_max_concurrent_queries"), "configured (0: max(2, cores / 4))")],
+    timeseries("Running queries and lanes", [
+        target(gs("duckdb_queries_running_short"), "running, short lane"),
+        target(gs("duckdb_queries_running_heavy"), "running, heavy lane"),
+        target(gv("duckdb_max_concurrent_queries"), "configured (0: max(2, cores / 4))"),
+        target(gv("duckdb_short_queries_reserved"), "kept for short queries (0: half)")],
         0, y, unit="short",
-        desc="Offloaded queries holding a slot against "
+        desc="Offloaded queries running per lane against "
              "duckdb_max_concurrent_queries (0 means the default, "
-             "max(2, cores / 4))."),
-    timeseries("Query slot waits", [
-        target(f"sum({rate('duckdb_query_slot_waits')})", "waits"),
-        target(f"sum({rate('duckdb_query_slot_wait_us')}) / 1000000",
-               "seconds waited per second")],
+             "max(2, cores / 4)); heavy queries use at most the places not "
+             "kept for short ones (DWL#12)."),
+    timeseries("Waits to run, per lane", [
+        target(f"sum({rate('duckdb_query_waits_short')})", "waits, short lane"),
+        target(f"sum({rate('duckdb_query_waits_heavy')})", "waits, heavy lane"),
+        target(f"sum({rate('duckdb_query_wait_us')}) / 1000000",
+               "seconds waited per second"),
+        target(f"sum({rate('duckdb_lane_history_hits')})", "lane from earlier runs"),
+        target(f"sum({rate('duckdb_lane_history_misses')})", "shape not seen before")],
         12, y, unit="short",
-        desc="Queries that waited for a slot. Many waits with little spill: "
-             "raise duckdb_max_concurrent_queries; spill with waits: keep "
-             "it or lower it."),
+        desc="Queries that waited to run, per lane, and how lanes were "
+             "chosen (duckdb_lane_history_hits / _misses). Short queries "
+             "waiting: raise duckdb_short_queries_reserved. Many waits with "
+             "little spill: raise duckdb_max_concurrent_queries; spill with "
+             "waits: keep it or lower it."),
 ]
 y += 8
 

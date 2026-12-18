@@ -47,6 +47,7 @@
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_i_s.h"
 #include "storage/duckdb/duckdb_lake.h"
+#include "storage/duckdb/duckdb_lanes.h"
 #include "storage/duckdb/duckdb_load.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_offload.h"
@@ -79,6 +80,13 @@ unsigned int srv_threads = 0;             // 0: not set
 bool srv_encryption = false;
 unsigned int srv_executor_threads = 0;  // 0: one per core
 unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, cores / 4)
+// Lanes (DWL#12, 2026-12-18).
+unsigned int srv_short_query_time = 500;          // ms
+unsigned long long srv_short_query_cost = 0;      // 0: not used
+unsigned int srv_short_queries_reserved = 0;      // 0: half
+unsigned int srv_lane_history_size = 4096;        // 0: no history
+const char *query_lane_names[] = {"AUTO", "SHORT", "HEAVY", nullptr};
+TYPELIB query_lane_typelib = {3, "", query_lane_names, nullptr};
 unsigned int srv_history_undo_max_retention_days = 1;  // DWL#8 undo
 unsigned long long srv_executor_stack_size = 8ULL << 20;
 bool srv_apply_debug_log = false;
@@ -588,6 +596,12 @@ MYSQL_THDVAR_ENUM(history_scope,
                   "DUCKDB_HISTORY_READER privilege. Also a SET_VAR hint.",
                   check_history_scope, nullptr, 0, &history_scope_typelib);
 
+MYSQL_THDVAR_ENUM(query_lane, PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
+                  "Lane of the session's offloaded queries (DWL#12): AUTO "
+                  "(chosen from earlier runs, the InnoDB cost or heavy), "
+                  "SHORT or HEAVY. Also a SET_VAR hint.",
+                  nullptr, nullptr, 0, &query_lane_typelib);
+
 MYSQL_THDVAR_ENUM(decimal_overflow,
                   PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
                   "DECIMAL results MySQL declares with more than 38 digits are "
@@ -729,12 +743,48 @@ MYSQL_SYSVAR_ENUM(apply_gap_action, srv_apply_gap_action, PLUGIN_VAR_RQCMDARG,
 MYSQL_SYSVAR_UINT(max_concurrent_queries, srv_max_concurrent_queries,
                   PLUGIN_VAR_RQCMDARG,
                   "Offloaded queries that compute in DuckDB at the same time; "
-                  "the others wait for a slot (SHOW PROCESSLIST \"Waiting "
-                  "for a DuckDB query slot\"; KILL QUERY and "
-                  "max_execution_time stop the wait). Too many memory-heavy "
-                  "queries at once exceed duckdb_memory_limit and make "
-                  "DuckDB spill. 0 (default): max(2, cores / 4).",
+                  "the others wait (SHOW PROCESSLIST \"Waiting to run in "
+                  "DuckDB\"; KILL QUERY and max_execution_time stop the "
+                  "wait). duckdb_short_queries_reserved of them are kept for "
+                  "short queries (lanes). Too many memory-heavy queries at "
+                  "once exceed duckdb_memory_limit and make DuckDB spill. 0 "
+                  "(default): max(2, cores / 4).",
                   nullptr, nullptr, 0, 0, 65536, 0);
+
+MYSQL_SYSVAR_UINT(short_query_time, srv_short_query_time, PLUGIN_VAR_RQCMDARG,
+                  "Lanes (DWL#12): a statement whose earlier runs in DuckDB "
+                  "took less than this on average, in milliseconds, runs in "
+                  "the short lane; the others in the heavy lane. The "
+                  "statement's shape is MySQL's statement digest (values "
+                  "replaced) and the current database. 0: earlier runs are "
+                  "not used.",
+                  nullptr, nullptr, 500, 0, 86400000, 0);
+
+MYSQL_SYSVAR_ULONGLONG(short_query_cost, srv_short_query_cost,
+                       PLUGIN_VAR_RQCMDARG,
+                       "Lanes (DWL#12): a statement seen for the first time "
+                       "with use_secondary_engine = ON runs in the short lane "
+                       "when the cost of its InnoDB plan (Last_query_cost) is "
+                       "below this. The cost grows with the data: choose it "
+                       "from the costs of known short and heavy queries. 0 "
+                       "(default): not used, first runs go to the heavy lane.",
+                       nullptr, nullptr, 0, 0, ULLONG_MAX, 0);
+
+MYSQL_SYSVAR_UINT(short_queries_reserved, srv_short_queries_reserved,
+                  PLUGIN_VAR_RQCMDARG,
+                  "Lanes (DWL#12): how many of duckdb_max_concurrent_queries "
+                  "are kept for short queries; heavy queries run in the "
+                  "others, short queries in any. 0 (default): half. Always "
+                  "at least 1 and at most duckdb_max_concurrent_queries - 1.",
+                  nullptr, nullptr, 0, 0, 65536, 0);
+
+MYSQL_SYSVAR_UINT(lane_history_size, srv_lane_history_size,
+                  PLUGIN_VAR_RQCMDARG,
+                  "Lanes (DWL#12): statement shapes whose average time in "
+                  "DuckDB is kept, the least recently used dropped first. 0: "
+                  "none kept (lanes from duckdb_query_lane and "
+                  "duckdb_short_query_cost only).",
+                  nullptr, nullptr, 4096, 0, 1048576, 0);
 
 MYSQL_SYSVAR_UINT(executor_threads, srv_executor_threads, PLUGIN_VAR_RQCMDARG,
                   "Threads that run DuckDB calls, from 1 to the number of "
@@ -756,6 +806,11 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(encryption),
                                       MYSQL_SYSVAR(executor_threads),
                                       MYSQL_SYSVAR(max_concurrent_queries),
+                                      MYSQL_SYSVAR(short_query_time),
+                                      MYSQL_SYSVAR(short_query_cost),
+                                      MYSQL_SYSVAR(short_queries_reserved),
+                                      MYSQL_SYSVAR(lane_history_size),
+                                      MYSQL_SYSVAR(query_lane),
                                       MYSQL_SYSVAR(history_undo_max_retention_days),
                                       MYSQL_SYSVAR(history_undo),
                                       MYSQL_SYSVAR(history_request_wait_timeout),
@@ -1046,6 +1101,16 @@ int show_counter(THD *, SHOW_VAR *var, char *buff) {
   return 0;
 }
 
+// Lanes (DWL#12), for show_counter<>.
+unsigned long long running_short() { return QuerySlot::running(Lane::SHORT); }
+unsigned long long running_heavy() { return QuerySlot::running(Lane::HEAVY); }
+unsigned long long admitted_short() { return QuerySlot::admitted(Lane::SHORT); }
+unsigned long long admitted_heavy() { return QuerySlot::admitted(Lane::HEAVY); }
+unsigned long long waits_short() { return QuerySlot::waits(Lane::SHORT); }
+unsigned long long waits_heavy() { return QuerySlot::waits(Lane::HEAVY); }
+unsigned long long wait_us_short() { return QuerySlot::wait_us(Lane::SHORT); }
+unsigned long long wait_us_heavy() { return QuerySlot::wait_us(Lane::HEAVY); }
+
 int show_query_slot_wait_us(THD *, SHOW_VAR *var, char *buff) {
   var->type = SHOW_LONGLONG;
   var->scope = SHOW_SCOPE_GLOBAL;
@@ -1098,11 +1163,43 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_queries_running", reinterpret_cast<char *>(&show_queries_running),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
-    {"duckdb_query_slot_waits",
-     reinterpret_cast<char *>(&show_query_slot_waits), SHOW_FUNC,
+    {"duckdb_queries_running_short",
+     reinterpret_cast<char *>(&show_counter<running_short>), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
-    {"duckdb_query_slot_wait_us",
+    {"duckdb_queries_running_heavy",
+     reinterpret_cast<char *>(&show_counter<running_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_queries_short",
+     reinterpret_cast<char *>(&show_counter<admitted_short>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_queries_heavy",
+     reinterpret_cast<char *>(&show_counter<admitted_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_waits", reinterpret_cast<char *>(&show_query_slot_waits),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_wait_us",
      reinterpret_cast<char *>(&show_query_slot_wait_us), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_waits_short",
+     reinterpret_cast<char *>(&show_counter<waits_short>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_wait_us_short",
+     reinterpret_cast<char *>(&show_counter<wait_us_short>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_waits_heavy",
+     reinterpret_cast<char *>(&show_counter<waits_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_wait_us_heavy",
+     reinterpret_cast<char *>(&show_counter<wait_us_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_hits",
+     reinterpret_cast<char *>(&show_counter<lane_history_hits>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_misses",
+     reinterpret_cast<char *>(&show_counter<lane_history_misses>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_entries",
+     reinterpret_cast<char *>(&show_counter<lane_history_entries>), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
     {"duckdb_history_requests",
      reinterpret_cast<char *>(&show_counter<history_requests_done>), SHOW_FUNC,
@@ -1519,6 +1616,15 @@ bool offload_wait_applied(THD *thd) {
 
 bool history_scope_full(THD *thd) {
   return thd != nullptr && THDVAR(thd, history_scope) == 1;
+}
+
+unsigned int short_query_time_ms() { return srv_short_query_time; }
+unsigned long long short_query_cost() { return srv_short_query_cost; }
+unsigned int short_queries_reserved() { return srv_short_queries_reserved; }
+unsigned int lane_history_size() { return srv_lane_history_size; }
+unsigned int query_lane(THD *thd) {
+  return thd != nullptr ? static_cast<unsigned int>(THDVAR(thd, query_lane))
+                        : 0;
 }
 
 unsigned history_undo_max_days() {

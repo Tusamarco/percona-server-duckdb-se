@@ -1478,13 +1478,29 @@ warning at startup, refused by `SET GLOBAL`.
 
 **`duckdb_max_concurrent_queries`** (global, dynamic, default 0 =
 max(2, cores / 4)). Offloaded queries that compute in DuckDB at the same
-time; the others wait for a slot (SHOW PROCESSLIST: `Waiting for a DuckDB
-query slot`; `duckdb_query_slot_waits`). KILL QUERY and
-`max_execution_time` end the wait; EXPLAIN takes no slot.
+time; the others wait (SHOW PROCESSLIST: `Waiting to run in DuckDB: ...`;
+`duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait;
+EXPLAIN is not counted.
+
+**Lanes** (since 2026-12-18): `duckdb_short_queries_reserved` (global,
+dynamic, default 0 = half) of those are kept for short queries, so that a
+short query does not wait behind heavy ones. A statement is short when its
+earlier runs (same shape: values replaced by `?`) took less than
+`duckdb_short_query_time` (500 ms) on average; a first run is short when
+the cost of its InnoDB plan is below `duckdb_short_query_cost` (0, the
+default: not used), else heavy. `duckdb_query_lane` (AUTO, SHORT, HEAVY;
+session, also a hint) chooses the lane by hand. The optimizer trace shows
+the lane and why.
 
 ```sql
 SHOW GLOBAL VARIABLES LIKE 'duckdb_max_concurrent_queries';
-SHOW GLOBAL STATUS LIKE 'duckdb_quer%';   -- duckdb_queries_running, duckdb_query_slot_waits, _wait_us
+SHOW GLOBAL VARIABLES LIKE 'duckdb_short%';
+SHOW GLOBAL STATUS LIKE 'duckdb_quer%';   -- running and waits, per lane too
+SET SESSION optimizer_trace = 'enabled=on';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) SET_VAR(duckdb_query_lane = SHORT) */
+       status, COUNT(*) FROM orders GROUP BY status ORDER BY status;
+SELECT JSON_EXTRACT(TRACE, '$**.duckdb_lane') FROM information_schema.OPTIMIZER_TRACE;
+SET SESSION optimizer_trace = 'enabled=off';
 ```
 
 **`duckdb_tmp_path`** (global, my.cnf only, default empty =
@@ -1690,8 +1706,10 @@ Counters restart at 0 when the server starts.
 | `duckdb_executor_queue_length` | Calls waiting for a thread. | 0; often above 0: raise `duckdb_executor_threads` |
 | `duckdb_executor_tasks` | Calls run since start. | grows |
 | `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited more than 1 ms for an executor thread, and their total wait. | low |
-| `duckdb_queries_running` | Offloaded queries holding a query slot now. | up to `duckdb_max_concurrent_queries` |
-| `duckdb_query_slot_waits` / `duckdb_query_slot_wait_us` | Queries that waited for a slot, and their total wait. | low |
+| `duckdb_queries_running` | Offloaded queries running now; `_short` / `_heavy` per lane. | up to `duckdb_max_concurrent_queries` |
+| `duckdb_queries_short` / `duckdb_queries_heavy` | Offloaded queries admitted in each lane. | grow |
+| `duckdb_query_waits` / `duckdb_query_wait_us` | Queries that waited to run, and their total wait; `_short` / `_heavy` per lane. | low; short-lane waits: raise `duckdb_short_queries_reserved` |
+| `duckdb_lane_history_hits` / `_misses` / `_entries` | Lanes chosen from earlier runs of the same shape, shapes not seen before, shapes kept. | hits grow with repeated reports |
 
 ### Applier
 

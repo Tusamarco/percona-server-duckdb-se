@@ -11,7 +11,7 @@ Changes from v0.5 (2026-11-27 to 2026-12-17):
 - Apply throughput (DWL#11, merged 2026-12-17): a committer thread commits one batch while the reader reads the next (11h); batches grow up to 16 times while the applier is behind (11b); a rebuild after DDL runs on a refresh worker while the other tables go on (11c-2); column changes are applied in place (11d); the read path no longer copies rows (11g); time split and lag per table (11a, 11f: `APPLY_LAG_SECONDS`, `APPLIED_ROWS` in `DUCKDB_TABLES`). Bug fixes: the exact collapse key (VARBINARY, DOUBLE, composite keys), the binary log the applier still needs protected from PURGE and expiry, rows purged between a DDL and its refresh kept in history copies (11c-1).
 - DuckLake and CRoaring removed from the build (2026-12-17), with `duckdb_lake_relocate`: a DuckLake lake never migrated refuses the start and names the tag `duckdb-ducklake-migration`.
 - Diagrams and the sections Architecture, Paths through the code, Change propagation, Freshness, Durability and Operations reviewed against the code; the plan sections written up to the POC moved to Appendix C, and Production readiness points to the worklogs.
-- MTR suite: 86 tests; unit tests: 51; 62 status variables; four plugins in the library.
+- MTR suite: 87 tests; unit tests: 51; 73 status variables; four plugins in the library.
 
 Changes from v0.4 (2026-11-18 to 2026-11-26):
 
@@ -333,7 +333,8 @@ sequenceDiagram
         T-->>H: DuckDB SQL, or refuse("reason")<br/>(e.g. table_refreshing, not_loaded, unsupported_function)
         H->>R: wait_for_applier(): the session's last commit<br/>(duckdb_offload_wait_applied)
         H->>X: Lake::connect(), duckdb_prepare(): a bind error is a refusal
-        H->>H: QuerySlot::acquire(): at most duckdb_max_concurrent_queries<br/>at once, else wait (stage "waiting for query slot")
+        H->>H: choose_lane(): duckdb_query_lane, else average time of the shape,<br/>else InnoDB cost (ON), else heavy (DWL#12)
+        H->>H: QuerySlot::acquire(): at most duckdb_max_concurrent_queries at once,<br/>heavy ones outside duckdb_short_queries_reserved,<br/>else wait (stage "waiting to run in DuckDB (short lane / heavy lane)")
         opt KILL QUERY / max_execution_time while waiting
             H-->>Q: interrupted, stop_killed(): fatal error,<br/>never retried on InnoDB
         end
@@ -363,7 +364,7 @@ sequenceDiagram
             end
             H->>H: duckdb_offload_queries, duckdb_offload_time_us
         end
-        Note over H: end of statement: ~OffloadContext() frees the query slot
+        Note over H: end of statement: ~OffloadContext() records the time<br/>of the shape and frees the place
     end
 ```
 
@@ -393,9 +394,15 @@ sequenceDiagram
    (`duckdb_offload_wait_applied`, at most `duckdb_offload_wait_timeout_ms`,
    then InnoDB answers; FULL scope waits without that limit).
 6. **Starting in DuckDB.** DuckDB prepares the SQL (a bind error is a
-   refusal). The query then takes a query slot: at most
-   `duckdb_max_concurrent_queries` compute at once, the others wait
-   (stage `waiting for query slot`). It starts in DuckDB and the first
+   refusal). The query then waits for its turn in its lane (DWL#12): at
+   most `duckdb_max_concurrent_queries` compute at once, of which
+   `duckdb_short_queries_reserved` (default half) are kept for short
+   queries; the others wait (stage `waiting to run in DuckDB (short lane)`
+   or `(heavy lane)`). The lane comes from `duckdb_query_lane`, else from
+   the average time of earlier runs of the same statement shape (digest
+   and database, `duckdb_short_query_time`), else from the cost of the
+   InnoDB plan with `use_secondary_engine = ON`
+   (`duckdb_short_query_cost`), else heavy. It starts in DuckDB and the first
    chunk is fetched here (stage `running query in DuckDB`), where DuckDB
    runs joins, aggregates and sorts. Any refusal or error up to this point
    lets MySQL run the query on InnoDB (`use_secondary_engine = ON`) or
@@ -473,7 +480,12 @@ All variables are plugin variables of the `duckdb` plugin, so the server adds th
 | `duckdb_threads` | int | none, mandatory | global | yes | Plugin init fails if not set; range 1 to the number of cores |
 | `duckdb_encryption` | BOOL | OFF | global | no | Not implemented: ON makes the plugin init fail ("not supported in this version"); designed in Encryption, DWL#19 |
 | `duckdb_executor_threads` | int | 0 = one per core (since 2026-11-26; was 4) | global | yes | Threads that run DuckDB calls; 0, or 1 to the number of cores; above the cores at startup it is lowered with a warning. An offloaded query holds one while DuckDB computes its first rows |
-| `duckdb_max_concurrent_queries` | int | 0 = max(2, cores / 4) | global | yes | Offloaded queries computing in DuckDB at once; the others wait for a slot (stage `waiting for query slot`), KILL ends the wait (since 2026-11-27) |
+| `duckdb_max_concurrent_queries` | int | 0 = max(2, cores / 4) | global | yes | Offloaded queries computing in DuckDB at once; the others wait (stages `waiting to run in DuckDB (short lane)` / `(heavy lane)`), KILL ends the wait (since 2026-11-27) |
+| `duckdb_short_queries_reserved` | int | 0 = half | global | yes | Of `duckdb_max_concurrent_queries`, kept for short queries; heavy queries run in the others; at least 1, at most the limit - 1 (DWL#12, 2026-12-18) |
+| `duckdb_short_query_time` | int (ms) | 500 | global | yes | A shape whose earlier runs averaged less is short; 0: earlier runs not used |
+| `duckdb_short_query_cost` | int | 0 = not used | global | yes | First run with `use_secondary_engine = ON`: short when the InnoDB plan cost is below |
+| `duckdb_lane_history_size` | int | 4096 | global | yes | Statement shapes whose average time is kept (least recently used dropped); 0: none |
+| `duckdb_query_lane` | enum | AUTO | global + session, SET_VAR hint | yes | AUTO, SHORT or HEAVY; no privilege needed |
 | `duckdb_tmp_path` | string | empty = `<duckdb_data_path>/tmp` | global | no | DuckDB `temp_directory` (spills); same checks as `duckdb_data_path`; leftover spill files removed at startup (since 2026-11-27) |
 | `duckdb_executor_stack_size` | size | 8 MiB | global | no | Stack of the executor threads; 2 to 64 MiB |
 | `duckdb_history_scope` | enum LIVE, FULL | LIVE | global, session, SET_VAR hint | yes | Affects only tables with retain_history |
@@ -762,11 +774,11 @@ clustered delete). Phase 4 done 2026-11-29: the replicated mode.
 
 ## Operations
 
-- Resource limits: `duckdb_memory_limit` and `duckdb_threads` are mandatory and dynamic; `duckdb_max_concurrent_queries` caps the offloaded queries computing at once. Per-query limits, short queries behind heavy ones and container-aware CPU counts are DWL#12.
+- Resource limits: `duckdb_memory_limit` and `duckdb_threads` are mandatory and dynamic; `duckdb_max_concurrent_queries` caps the offloaded queries computing at once, in two lanes so that short queries do not wait behind heavy ones (DWL#12, 2026-12-18). Memory admission, a clean out-of-memory error and container-aware CPU counts are the rest of DWL#12.
 - DDL on a loaded table: renamed, changed in place or rebuilt on the refresh worker without stopping the other tables (Change propagation); history copies keep their archived rows (Durability of the history).
-- Observability (implemented): 62 status variables (applier state and position, applied position and GTID, batches, changes, pieces, purges and archived rows, DDL in place / refreshes / renames / failures, the refresh queue, the batch scale and largest batch, the time split read / write / commit / refresh and the wait for the committer, offloaded and refused queries with the last reason, guard counters, executor pool, DuckDB memory and spill), `INFORMATION_SCHEMA.DUCKDB_TABLES` (state, refresh progress, lag and rows applied per table) and `DUCKDB_HISTORY_REQUESTS`; Performance Schema stages with progress; the optimizer trace and EXPLAIN notes for offload; a PMM / Grafana dashboard with custom queries (`monitoring/`). Still to do (DWL#20): refusal reasons aggregated (not only the last), lake size on disk.
+- Observability (implemented): 73 status variables (applier state and position, applied position and GTID, batches, changes, pieces, purges and archived rows, DDL in place / refreshes / renames / failures, the refresh queue, the batch scale and largest batch, the time split read / write / commit / refresh and the wait for the committer, offloaded and refused queries with the last reason, guard counters, executor pool, DuckDB memory and spill), `INFORMATION_SCHEMA.DUCKDB_TABLES` (state, refresh progress, lag and rows applied per table) and `DUCKDB_HISTORY_REQUESTS`; Performance Schema stages with progress; the optimizer trace and EXPLAIN notes for offload; a PMM / Grafana dashboard with custom queries (`monitoring/`). Still to do (DWL#20): refusal reasons aggregated (not only the last), lake size on disk.
 - Consistency and crashes: `duckdb_check_copy()` after any incident (Durability of the history); a restart needs nothing (the applier resumes from its position, an interrupted load leaves no copy, an interrupted refresh runs again).
-- Testing (implemented): MTR suite `duckdb` (86 tests on 2026-12-17, some with a source and a replica: plugin, startup and repository checks, load, applier, DDL in place and refresh worker, history and history requests, guard, super_read_only, foreign keys, transactions, crash points, binlog safety and gaps, apply overlap and lag, DECIMAL overflow, collations, window functions, ROLLUP / CUBE, functions, time zones, INFORMATION_SCHEMA, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (51, `duckdb_apply-t`); manual tests for restarts, replicas, semi-sync and performance (`manual-test-plan.md`); `crash_loop.sh` for kill -9 under load.
+- Testing (implemented): MTR suite `duckdb` (87 tests on 2026-12-18, some with a source and a replica: plugin, startup and repository checks, load, applier, DDL in place and refresh worker, history and history requests, guard, super_read_only, foreign keys, transactions, crash points, binlog safety and gaps, apply overlap and lag, DECIMAL overflow, collations, window functions, ROLLUP / CUBE, functions, time zones, INFORMATION_SCHEMA, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (51, `duckdb_apply-t`); manual tests for restarts, replicas, semi-sync and performance (`manual-test-plan.md`); `crash_loop.sh` for kill -9 under load.
 
 ## Build and source integration
 
@@ -1047,7 +1059,7 @@ here is a summary of `worklog-index.md`, which wins.
 | SQL coverage | DWL#9 | Beta items done, merged 2026-12-11; GA items open (SQL coverage tracker) |
 | Crash safety and consistency check | DWL#10 | done, merged 2026-12-13 (`crash_*` tests, `duckdb_check_copy()`, `crash_loop.sh`); hours of the crash loop on a release build still to run |
 | Apply throughput and refresh after DDL | DWL#11 | done, merged 2026-12-17 (committer thread, growing batches, refresh worker, DDL in place, lag per table); lag targets left to the beta users' workloads |
-| Resource governance | DWL#12 | next: proposal waiting for decisions (per-query memory is not possible in DuckDB; checkpoint threshold; batch memory cap; short queries behind heavy ones) |
+| Resource governance | DWL#12 | in progress (branch `duckdb-beta-dwl12`): design 2026-12-17; lanes for short and heavy queries done 2026-12-18; next: clean out-of-memory error, memory gate, `duckdb_checkpoint_threshold`, batch byte cap, container CPU count |
 | Storage space | DWL#13 | planned (Beta) |
 | Backup, restore, provisioning; Parquet import and export | DWL#14 | planned (Beta) |
 | CI and quality gates | DWL#15 | planned (Beta) |
@@ -1404,7 +1416,9 @@ history)
       `duckdb_memory_limit`. `duckdb_max_concurrent_queries` (default
       max(2, cores / 4)) admits that many; the others wait, visibly
       (processlist, stage `waiting for query slot`, status
-      `duckdb_queries_running`, `duckdb_query_slot_waits`, `_wait_us`).
+      `duckdb_queries_running`, `duckdb_query_slot_waits`, `_wait_us`;
+      since DWL#12 the stages `waiting to run in DuckDB (short lane)` /
+      `(heavy lane)` and `duckdb_query_waits`, `_wait_us`).
       KILL QUERY / `max_execution_time` end the wait; a killed statement
       is made fatal so that with `use_secondary_engine = ON` the server
       does not retry it on InnoDB (the statement cleanup clears KILL QUERY
@@ -1413,6 +1427,16 @@ history)
       spill files are removed at startup. `tpch_spill_check.sh` measures
       memory and spill per query, alone or with N streams. MTR
       `query_slots`.
+- [x] Lanes (DWL#12, 2026-12-18): at 16 streams short queries (Q2, Q11,
+      Q22) were 2-3x slower waiting behind heavy ones.
+      `duckdb_short_queries_reserved` (default half) of the running
+      queries are kept for short ones; the lane comes from
+      `duckdb_query_lane`, the average time of earlier runs of the same
+      statement digest, the InnoDB plan cost (ON only: with FORCED and in
+      FULL scope MySQL makes no InnoDB plan, and the plan it makes for
+      DuckDB is costed as if the tables had no indexes), else heavy.
+      Measured: `perf/results-2026-12-17-dwl12-cost-vs-time.txt`. MTR
+      `query_lanes`.
 - [x] Client character sets other than utf8mb4 (2026-11-26): latin1,
       utf8mb3, cp1251 and `character_set_results = NULL` get InnoDB's bytes
       (MySQL converts both on the way out). MTR `client_charsets`.
@@ -1497,7 +1521,7 @@ Must-have before any customer use:
 | Consistency check | An operator command (checksum per table or per range, InnoDB vs DuckDB, at the applied position) | Proof for operators and support; detects divergence after incidents | missing (DWL#10) |
 | Disk space | Lake file size under continuous updates and after dropped copies (since 2026-11-25 native storage: DuckDB reuses freed space at checkpoints, the file does not shrink; DuckLake snapshot expiry and compaction no longer apply) | A lake that keeps growing is the risk most likely to hit a user within weeks | to measure (DWL#13) |
 | Apply lag under write load | Sustained OLTP load (sysbench or HammerDB TPROC-C) next to the analytics; batch tuning; decide on the deferred parallel prepare workers | Freshness target and capacity planning | missing (DWL#11) |
-| Resource governance | Memory and thread limit per offloaded query, a cap on concurrent offloaded queries, DuckDB out-of-memory becomes an error or an InnoDB fallback, never a crash | DuckDB runs inside mysqld: a runaway query affects OLTP | partial (`duckdb_memory_limit`, `duckdb_threads`, `duckdb_max_concurrent_queries`, `duckdb_tmp_path`, KILL, `max_execution_time`); per-query memory limit missing (DWL#12) |
+| Resource governance | Memory and thread limit per offloaded query, a cap on concurrent offloaded queries, DuckDB out-of-memory becomes an error or an InnoDB fallback, never a crash | DuckDB runs inside mysqld: a runaway query affects OLTP | partial (`duckdb_memory_limit`, `duckdb_threads`, `duckdb_max_concurrent_queries` with lanes for short and heavy queries, `duckdb_tmp_path`, KILL, `max_execution_time`); per-query memory limit impossible in DuckDB, a memory gate instead (DWL#12) |
 | Backup and restore | XtraBackup integration, or a documented procedure that keeps the lake, its applied position and the InnoDB backup consistent | For history tables the lake is the only copy of purged rows | missing (DWL#14) |
 | Refresh after DDL | Incremental refresh (ALTER ADD / DROP COLUMN applied in place) or a refresh that does not stop the applier for other tables | Today DDL on a large table means minutes of lag for every table | missing (DWL#11) |
 | Performance proof | HammerDB TPROC-H at scale factor 1 and 10 on the release build (next step 4) | The business case | done: HammerDB TPROC-H at scale factor 100, 1-16 VUsers, against AliSQL and MariaDB (2026-11-26/28; README, Performance) |

@@ -105,7 +105,7 @@ flowchart LR
     OPT -->|expensive, loaded tables| TR[Plugin: translate to DuckDB SQL<br/>exactly, or refuse with a reason]
     TR -->|refused| INNO
     TR --> FR[Wait for the session's<br/>last commit]
-    FR --> SL[Wait for a query slot<br/>duckdb_max_concurrent_queries]
+    FR --> SL[Wait for its turn, short or heavy lane<br/>duckdb_max_concurrent_queries]
     SL -->|killed| KL[Interrupted error,<br/>never retried on InnoDB]
     SL --> ST[Start in DuckDB,<br/>fetch the first chunk]
     ST -->|DuckDB error| INNO

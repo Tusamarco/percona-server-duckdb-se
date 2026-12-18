@@ -1,0 +1,66 @@
+DWL-12 step 1 (2026-12-17): MySQL's cost estimate against DuckDB's time,
+TPC-H SF10 (DuckDB dbgen, HammerDB schema), bench instance, release build
+9.7.4-4, duckdb_threads=4, duckdb_memory_limit=4G. Cost: Last_query_cost
+after EXPLAIN with use_secondary_engine=OFF (thd->m_current_query_cost).
+Time: best of 3, each query alone, FORCED. Scripts in perf/dwl12.
+
+query  MySQL cost   DuckDB s
+Q19     1,061,433    0.175
+Q2      1,384,296    0.214
+Q16     1,615,970    0.338
+Q11     1,933,420    0.058
+Q22     2,192,099    0.232
+Q3      2,299,601    0.262
+Q5      4,463,279    0.250
+Q10     5,016,523    1.123
+Q4      5,491,246    0.246
+Q8      5,742,012    0.244
+Q6      6,461,584    0.093
+Q21     6,478,188    0.693
+Q12     6,659,463    0.238
+Q20     8,269,910    0.553
+Q14     8,770,773    0.241
+Q7     10,824,854    0.263
+Q13    12,216,980    1.221
+Q9     12,265,791    1.038
+Q15    15,525,579    0.146
+Q17    20,036,899    0.217
+Q1     26,254,433    1.187
+Q18    39,003,531    1.063
+Spearman rank correlation 0.4
+
+Step 1b (2026-12-18), same instance: DuckDB's estimate (sum of the
+estimated rows of every operator, EXPLAIN notes) and EXPLAIN times through
+the plugin (FORCED: MySQL, translation, DuckDB planning; OFF: MySQL only),
+best of 5, including the mysql client start. perf/dwl12/duckdb_estimate.sh.
+Q1   duckdb_estimate       35991655  explain_duckdb_ms    69.7  explain_innodb_ms    15.3
+Q2   duckdb_estimate       20918697  explain_duckdb_ms    53.1  explain_innodb_ms    18.1
+Q3   duckdb_estimate       19275425  explain_duckdb_ms    38.3  explain_innodb_ms    19.0
+Q4   duckdb_estimate      103777707  explain_duckdb_ms    37.1  explain_innodb_ms    19.8
+Q5   duckdb_estimate       70942144  explain_duckdb_ms    44.1  explain_innodb_ms    19.0
+Q6   duckdb_estimate       23994422  explain_duckdb_ms    28.4  explain_innodb_ms    16.3
+Q7   duckdb_estimate       52562278  explain_duckdb_ms    53.3  explain_innodb_ms    16.0
+Q8   duckdb_estimate       65271444  explain_duckdb_ms    88.5  explain_innodb_ms    20.2
+Q9   duckdb_estimate      126438356  explain_duckdb_ms    46.9  explain_innodb_ms    18.2
+Q10  duckdb_estimate       72429489  explain_duckdb_ms    38.1  explain_innodb_ms    15.9
+Q11  duckdb_estimate       11423893  explain_duckdb_ms    38.6  explain_innodb_ms    19.3
+Q12  duckdb_estimate       54752627  explain_duckdb_ms    42.3  explain_innodb_ms    16.5
+Q13  duckdb_estimate       19500000  explain_duckdb_ms    27.4  explain_innodb_ms    16.9
+Q14  duckdb_estimate       49988844  explain_duckdb_ms    74.9  explain_innodb_ms    15.6
+Q15  duckdb_estimate       25462669  explain_duckdb_ms    39.1  explain_innodb_ms    17.6
+Q16  duckdb_estimate       12518685  explain_duckdb_ms    47.3  explain_innodb_ms    17.0
+Q17  duckdb_estimate      223623693  explain_duckdb_ms    59.2  explain_innodb_ms    16.8
+Q18  duckdb_estimate      461781374  explain_duckdb_ms    37.6  explain_innodb_ms    16.1
+Q19  duckdb_estimate       21523107  explain_duckdb_ms    48.9  explain_innodb_ms    16.7
+Q20  duckdb_estimate       56717817  explain_duckdb_ms    56.1  explain_innodb_ms    17.9
+Q21  duckdb_estimate      249885251  explain_duckdb_ms    52.7  explain_innodb_ms    17.4
+Q22  duckdb_estimate       36720016  explain_duckdb_ms    57.0  explain_innodb_ms    15.9
+Spearman rank correlation, estimate against time: 0.35
+
+DuckDB planning alone (EXPLAIN in DuckDB 2.0.1, Python, SF1, 4 threads,
+best of 5): 3.7 to 15.9 ms per query, 230 ms for the 22 queries against
+2048 ms to run them (11.2%).
+
+Cost MySQL gives the plan made for DuckDB (Last_query_cost after a FORCED
+run): from 5,938,449 (Q6) to about 3.9e27 (Q9); Q2 about 1.0e22: no
+relation to the time.

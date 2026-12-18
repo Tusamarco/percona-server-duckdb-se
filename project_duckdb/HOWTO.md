@@ -78,7 +78,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-86 tests (about 55 minutes with a debug build and `--parallel=2`); see
+87 tests (about 55 minutes with a debug build and `--parallel=2`); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -110,6 +110,9 @@ loose-duckdb_threads            = 2      # mandatory, 1 .. number of cores
 # loose-duckdb_data_path          =        # empty: <datadir>/duckdb_data
 # loose-duckdb_executor_threads   = 0      # 0: one per core
 # loose-duckdb_max_concurrent_queries = 0  # 0: max(2, cores / 4)
+# loose-duckdb_short_queries_reserved = 0  # 0: half of them kept for short queries
+# loose-duckdb_short_query_time  = 500    # ms: shapes faster than this are short
+# loose-duckdb_short_query_cost  = 0      # 0: InnoDB cost not used for first runs
 # loose-duckdb_tmp_path           =        # empty: <duckdb_data_path>/tmp
 # loose-duckdb_executor_stack_size = 8M
 
@@ -1969,12 +1972,51 @@ together exceed `duckdb_memory_limit` and spill, and then all of them
 slow down (TPC-H with 16 streams: 94 GB spilled, none with the queries
 alone). `duckdb_max_concurrent_queries` caps the offloaded queries that
 compute in DuckDB at the same time (default max(2, cores / 4)); the others
-wait, in `SHOW PROCESSLIST` as `Waiting for a DuckDB query slot (N of M
-running, duckdb_max_concurrent_queries)` and in Performance Schema as
-`stage/duckdb/waiting for query slot`. KILL QUERY and `max_execution_time`
-end the wait with the usual error, also with `use_secondary_engine = ON`
-(a killed query never goes on to InnoDB). Waits: `duckdb_query_slot_waits`
-and `duckdb_query_slot_wait_us`; many waits with little spill: raise it.
+wait, in `SHOW PROCESSLIST` as `Waiting to run in DuckDB: heavy lane, N of
+M heavy queries running (...)` (or `short lane`) and in Performance
+Schema as `stage/duckdb/waiting to run in DuckDB (heavy lane)` or `(short
+lane)`. KILL QUERY and `max_execution_time` end the wait with the usual
+error, also with `use_secondary_engine = ON` (a killed query never goes on
+to InnoDB). Waits: `duckdb_query_waits` and `duckdb_query_wait_us`, per
+lane `_short` / `_heavy`; many waits with little spill: raise it.
+
+**Lanes (DWL#12, since 2026-12-18).** So that short queries do not wait
+behind heavy ones, `duckdb_short_queries_reserved` of the running queries
+are kept for short queries (0, the default: half). Heavy queries run in
+the other places; short queries in any free place. With 6 running queries
+at most, 3 and 3; with 4, 2 and 2. The lane only decides who may start:
+each running query uses all of DuckDB's threads (`duckdb_threads`), so
+fewer heavy queries at once do not mean less CPU for them. The lane of a
+statement, in this order:
+
+1. `duckdb_query_lane` = `SHORT` or `HEAVY` (session, or a hint:
+   `SELECT /*+ SET_VAR(duckdb_query_lane = SHORT) */ ...`). No privilege
+   needed.
+2. Its shape ran before: short when its average time in DuckDB is below
+   `duckdb_short_query_time` (500 ms). The shape is MySQL's statement
+   digest, values replaced by `?` (`BETWEEN 200 AND 4000` and `BETWEEN 100
+   AND 3000` are the same shape), and the current database; identifiers
+   count as written (`l_quantity` and `L_QUANTITY` are two shapes).
+   `duckdb_lane_history_size` shapes are kept (4096, least recently used
+   dropped first; 0: none); the time counted is from admission to the end
+   of the statement, sending rows included; each new run counts for 30% of
+   the average. Statements longer than `max_digest_length` have no shape.
+   Prepared statements have one.
+3. First run with `use_secondary_engine = ON`: short when MySQL's cost of
+   the InnoDB plan (`Last_query_cost` after `EXPLAIN` with
+   `use_secondary_engine = OFF`) is below `duckdb_short_query_cost`; 0 (the
+   default) does not use the cost. The cost grows with the data (TPC-H
+   short queries cost about 3 million at SF10, about 30 million at SF100),
+   so we choose it from known short and heavy queries.
+4. Otherwise the heavy lane: with `FORCED` and in FULL scope MySQL makes
+   no InnoDB plan, so a first run is heavy; its next runs have a time.
+
+The optimizer trace (`SET optimizer_trace = 'enabled=on'`) shows the lane
+and why (`duckdb_lane`: `lane`, `reason`, `innodb_cost`, `average_ms`).
+Counters: `duckdb_queries_short` / `_heavy`, `duckdb_queries_running_short`
+/ `_heavy`, `duckdb_lane_history_hits` / `_misses` / `_entries`.
+To turn the lanes off: `SET GLOBAL duckdb_query_lane = SHORT` (new
+sessions; every query then takes any free place, as before 2026-12-18).
 
 Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 
@@ -1991,7 +2033,12 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_memory_limit` | global | yes | none (mandatory) | ≥ 256 MiB | Memory limit of DuckDB, applied at once. |
 | `duckdb_threads` | global | yes | none (mandatory) | 1 .. cores | DuckDB worker threads, applied at once. |
 | `duckdb_executor_threads` | global | yes | 0 (one per core) | 0, 1 .. cores | Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`). Above the number of cores: lowered with a warning at startup, refused by `SET GLOBAL`. |
-| `duckdb_max_concurrent_queries` | global | yes | 0 (max(2, cores / 4)) | 0 .. 65536 | Offloaded queries that compute in DuckDB at the same time; the others wait for a slot (processlist `Waiting for a DuckDB query slot`, `duckdb_query_slot_waits`). KILL QUERY and `max_execution_time` end the wait. Bounds memory use and spills of concurrent heavy queries (since 2026-11-27). EXPLAIN does not take a slot. |
+| `duckdb_max_concurrent_queries` | global | yes | 0 (max(2, cores / 4)) | 0 .. 65536 | Offloaded queries that compute in DuckDB at the same time; the others wait (processlist `Waiting to run in DuckDB: ...`, `duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait. Bounds memory use and spills of concurrent heavy queries (since 2026-11-27). EXPLAIN is not counted. Split in two lanes by `duckdb_short_queries_reserved` (section 10). |
+| `duckdb_short_queries_reserved` | global | yes | 0 (half) | 0 .. 65536 | Of `duckdb_max_concurrent_queries`, how many are kept for short queries: heavy queries run in the others, short ones in any. Always at least 1 and at most `duckdb_max_concurrent_queries` - 1 (no lanes when that is 1). Since 2026-12-18 (DWL#12). |
+| `duckdb_short_query_time` | global | yes | 500 | 0 .. 86,400,000 (ms) | A statement whose earlier runs of the same shape (digest and database) took less than this on average runs in the short lane, the others in the heavy lane. 0: earlier runs are not used. |
+| `duckdb_short_query_cost` | global | yes | 0 | 0 .. 2^64-1 | First run of a shape with `use_secondary_engine = ON`: short lane when the cost of the InnoDB plan is below this. 0: not used (first runs are heavy). |
+| `duckdb_lane_history_size` | global | yes | 4096 | 0 .. 1,048,576 | Statement shapes whose average time is kept for the lane choice, the least recently used dropped first (about 150 bytes each). 0: none kept. |
+| `duckdb_query_lane` | session, global | yes | AUTO | AUTO, SHORT, HEAVY | The lane of the session's offloaded queries: AUTO (earlier runs, the InnoDB cost, else heavy), SHORT or HEAVY. Also a SET_VAR hint. No privilege needed. |
 | `duckdb_tmp_path` | global | no | `""` | path | Directory of DuckDB's temporary data (spills). Empty: `<duckdb_data_path>/tmp`; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable. Leftover `duckdb_temp_*` files are removed at startup (since 2026-11-27). |
 | `duckdb_executor_stack_size` | global | no | 8 MiB | 2 .. 64 MiB | Stack size of the executor threads. Each thread reserves it as address space (40 threads x 64 MiB = 2.5 GiB), used memory only as needed: not part of `duckdb_memory_limit`. |
 | `duckdb_encryption` | global | no | OFF | ON, OFF | Not supported: ON prevents the plugin from loading. |
@@ -2081,8 +2128,10 @@ stops the applier at the first change it cannot decode.
 | `duckdb_lake_path` | Lake directory in use. |
 | `duckdb_history_undo_rows_final` | Rows made final at the end of an undo window or by `duckdb_history_undo_purge` (marked rows deleted, old values dropped), since 2026-11-29. |
 | `duckdb_history_requests` / `duckdb_history_request_rows` / `duckdb_history_request_failures` | History requests done on this server (`duckdb_history_delete`, `duckdb_history_update`), the rows they changed, the requests refused or failed (since 2026-11-28, DWL-08). |
-| `duckdb_queries_running` | Offloaded queries holding a query slot now (computing in DuckDB or sending rows), since 2026-11-27. |
-| `duckdb_query_slot_waits` / `duckdb_query_slot_wait_us` | Queries that waited for a slot (`duckdb_max_concurrent_queries`) and their total wait in microseconds (since 2026-11-27). |
+| `duckdb_queries_running` | Offloaded queries running now (computing in DuckDB or sending rows), since 2026-11-27; `duckdb_queries_running_short` / `_heavy` per lane (since 2026-12-18). |
+| `duckdb_queries_short` / `duckdb_queries_heavy` | Offloaded queries admitted in each lane (since 2026-12-18). |
+| `duckdb_query_waits` / `duckdb_query_wait_us` | Queries that waited to run (`duckdb_max_concurrent_queries`) and their total wait in microseconds (since 2026-11-27; `duckdb_query_slot_waits` / `_wait_us` before 2026-12-18); per lane `duckdb_query_waits_short` / `_heavy`, `duckdb_query_wait_us_short` / `_heavy`. |
+| `duckdb_lane_history_hits` / `_misses` / `_entries` | Lane choices from the average time of earlier runs, shapes not seen before, shapes kept (since 2026-12-18). |
 | `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited for a free executor thread (more than 1 ms), and their total wait in microseconds (since 2026-11-26). Every DuckDB call counts, the binlog applier's included; `project_duckdb/perf/apply_sample.sh` gives the wait per offloaded query. |
 | `duckdb_executor_threads_busy` / `duckdb_executor_queue_length` / `duckdb_executor_tasks` | Executor pool: busy threads, queued calls, calls run. |
 | `duckdb_apply_reader_state` | Applier state (section 10). |
@@ -2167,7 +2216,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 86 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 87 tests) covers the
   features; restarts with special options, replica, semi-sync and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).
   Loads, unloads and the history privilege need `sql_log_bin = 0` on the

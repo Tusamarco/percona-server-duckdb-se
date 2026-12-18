@@ -113,7 +113,7 @@ ls -la $DATADIR/duckdb_data/        # repository.duckdb  (repository.duckdb.wal)
 
 ```sql
 SHOW ENGINES;                               -- duckdb listed
-SHOW VARIABLES LIKE 'duckdb%';              -- 30 variables (on 2026-12-17)
+SHOW VARIABLES LIKE 'duckdb%';              -- 35 variables (on 2026-12-18)
 SHOW STATUS    LIKE 'duckdb%';              -- 62 on 2026-12-17: duckdb_version, duckdb_enabled=ON,
                                             -- duckdb_lake_path, executor, applier, offload and guard counters
 SELECT @@thread_stack;                      -- server default
@@ -1628,6 +1628,22 @@ release build under heavy writes (thebeast), with the lag curve.
 | 2 | from `src/lua`: `SB="sysbench windmills_htap/windmills_htap.lua <connection and size options>" MYSQL="mysql <options> <db>" START_CMD="<how to start mysqld>" PID_FILE=<pid file> CYCLES=<n> MIN_S=60 MAX_S=300 windmills_htap/crash_loop.sh` | each cycle logged in `LOG_DIR` (default `./crash_loop_logs`); at the end `VERDICT: PASS: <n> crashes under load, nothing lost, every copy identical to InnoDB` |
 | 3 | on a difference | the loop stops: `VERDICT: FAIL in cycle <c>: ...`, the evidence in `LOG_DIR`; we keep the instance as it is and report it |
 | 4 | after the run | a results log line: build, cycles, hours, verdict; the lag curve in DWL-10 |
+
+## 48. Lanes for short and heavy queries (DWL-12 step 2, 2026-12-18)
+
+On the reference instance with loaded tables of some size (the TPC-H
+schema of `tpch/`, or `perf/`). MTR `query_lanes` covers the mechanism
+with debug sync; here we check it with real queries and the monitoring.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SHOW GLOBAL VARIABLES LIKE 'duckdb_short%'; SHOW GLOBAL VARIABLES LIKE 'duckdb_%lane%';` | `duckdb_short_queries_reserved` 0, `duckdb_short_query_time` 500, `duckdb_short_query_cost` 0, `duckdb_lane_history_size` 4096, `duckdb_query_lane` AUTO |
+| 2 | `SET GLOBAL duckdb_max_concurrent_queries = 4;` then in four sessions a heavy query each (`/*+ SET_VAR(duckdb_query_lane = HEAVY) */`, one that runs for seconds) | two run, two wait: `SHOW PROCESSLIST` shows `Waiting to run in DuckDB: heavy lane, 2 of 2 heavy queries running ...`; `performance_schema.processlist` the stage `waiting to run in DuckDB (heavy lane)` |
+| 3 | meanwhile a short query in a fifth session (`/*+ SET_VAR(duckdb_query_lane = SHORT) */`) | it runs at once, its time close to its time alone |
+| 4 | `SHOW GLOBAL STATUS LIKE 'duckdb_quer%';` | `duckdb_queries_running_heavy` 2, `duckdb_query_waits_heavy` grows, `duckdb_query_waits_short` does not |
+| 5 | the same report query twice with other values (AUTO), with `SET optimizer_trace = 'enabled=on'` and `SELECT JSON_EXTRACT(TRACE, '$**.duckdb_lane') FROM information_schema.OPTIMIZER_TRACE` after each | first: `HEAVY`, `first run ...` (or the InnoDB cost with ON and `duckdb_short_query_cost` set); second: the lane from `average_ms`, `duckdb_lane_history_hits` + 1 |
+| 6 | PMM: the dashboard of `monitoring/` (regenerated 2026-12-18) and its custom queries | the panels "Waiting to run", "Running queries and lanes", "Waits to run, per lane" show the two lanes |
+| 7 | TPC-H at 16 streams (`tpch/tpch_spill_check.sh`, `STREAMS=16 SOLO=1`) three times: `duckdb_short_queries_reserved` 1, 0 (half), and lanes off (`SET GLOBAL duckdb_query_lane = SHORT`: every query takes any free place, as before DWL-12; new sessions) | the short queries (Q2, Q11, Q22) closer to their solo times with lanes; total time compared; `duckdb_lane_history_hits` / `_misses` (the hit rate) |
 
 ## Results log
 

@@ -16,6 +16,7 @@
 #ifndef STORAGE_DUCKDB_DUCKDB_PROGRESS_H_
 #define STORAGE_DUCKDB_DUCKDB_PROGRESS_H_
 
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -46,29 +47,55 @@ void register_progress_stages();
   running the query (until its first rows)": the offloaded query runs in
   DuckDB during optimization. The previous stage comes back at the end.
 */
+/** The lane of an offloaded query (DWL#12): short or heavy. */
+enum class Lane { SHORT = 0, HEAVY = 1 };
+
 /**
   Admission control of offloaded queries (2026-11-27): at most `limit`
   statements compute in DuckDB at once (duckdb_max_concurrent_queries);
-  each holds a slot from just before DuckDB starts until the statement ends.
+  each is admitted from just before DuckDB starts until the statement ends.
   Too many memory-heavy queries at once (TPC-H Q21, Q16, Q3 at 16 streams)
   filled duckdb_memory_limit and made DuckDB spill and stall everything.
+
+  Two lanes (DWL#12, 2026-12-18): `reserved` of the `limit` running
+  queries are kept for short queries. Heavy queries run up to
+  `limit - reserved` at once; short queries take any free place, so a short
+  query never waits behind heavy ones only. The lane only decides who may
+  start: every running query uses all of DuckDB's threads.
 */
 class QuerySlot {
  public:
-  /** Waits for a slot (SHOW PROCESSLIST "Waiting for a DuckDB query slot",
-      stage stage/duckdb/waiting for query slot). nullptr when the session
-      was killed (KILL QUERY, max_execution_time) while waiting. */
-  static std::unique_ptr<QuerySlot> acquire(THD *thd, unsigned limit);
+  /** Waits until the query may run (SHOW PROCESSLIST "Waiting to run in
+      DuckDB: ...", stage stage/duckdb/waiting to run in DuckDB (short lane)
+      or (heavy lane)). nullptr when the session was killed (KILL QUERY,
+      max_execution_time) while waiting. `limit` 0: no limit. */
+  static std::unique_ptr<QuerySlot> acquire(THD *thd, unsigned limit,
+                                            unsigned reserved, Lane lane);
   ~QuerySlot();
   QuerySlot(const QuerySlot &) = delete;
   QuerySlot &operator=(const QuerySlot &) = delete;
 
+  Lane lane() const { return m_lane; }
+  /** Milliseconds since the query was admitted. */
+  double held_ms() const;
+
+  /** Places kept for short queries out of `limit`: `setting` 0 is half
+      (rounded down), always at least 1 and at most limit - 1; 0 when
+      limit is 0 or 1 (no lanes possible). */
+  static unsigned resolve_reserved(unsigned limit, unsigned setting);
+
   static unsigned long running();
+  static unsigned long running(Lane lane);
+  static unsigned long long admitted(Lane lane);
   static unsigned long long waits();
   static unsigned long long wait_us();
+  static unsigned long long waits(Lane lane);
+  static unsigned long long wait_us(Lane lane);
 
  private:
-  QuerySlot() = default;
+  explicit QuerySlot(Lane lane);
+  Lane m_lane;
+  std::chrono::steady_clock::time_point m_start;
 };
 
 class RunningStage {

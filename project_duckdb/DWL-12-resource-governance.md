@@ -1,6 +1,6 @@
 # DWL#12: Resource governance
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: in progress (created 2026-11-28, design 2026-12-17, branch `duckdb-beta-dwl12`) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -52,7 +52,166 @@ limit.
 
 ## Low Level Design
 
-To write when the work starts (design note for Marco's review first).
+Design note of 2026-12-17, decisions taken with Marco on 2026-12-17 and
+2026-12-18.
+
+### Requirement 1 replaced: a memory gate, not a per-query limit
+
+DuckDB has one `memory_limit` for the whole database and no per-query or
+per-connection limit, so an exact per-query limit is not possible. What
+uses memory in a query is operator state inside DuckDB (hash join build
+sides, aggregates, sorts); most of it spills to `duckdb_tmp_path` above
+the limit, the rest fails with an out-of-memory error (requirement 3).
+
+Results already stream to the client chunk by chunk
+(`duckdb_execute_prepared_streaming`). The whole result is held in memory
+only when an error must be caught before the first row is sent: the
+grouped-spelling check, the unsigned subtraction check, and DECIMAL
+results above 38 digits with `duckdb_decimal_overflow` FALLBACK or ROUND.
+We keep these, document them and count them in a status variable.
+
+Instead of a per-query limit, we gate admission: before a heavy query
+(next section) starts, we read DuckDB's memory in use; above a share of
+`duckdb_memory_limit` (new variable, a percentage) it waits, with the
+state "Waiting for DuckDB memory". Short queries are never held by the
+gate. To verify first: the cost of reading DuckDB's memory use at every
+admission.
+
+### Requirement 2: two lanes (decided 2026-12-18, done in step 2)
+
+Of the `duckdb_max_concurrent_queries` running queries,
+`duckdb_short_queries_reserved` are kept for short queries (0, the
+default: half, at least 1 and at most the limit - 1; with a limit of 1
+there are no lanes). Heavy queries run in the other places; short queries
+in any free place. With 6: 3 and 3; with 4: 2 and 2 (Marco, 2026-12-18:
+heavy queries keep enough room to run in parallel). The lane only decides
+who may start: every running query uses all of DuckDB's threads, so fewer
+heavy queries at once is not less CPU for them. An earlier idea, heavy
+queries borrowing a free short place one at a time while one place stays
+free, comes down to the same single number and was dropped.
+
+The lane of a statement, in this order:
+
+1. `duckdb_query_lane` = SHORT or HEAVY: session, global, or a SET_VAR
+   hint. No privilege (Marco, 2026-12-18).
+2. Its shape ran before: short when the average time of its earlier runs is
+   below `duckdb_short_query_time` (500 ms). The shape is MySQL's statement
+   digest (values replaced by '?', IN lists folded) and the current
+   database. `duckdb_lane_history_size` shapes are kept (4096, least
+   recently used dropped; about 150 bytes each, 0.6 MB). The time is from
+   admission to the end of the statement (how long it holds its place),
+   each new run counting for 30% of the average. A digest truncated by
+   `max_digest_length`, or none, means no shape. Prepared statements have
+   one (MTR). Unlike the query cache this is per shape, not per text, never
+   invalidated by writes, and one lookup per offloaded query.
+3. First time seen with `use_secondary_engine = ON`: the cost of the InnoDB
+   plan, kept by the pre-prepare hook, against `duckdb_short_query_cost`
+   (0, the default: not used; the cost grows with the data).
+4. Otherwise heavy: with FORCED and in FULL scope MySQL skips the InnoDB
+   plan (`sql_base.cc`, `open_secondary_engine_tables`) and costs the plan
+   it makes for DuckDB as if the tables had no indexes (TPC-H Q2: 10^22),
+   useless. Getting the InnoDB plan in FULL scope would mean marking the
+   statement secondary-only later than `duckdb_guard` does, which opens
+   paths (transactions, `use_secondary_engine = OFF`) where a FULL query
+   runs on InnoDB with live rows only: rejected (Marco, 2026-12-18).
+
+DuckDB's own estimate was measured as an alternative (step 1b) and
+rejected: it predicts worse and costs a second DuckDB planning.
+
+### Who runs and who waits: performance schema stages
+
+Decided 2026-12-17 (Marco): stages, not a new INFORMATION_SCHEMA table.
+The plugin already registered `stage/duckdb/waiting for query slot` and
+`stage/duckdb/running query in DuckDB` (`duckdb_progress.cc`); DBAs and
+PMM read the performance schema, and `sys.processlist` shows the current
+stage and its progress. The stages become:
+
+| Stage | When |
+|---|---|
+| `waiting to run in DuckDB (short lane)` | a short query waits (done, step 2) |
+| `waiting to run in DuckDB (heavy lane)` | a heavy query waits (done, step 2) |
+| `waiting for DuckDB memory` | a heavy query waits at the memory gate (step 4) |
+| `running query in DuckDB` | running; with `PSI_FLAG_STAGE_PROGRESS`, fed by `duckdb_query_progress()` (rows processed / rows to process): to do |
+
+Time in each stage comes from the stage timer; totals per stage from
+`events_stages_summary_*`. Needs the `stage/duckdb/%` instruments and the
+`events_stages_current` consumer enabled (off by default; documented, as
+HOWTO does for the load stages). What stages cannot carry: the cost per
+query, written to the optimizer trace with the lane decision; and memory
+per query, which DuckDB does not report (total in use and the limit are
+status variables). Per-lane counters (running, admitted, waits, wait time)
+and the history hits, misses and entries are status variables. To verify: whether `duckdb_query_progress()` needs
+DuckDB's progress bar setting, and its cost. An INFORMATION_SCHEMA table
+can come later if a view without the performance schema is needed.
+
+### Other items
+
+- **`duckdb_checkpoint_threshold`** (decided): DuckDB's
+  `checkpoint_threshold`, "the WAL size threshold at which to
+  automatically trigger a checkpoint" (v2.0.1 `settings.hpp`), a global
+  setting: a global, dynamic plugin variable, applied in the check
+  callback like `duckdb_memory_limit`. Default DuckDB's; a measurement of
+  checkpoint pauses under apply load goes with it.
+- **`duckdb_apply_batch_max_bytes`**: a batch closes when its buffered
+  rows exceed the cap (today only transactions, rows and delay;
+  `duckdb_apply_batch_memory_max` shows the peak).
+- **Requirement 4**: `my_num_vcpus()` instead of
+  `std::thread::hardware_concurrency()`.
+- Requirement 5 (per-account limits) stays at GA.
+
+### Step 1 result: the cost estimate as the lane criterion (2026-12-17)
+
+TPC-H SF10 on the bench instance (release build, `duckdb_threads=4`,
+`duckdb_memory_limit=4G`): MySQL's cost (`Last_query_cost`, the
+`thd->m_current_query_cost` the offload decision reads) against DuckDB's
+time, each query alone, best of 3. Table:
+`perf/results-2026-12-17-dwl12-cost-vs-time.txt`; scripts: `perf/dwl12`.
+
+- Cost and time agree only loosely (rank correlation 0.4).
+- No heavy query looks short: the five above 1 s (Q1, Q9, Q10, Q13, Q18)
+  all cost 5 million or more. With a threshold near 3 million the short
+  lane gets only fast queries (Q19, Q2, Q16, Q11, Q22, Q3), among them
+  Q2, Q11 and Q22, the queries slowed at 16 streams at SF100.
+- The error goes the other way: fast queries with a high cost (Q6, Q15,
+  Q17, Q4, ...) stay in the heavy lane and wait as they do today.
+- The cost grows with the data (about 10x from SF10 to SF100), so
+  `duckdb_short_query_cost` has no universal default.
+
+Decision (Marco, 2026-12-17): lanes on the cost estimate; the 16-stream
+run of step 2 confirms it. Revised 2026-12-18 (next section): the cost is
+known only with ON, so the lane comes first from the measured time of
+earlier runs, the cost only for a first run.
+
+### Step 1b: DuckDB's estimate and the secondary plan cost (2026-12-18)
+
+- The cost MySQL gives the plan it makes for DuckDB (`Last_query_cost`
+  after a FORCED run) is useless: 10^9 to 10^27, no relation to the time
+  (no indexes in its model of the DuckDB tables).
+- DuckDB's estimate (sum of the estimated rows of every operator, from the
+  plugin's EXPLAIN notes; script `perf/dwl12/duckdb_estimate.sh`) predicts
+  worse than the InnoDB cost (rank correlation 0.35 against 0.4) and in
+  the wrong direction: Q13 (1.2 s) has one of the smallest estimates, Q1
+  (1.2 s) sits among the short queries. Rows counted miss the cost per
+  row (Q13's LIKE on 15 million comments, Q1's eight aggregates).
+- Getting it means a second DuckDB planning: 4 to 16 ms per query
+  (DuckDB 2.0.1, SF1, best of 5), 11% of the 22 queries' run time; on
+  Q11 (58 ms at SF10) a quarter of its time.
+
+### Steps
+
+1. Measurement: MySQL's cost and DuckDB's time for the 22 TPC-H queries
+   (bench instance, release build). Done 2026-12-17.
+2. Two lanes, the lane choice (hint, history of shapes, InnoDB cost), the
+   stages, status variables; MTR `query_lanes`. Code done 2026-12-18;
+   TPC-H at 16 streams (lanes off, reserved 1, half; hit rate of the
+   history) to run. Progress in the running stage
+   (`duckdb_query_progress()`) still to do.
+3. Out of memory during a query: a clean error, or InnoDB before rows
+   were sent (requirement 3); MTR with a small memory limit.
+4. Memory gate on the heavy lane.
+5. `duckdb_checkpoint_threshold`.
+6. `duckdb_apply_batch_max_bytes`.
+7. Container-aware CPU count.
 
 ## Test Plan
 
@@ -64,6 +223,15 @@ To write when the work starts (design note for Marco's review first).
 
 ## Open points
 
-- Queueing policy for requirement 2 (two queues, cost-weighted slots, or
-  per-query thread limits).
-- Whether per-account limits are needed for beta.
+- Queueing policy for requirement 2: decided 2026-12-18 (two lanes, half
+  kept for short queries; lane from the hint, earlier runs, the InnoDB
+  cost), see Low Level Design.
+- Requirement 1: replaced by the memory gate (decided 2026-12-17).
+- Defaults: `duckdb_short_query_time` 500 ms and
+  `duckdb_short_queries_reserved` half to confirm with the 16-stream run;
+  `duckdb_short_query_cost` 0 (no universal value); the memory gate share
+  from its measurement.
+- A short query slowed by a busy server can cross
+  `duckdb_short_query_time` and move to the heavy lane: watch in the
+  16-stream run.
+- Per-account limits: GA, not beta.
