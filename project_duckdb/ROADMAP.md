@@ -103,4 +103,6 @@ Where the engine can race.
   needed: reading is no longer the limit; to reconsider if commits get
   cheaper, DWL#12)
 - Indexes in DuckDB where measurements ask for them (DWL#24)
+- Optimizations parked until a measurement asks for them, such as a
+  memory gate for heavy queries (DWL#26)
 - MySQL 8.4 LTS (DWL#16, if chosen)

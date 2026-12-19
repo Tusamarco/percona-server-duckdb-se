@@ -70,12 +70,16 @@ grouped-spelling check, the unsigned subtraction check, and DECIMAL
 results above 38 digits with `duckdb_decimal_overflow` FALLBACK or ROUND.
 We keep these, document them and count them in a status variable.
 
-Instead of a per-query limit, we gate admission: before a heavy query
-(next section) starts, we read DuckDB's memory in use; above a share of
-`duckdb_memory_limit` (new variable, a percentage) it waits, with the
-state "Waiting for DuckDB memory". Short queries are never held by the
-gate. To verify first: the cost of reading DuckDB's memory use at every
-admission.
+Instead of a per-query limit, the plan was to gate admission: before a
+heavy query (next section) starts, read DuckDB's memory in use and make it
+wait above a share of `duckdb_memory_limit`. Measured and parked
+(2026-12-19, Marco): the cached table blocks fill most of the limit, so
+the gate would have to count operator memory only; with 4 TPC-H streams
+operators peaked at 34% of the limit and nothing ran out of memory; a
+gate reads memory before the query allocates, so it guarantees nothing;
+the heavy lane already caps heavy queries, and step 3 makes out of memory
+a clear refusal with an applier retry. Measurement, reasons, the signal
+to revisit and the design sketch: DWL#26 item 1.
 
 ### Requirement 2: two lanes (decided 2026-12-18, done in step 2)
 
@@ -136,7 +140,6 @@ stage and its progress. The stages become:
 |---|---|
 | `waiting to run in DuckDB (short lane)` | a short query waits (done, step 2) |
 | `waiting to run in DuckDB (heavy lane)` | a heavy query waits (done, step 2) |
-| `waiting for DuckDB memory` | a heavy query waits at the memory gate (step 4) |
 | `running query in DuckDB` | running (no progress figure: moved to DWL#20 as optional, 2026-12-19) |
 
 Time in each stage comes from the stage timer; totals per stage from
@@ -256,9 +259,9 @@ earlier runs, the cost only for a first run.
      simulated error now has the `out_of_memory` reason).
    Not changed: large transactions the reader applies itself and the
    refresh after DDL (refresh worker) keep their own error handling, with
-   no retry on out of memory; the memory gate (step 4) makes it less
-   likely there too.
-4. Memory gate on the heavy lane.
+   no retry on out of memory.
+4. Memory gate on the heavy lane: measured, not built (Marco,
+   2026-12-19); parked in DWL#26 item 1.
 5. `duckdb_checkpoint_threshold`.
 6. `duckdb_apply_batch_max_bytes`.
 7. Container-aware CPU count.
@@ -267,8 +270,11 @@ earlier runs, the cost only for a first run.
 
 - TPC-H at 8 and 16 streams (`tpch_spill_check.sh`, HammerDB): short query
   times close to their solo times while heavy ones run; no spill growth.
-- MTR: a query above the per-query limit fails with the expected error;
-  other sessions unaffected.
+- MTR: a query out of memory is refused with the `out_of_memory` reason
+  (InnoDB answers with ON), other sessions unaffected; the applier
+  retries (`query_out_of_memory`).
+- The 16-stream run at a lower `duckdb_memory_limit` counts
+  `duckdb_offload_out_of_memory`: the signal for DWL#26 item 1.
 - A container with `--cpus=4`: defaults sized for 4 CPUs.
 
 ## Open points
@@ -276,11 +282,11 @@ earlier runs, the cost only for a first run.
 - Queueing policy for requirement 2: decided 2026-12-18 (two lanes, 1
   kept for short queries by default; lane from the hint, earlier runs, the InnoDB
   cost), see Low Level Design.
-- Requirement 1: replaced by the memory gate (decided 2026-12-17).
+- Requirement 1: replaced by the memory gate (decided 2026-12-17), then
+  parked in DWL#26 after measuring (2026-12-19).
 - Defaults: `duckdb_short_query_time` 500 ms;
   `duckdb_short_queries_reserved` 1 (measured 2026-12-18);
-  `duckdb_short_query_cost` 0 (no universal value); the memory gate share
-  from its measurement.
+  `duckdb_short_query_cost` 0 (no universal value).
 - A short query slowed by a busy server can cross
   `duckdb_short_query_time` and move to the heavy lane: seen in the
   16-stream run (2026-12-18). Q15, Q19 and Q14 (0.41, 0.42, 0.52 s

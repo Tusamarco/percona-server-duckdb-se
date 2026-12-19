@@ -1059,7 +1059,7 @@ here is a summary of `worklog-index.md`, which wins.
 | SQL coverage | DWL#9 | Beta items done, merged 2026-12-11; GA items open (SQL coverage tracker) |
 | Crash safety and consistency check | DWL#10 | done, merged 2026-12-13 (`crash_*` tests, `duckdb_check_copy()`, `crash_loop.sh`); hours of the crash loop on a release build still to run |
 | Apply throughput and refresh after DDL | DWL#11 | done, merged 2026-12-17 (committer thread, growing batches, refresh worker, DDL in place, lag per table); lag targets left to the beta users' workloads |
-| Resource governance | DWL#12 | in progress (branch `duckdb-beta-dwl12`): design 2026-12-17; lanes for short and heavy queries done 2026-12-18; out of memory (queries refused with a reason, applier retries) done 2026-12-19; next: memory gate, `duckdb_checkpoint_threshold`, batch byte cap, container CPU count |
+| Resource governance | DWL#12 | in progress (branch `duckdb-beta-dwl12`): design 2026-12-17; lanes for short and heavy queries done 2026-12-18; out of memory (queries refused with a reason, applier retries) done 2026-12-19; memory gate measured and parked (DWL#26); next: `duckdb_checkpoint_threshold`, batch byte cap, container CPU count |
 | Storage space | DWL#13 | planned (Beta) |
 | Backup, restore, provisioning; Parquet import and export | DWL#14 | planned (Beta) |
 | CI and quality gates | DWL#15 | planned (Beta) |
@@ -1073,6 +1073,7 @@ here is a summary of `worklog-index.md`, which wins.
 | Operations guide | DWL#23 | planned (GA) |
 | Data layout and indexes | DWL#24 | measured 2026-12-05, indexes deferred |
 | Vector search | DWL#25 | proposal |
+| Future optimizations (parked) | DWL#26 | collection: memory gate on the heavy lane |
 | Performance proof | DWL#6 | done: HammerDB TPROC-H at scale factor 100, 1-16 VUsers, against AliSQL and MariaDB (2026-11-26/28; `.github/README.md`, Performance) |
 
 ## Risks
@@ -1521,7 +1522,7 @@ Must-have before any customer use:
 | Consistency check | An operator command (checksum per table or per range, InnoDB vs DuckDB, at the applied position) | Proof for operators and support; detects divergence after incidents | missing (DWL#10) |
 | Disk space | Lake file size under continuous updates and after dropped copies (since 2026-11-25 native storage: DuckDB reuses freed space at checkpoints, the file does not shrink; DuckLake snapshot expiry and compaction no longer apply) | A lake that keeps growing is the risk most likely to hit a user within weeks | to measure (DWL#13) |
 | Apply lag under write load | Sustained OLTP load (sysbench or HammerDB TPROC-C) next to the analytics; batch tuning; decide on the deferred parallel prepare workers | Freshness target and capacity planning | missing (DWL#11) |
-| Resource governance | Memory and thread limit per offloaded query, a cap on concurrent offloaded queries, DuckDB out-of-memory becomes an error or an InnoDB fallback, never a crash | DuckDB runs inside mysqld: a runaway query affects OLTP | partial (`duckdb_memory_limit`, `duckdb_threads`, `duckdb_max_concurrent_queries` with lanes for short and heavy queries, out of memory: reason `out_of_memory` and InnoDB fallback, applier retries (MTR `query_out_of_memory`), `duckdb_tmp_path`, KILL, `max_execution_time`); per-query memory limit impossible in DuckDB, a memory gate instead (DWL#12) |
+| Resource governance | Memory and thread limit per offloaded query, a cap on concurrent offloaded queries, DuckDB out-of-memory becomes an error or an InnoDB fallback, never a crash | DuckDB runs inside mysqld: a runaway query affects OLTP | partial (`duckdb_memory_limit`, `duckdb_threads`, `duckdb_max_concurrent_queries` with lanes for short and heavy queries, out of memory: reason `out_of_memory` and InnoDB fallback, applier retries (MTR `query_out_of_memory`), `duckdb_tmp_path`, KILL, `max_execution_time`); per-query memory limit impossible in DuckDB; a memory gate was measured and parked (DWL#26) |
 | Backup and restore | XtraBackup integration, or a documented procedure that keeps the lake, its applied position and the InnoDB backup consistent | For history tables the lake is the only copy of purged rows | missing (DWL#14) |
 | Refresh after DDL | Incremental refresh (ALTER ADD / DROP COLUMN applied in place) or a refresh that does not stop the applier for other tables | Today DDL on a large table means minutes of lag for every table | missing (DWL#11) |
 | Performance proof | HammerDB TPROC-H at scale factor 1 and 10 on the release build (next step 4) | The business case | done: HammerDB TPROC-H at scale factor 100, 1-16 VUsers, against AliSQL and MariaDB (2026-11-26/28; README, Performance) |
