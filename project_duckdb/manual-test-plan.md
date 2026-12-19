@@ -1660,6 +1660,20 @@ with the keyword `duckdb_small_memory_limit` accepts the limit, as MTR
 | 4 | while step 2 runs again in a loop in one session, sysbench (or `perf/`) writes to a loaded table in others | the applier may show `waiting for DuckDB memory (retry N ...)` in `duckdb_apply_reader_state`, never `error:`; `duckdb_apply_out_of_memory_retries` and warnings in the error log when it happens |
 | 5 | stop the loop; `SET GLOBAL duckdb_memory_limit = <the old value>;` | the applier catches up (`idle`); `DUCKDB_TABLES` lag back to 0; a count compared with use_secondary_engine OFF and FORCED is equal |
 
+## 50. Checkpoint threshold and WAL size (DWL-12 step 5, 2026-12-19)
+
+On the reference instance under a write load on loaded tables (sysbench or
+`perf/`); we put the threshold back at the end.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SELECT @@GLOBAL.duckdb_checkpoint_threshold;` | 268435456 (256 MiB) |
+| 2 | under load, `SHOW GLOBAL STATUS LIKE 'duckdb_wal_bytes';` every few seconds | rises to about 256 MiB, then drops to 0 (a checkpoint); the PMM panel "DuckDB WAL and checkpoints" shows the saw-tooth |
+| 3 | `SET GLOBAL duckdb_checkpoint_threshold = 16 * 1024 * 1024;` | drops to 0 at the next applier commit; under load the WAL now stays near 16 MiB and `duckdb_apply_time_commit_us` grows faster (more checkpoints) |
+| 4 | `SET GLOBAL duckdb_checkpoint_threshold = 1024;` | `ERROR 1231 ... can't be set to the value of '1024'` (range 1 MiB to 64 GiB) |
+| 5 | with the WAL near 256 MiB, kill -9 mysqld and start it | the error log shows the repository opened a few seconds later than usual (WAL replay); the applier resumes; `duckdb_check_copy` on a loaded table passes |
+| 6 | `SET GLOBAL duckdb_checkpoint_threshold = DEFAULT;` | 268435456 |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |

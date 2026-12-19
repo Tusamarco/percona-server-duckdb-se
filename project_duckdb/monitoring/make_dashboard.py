@@ -551,6 +551,19 @@ panels += [
              "directory (tmp/ in the lake) because of the memory limit."),
 ]
 y += 8
+panels += [
+    timeseries("DuckDB WAL and checkpoints", [
+        target(gs("duckdb_wal_bytes"), "WAL"),
+        target(gv("duckdb_checkpoint_threshold"),
+               "threshold (duckdb_checkpoint_threshold)")],
+        0, y, unit="bytes",
+        desc="duckdb_wal_bytes: size of repository.duckdb.wal. It rises to "
+             "about duckdb_checkpoint_threshold and drops to 0 at each "
+             "checkpoint (seconds of applier pause each). Far above the "
+             "threshold for long: checkpoints skipped while long queries "
+             "or loads keep DuckDB transactions open."),
+]
+y += 8
 
 # ----------------------------------------------------------------- Executor
 panels.append(row("Executor (threads that run DuckDB calls)", y)); y += 1

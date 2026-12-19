@@ -77,6 +77,11 @@ char *srv_data_path = nullptr;
 char *srv_tmp_path = nullptr;
 unsigned long long srv_memory_limit = 0;  // 0: not set
 unsigned int srv_threads = 0;             // 0: not set
+// 256 MiB, not DuckDB's 16 MiB (DWL#12 step 5, measured 2026-12-19): a
+// checkpoint costs seconds almost whatever the WAL size, and at 16 MiB the
+// applier paid one every few seconds inside its commits.
+constexpr unsigned long long kDefaultCheckpointThreshold = 256ULL << 20;
+unsigned long long srv_checkpoint_threshold = kDefaultCheckpointThreshold;
 bool srv_encryption = false;
 unsigned int srv_executor_threads = 0;  // 0: one per core
 unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, cores / 4)
@@ -124,6 +129,8 @@ char status_lake_path[FN_REFLEN + 1] = "";
 
 // Below 256 MiB DuckDB cannot run meaningful analytical queries.
 constexpr unsigned long long kMinMemoryLimit = 256ULL << 20;
+constexpr unsigned long long kMinCheckpointThreshold = 1ULL << 20;
+constexpr unsigned long long kMaxCheckpointThreshold = 64ULL << 30;
 
 // Limits of duckdb_executor_stack_size.
 constexpr unsigned long long kMinStack = 2ULL << 20;
@@ -146,6 +153,7 @@ unsigned int executor_threads_value(unsigned int v) {
 LakeSettings lake_settings() {
   return {srv_data_path,
           srv_memory_limit,
+          srv_checkpoint_threshold,
           srv_threads,
           executor_threads_value(srv_executor_threads),
           srv_executor_stack_size,
@@ -288,6 +296,30 @@ int check_memory_limit_impl(MYSQL_THD, SYS_VAR *, void *save,
   std::lock_guard<std::mutex> guard(lake.mutex());
   std::string err;
   if (lake.is_open() && lake.set_memory_limit(bytes, &err)) {
+    my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0), err.c_str());
+    return 1;
+  }
+  *static_cast<unsigned long long *>(save) = bytes;
+  return 0;
+}
+
+int check_checkpoint_threshold_impl(MYSQL_THD, SYS_VAR *, void *save,
+                                    st_mysql_value *value) {
+  long long v;
+  if (value->val_int(value, &v) != 0) return 1;
+  const unsigned long long bytes = static_cast<unsigned long long>(v);
+  if ((!value->is_unsigned(value) && v < 0) ||
+      bytes < kMinCheckpointThreshold || bytes > kMaxCheckpointThreshold) {
+    my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "duckdb_checkpoint_threshold",
+             value->is_unsigned(value) || v >= 0
+                 ? std::to_string(bytes).c_str()
+                 : std::to_string(v).c_str());
+    return 1;
+  }
+  Lake &lake = Lake::instance();
+  std::lock_guard<std::mutex> guard(lake.mutex());
+  std::string err;
+  if (lake.is_open() && lake.set_checkpoint_threshold(bytes, &err)) {
     my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0), err.c_str());
     return 1;
   }
@@ -469,6 +501,13 @@ int check_memory_limit(MYSQL_THD thd, SYS_VAR *var, void *save, st_mysql_value *
   return guarded(1, [&] { return check_memory_limit_impl(thd, var, save, value); });
 }
 
+int check_checkpoint_threshold(MYSQL_THD thd, SYS_VAR *var, void *save,
+                               st_mysql_value *value) {
+  return guarded(1, [&] {
+    return check_checkpoint_threshold_impl(thd, var, save, value);
+  });
+}
+
 int check_threads(MYSQL_THD thd, SYS_VAR *var, void *save, st_mysql_value *value) {
   return guarded(1, [&] { return check_threads_impl(thd, var, save, value); });
 }
@@ -505,6 +544,19 @@ MYSQL_SYSVAR_ULONGLONG(memory_limit, srv_memory_limit, PLUGIN_VAR_RQCMDARG,
                        "Memory limit of DuckDB in bytes, at least 256 MiB. "
                        "Mandatory: the plugin does not load without it.",
                        check_memory_limit, nullptr, 0, 0, ULLONG_MAX, 0);
+
+MYSQL_SYSVAR_ULONGLONG(
+    checkpoint_threshold, srv_checkpoint_threshold, PLUGIN_VAR_RQCMDARG,
+    "Size in bytes the DuckDB WAL may reach before DuckDB checkpoints (writes "
+    "the changed data into repository.duckdb and empties the WAL), from 1 MiB "
+    "to 64 GiB. The checkpoint runs inside the commit that crosses it, "
+    "usually an applier batch: a larger value means fewer, longer "
+    "checkpoints, a larger WAL, more DuckDB memory held by changes not yet "
+    "checkpointed and a longer restart after a crash. Default 256 MiB "
+    "(DuckDB's own default is 16 MiB).",
+    check_checkpoint_threshold, nullptr, kDefaultCheckpointThreshold,
+    kMinCheckpointThreshold,
+    kMaxCheckpointThreshold, 0);
 
 MYSQL_SYSVAR_UINT(threads, srv_threads, PLUGIN_VAR_RQCMDARG,
                   "Number of DuckDB worker threads, from 1 to the number of "
@@ -816,6 +868,7 @@ MYSQL_SYSVAR_ULONGLONG(executor_stack_size, srv_executor_stack_size,
 SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(data_path),
                                       MYSQL_SYSVAR(memory_limit),
+                                      MYSQL_SYSVAR(checkpoint_threshold),
                                       MYSQL_SYSVAR(threads),
                                       MYSQL_SYSVAR(encryption),
                                       MYSQL_SYSVAR(executor_threads),
@@ -962,6 +1015,15 @@ int show_lag_bytes(THD *, SHOW_VAR *var, char *buff) {
 
 int show_memory_used(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().memory_used);
+}
+
+int show_wal_bytes(THD *, SHOW_VAR *var, char *buff) {
+  unsigned long long bytes = 0;
+  try {
+    bytes = Lake::instance().wal_bytes();
+  } catch (...) {
+  }
+  return show_number(var, buff, bytes);
 }
 
 int show_temp_spill(THD *, SHOW_VAR *var, char *buff) {
@@ -1353,6 +1415,8 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_temp_spill_bytes", reinterpret_cast<char *>(&show_temp_spill),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_wal_bytes", reinterpret_cast<char *>(&show_wal_bytes), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_archived_rows",
      reinterpret_cast<char *>(&show_archived_rows), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},

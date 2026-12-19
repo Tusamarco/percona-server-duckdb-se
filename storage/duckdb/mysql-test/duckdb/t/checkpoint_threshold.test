@@ -1,0 +1,80 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# duckdb_checkpoint_threshold and duckdb_wal_bytes (DWL#12 step 5,
+# 2026-12-19). DuckDB checkpoints inside the commit that makes its WAL
+# larger than checkpoint_threshold; the variable sets it, at startup and at
+# once when changed. duckdb_wal_bytes is the size of repository.duckdb.wal.
+# DuckDB decides at a commit from the WAL size before that commit's own
+# writes: a large batch takes the WAL past the threshold, the next commit
+# checkpoints. We check the value reaches DuckDB through that effect.
+--source ../include/have_duckdb.inc
+--source ../include/tables_n.inc
+SET @old_ckpt = @@GLOBAL.duckdb_checkpoint_threshold;
+
+--echo # Default: 256 MiB (DuckDB's own is 16 MiB)
+SELECT @@GLOBAL.duckdb_checkpoint_threshold;
+
+--echo # Range: 1 MiB to 64 GiB, global only
+--error ER_WRONG_VALUE_FOR_VAR
+SET GLOBAL duckdb_checkpoint_threshold = 1024 * 1024 - 1;
+--error ER_WRONG_VALUE_FOR_VAR
+SET GLOBAL duckdb_checkpoint_threshold = 64 * 1024 * 1024 * 1024 + 1;
+--error ER_GLOBAL_VARIABLE
+SET SESSION duckdb_checkpoint_threshold = 32 * 1024 * 1024;
+SET GLOBAL duckdb_checkpoint_threshold = 1024 * 1024;
+SELECT @@GLOBAL.duckdb_checkpoint_threshold;
+SET GLOBAL duckdb_checkpoint_threshold = 64 * 1024 * 1024 * 1024;
+SELECT @@GLOBAL.duckdb_checkpoint_threshold;
+
+--echo # Large threshold: the WAL grows with the applied rows
+CREATE TABLE ck (id INT PRIMARY KEY, s VARCHAR(200)) SECONDARY_ENGINE = duckdb;
+INSERT INTO ck VALUES (0, 'start');
+ALTER TABLE ck SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+INSERT INTO ck SELECT a.n * 1000 + b.n + 1, REPEAT('w', 200) FROM n a JOIN n b WHERE a.n < 20;
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE > 1024 * 1024 AS wal_above_1mb FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_wal_bytes';
+
+--echo # Small threshold: the next applier commit checkpoints, the WAL empties
+SET GLOBAL duckdb_checkpoint_threshold = 1024 * 1024;
+INSERT INTO ck VALUES (-1, 'after');
+--source ../include/wait_applier.inc
+--let $wait_condition= SELECT VARIABLE_VALUE < 1024 * 1024 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_wal_bytes'
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE < 1024 * 1024 AS wal_below_1mb FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_wal_bytes';
+
+--echo # The copy is complete
+SELECT COUNT(*), SUM(LENGTH(s)) FROM ck;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(LENGTH(s)) FROM ck;
+
+--echo # Applied at open: 1 MiB across duckdb_enable OFF / ON. The large batch
+--echo # takes the WAL above 1 MiB (about 12 MB: rows and weight strings), the
+--echo # next commit checkpoints; with DuckDB's 16 MiB it would not.
+SET GLOBAL duckdb_checkpoint_threshold = 1024 * 1024;
+SET GLOBAL duckdb_enable = OFF;
+SELECT VARIABLE_VALUE AS wal_closed FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_wal_bytes';
+SET GLOBAL duckdb_enable = ON;
+--source ../include/wait_applier.inc
+INSERT INTO ck SELECT a.n * 1000 + b.n + 100001, REPEAT('v', 200) FROM n a JOIN n b WHERE a.n < 20;
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE > 1024 * 1024 AS wal_above_1mb FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_wal_bytes';
+INSERT INTO ck VALUES (-2, 'next');
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE < 1024 * 1024 AS wal_below_1mb FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_wal_bytes';
+SELECT COUNT(*) FROM ck;
+
+SET GLOBAL duckdb_checkpoint_threshold = @old_ckpt;
+DROP TABLE ck, n;

@@ -24,6 +24,7 @@
    | `duckdb_apply_lag_bytes` | binary log between the applied position and the end of the binary log, across files |
    | `duckdb_apply_reader_state_code` | 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing a copy, 5 error, 6 stopped, 7 waiting for DuckDB memory (a batch commit is retried, DWL-12) |
    | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory and temporary storage (`duckdb_memory()`, sampled about every 5 s by the applier thread) |
+   | `duckdb_wal_bytes` | Size of DuckDB's WAL, read from the file at each scrape; drops to 0 at each checkpoint (since 2026-12-19) |
    | `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | where the applier's time goes since it started (DWL-11, 2026-12-13): reading and decoding the binary log, writing batches in DuckDB, the applied position and COMMIT, refreshes after DDL; `rate(...) / 1e6` is the share of each second, `rate(time_write_us) / rate(batches)` the time per batch. (`duckdb_apply_last_batch` is text, `transactions,rows,ms`: the exporter skips it.) |
    | `duckdb_offload_time_us` | total time in DuckDB of the queries counted in `duckdb_offload_queries`: `rate(time) / rate(queries)` is the average offloaded query time |
 
@@ -102,7 +103,7 @@ PMM's `Metrics`; in another Grafana choose your Prometheus source.
 | Binlog applier | transactions and row events read, rows decoded / changes / written, batches / large transactions / pieces, lag in seconds and bytes, the applier's busy time by part (read, write, commit, refresh: near 100% it is saturated), write and commit time per batch | `duckdb_apply_*` |
 | History and DDL | archived rows, purge transactions, archived rows changed by `duckdb_history_delete` / `_update` and refused requests, DDL refreshes / renames / deferred / failures | `duckdb_apply_archived_rows`, `_purge_transactions`, `duckdb_history_request_rows`, `_request_failures`, `duckdb_history_undo_rows_final`, `_ddl_*` |
 | Copies and progress | table of every copy (state colored), progress bars of refreshes and of loads / DDL waits by stage | `mysql_duckdb_tables_*`, `mysql_duckdb_stages_*` |
-| DuckDB engine | memory used against `duckdb_memory_limit`, spill to disk | `duckdb_memory_used_bytes`, `duckdb_temp_spill_bytes` |
+| DuckDB engine | memory used against `duckdb_memory_limit`, spill to disk; WAL size against `duckdb_checkpoint_threshold` (a saw-tooth: each drop is a checkpoint) | `duckdb_memory_used_bytes`, `duckdb_temp_spill_bytes`, `duckdb_wal_bytes` |
 | Executor | busy threads against `duckdb_executor_threads`, queued tasks, tasks per second, tasks that waited and their wait; offloaded queries running per lane against `duckdb_max_concurrent_queries` and `duckdb_short_queries_reserved`, waits per lane, lanes chosen from earlier runs | `duckdb_executor_*`, `duckdb_queries_running_*`, `duckdb_query_waits_*`, `duckdb_lane_history_*` |
 | Configuration | memory limit, threads, batch settings, offload thresholds | `mysql_global_variables_duckdb_*` |
 

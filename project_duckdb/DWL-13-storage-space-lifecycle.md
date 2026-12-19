@@ -27,6 +27,9 @@ measure). The lake size is not exposed.
    history requests and undo expiry.
 2. Checkpoint policy: when the plugin checkpoints (DuckDB's automatic
    checkpoint threshold, a periodic checkpoint when the applier is idle).
+   The threshold is done in DWL#12 step 5 (`duckdb_checkpoint_threshold`,
+   default 256 MiB, measured 2026-12-19); a checkpoint thread, which would
+   also checkpoint an idle server, is parked in DWL#26 item 4.
 3. A way to give space back to the file system when much is free (DuckDB's
    offline compaction by copying the database, run with `duckdb_enable =
    OFF`, or a documented procedure).

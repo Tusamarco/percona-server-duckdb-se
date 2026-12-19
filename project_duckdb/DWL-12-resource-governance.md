@@ -160,8 +160,8 @@ can come later if a view without the performance schema is needed.
   `checkpoint_threshold`, "the WAL size threshold at which to
   automatically trigger a checkpoint" (v2.0.1 `settings.hpp`), a global
   setting: a global, dynamic plugin variable, applied in the check
-  callback like `duckdb_memory_limit`. Default DuckDB's; a measurement of
-  checkpoint pauses under apply load goes with it.
+  callback like `duckdb_memory_limit`. Done in step 5 (2026-12-19):
+  default 256 MiB after measuring (Marco), not DuckDB's 16 MiB.
 - **`duckdb_apply_batch_max_bytes`**: a batch closes when its buffered
   rows exceed the cap (today only transactions, rows and delay;
   `duckdb_apply_batch_memory_max` shows the peak).
@@ -262,7 +262,50 @@ earlier runs, the cost only for a first run.
    no retry on out of memory.
 4. Memory gate on the heavy lane: measured, not built (Marco,
    2026-12-19); parked in DWL#26 item 1.
-5. `duckdb_checkpoint_threshold`.
+5. `duckdb_checkpoint_threshold`. Done 2026-12-19.
+   - DuckDB checkpoints inside the commit that finds its WAL above
+     `checkpoint_threshold` (v2.0.1 default 16 MiB; the decision is taken
+     from the WAL size before the commit's own writes, so a large batch
+     crosses the threshold and the next commit pays). There is no
+     background writer, and a checkpoint holds DuckDB's checkpoint lock
+     exclusively: every write transaction takes it shared at its first
+     write (`duck_transaction.cpp`), so no write runs during a checkpoint,
+     wherever it is started. A commit with updates does not checkpoint
+     while another DuckDB transaction is open.
+   - Code: `duckdb_checkpoint_threshold` (global, dynamic, 1 MiB to 64 GiB,
+     default 256 MiB), set at open through `duckdb_set_config` and in the
+     check callback with `SET checkpoint_threshold`; status
+     `duckdb_wal_bytes` (a `stat` of `repository.duckdb.wal` under its own
+     small lock, so SHOW STATUS never waits behind a `duckdb_enable` open
+     or close). Dashboard panel "DuckDB WAL and checkpoints".
+   - Measured on the bench (`perf/results-2026-12-19-dwl12-checkpoint.txt`,
+     scripts `perf/dwl12/ckpt_bench.sh`, `ckpt_crash_restart.sh`;
+     sysbench-tpcc catch-ups, a desktop session on the same machine made
+     runs vary by up to 30%): a checkpoint costs seconds almost whatever
+     the WAL size (2-10 s at 16 MiB, about 6 s at 300 MB, 19.6 s at
+     990 MB), CPU in DuckDB's string compression. Steady state over 140-200
+     thousand transactions: 16M about 12 checkpoints, commit 311 us per
+     transaction, longest 9.6 s; 256M 2 checkpoints, 172 us, longest 6.5 s;
+     1G one 19.6 s checkpoint and 307 us. Costs of 256M: DuckDB memory
+     about 460 MB in use against 190 MB (changes not checkpointed stay in
+     memory), clean shutdown about 5 s longer, restart after a crash about
+     4-5 s longer (WAL replay about 60 MB/s). Default 256 MiB (Marco,
+     2026-12-19), with the rule in HOWTO: at most about an eighth of
+     `duckdb_memory_limit`.
+   - The size of the file is not the cost: in plain DuckDB on a copy of the
+     4.4 GB repository a checkpoint after 2000-20000 scattered updates
+     takes 0.03-0.17 s; the applier's batches over all tpcc tables are.
+     The DWL#11 plugin gave the same numbers: not a regression.
+   - With two TPC-H streams in DuckDB during a catch-up the checkpoints
+     still ran between queries (WAL max 21 MB at 16M); with 16 streams to
+     check again in the 16-stream run.
+   - A checkpoint thread in the plugin (commits never checkpoint, a thread
+     runs `CHECKPOINT` between batches and when idle) was designed and not
+     built (Marco, 2026-12-19): the checkpoint still stops the applier's
+     writes wherever it runs, so the thread would only overlap it with
+     reading; parked in DWL#26 item 4.
+   - MTR `checkpoint_threshold`; `duckdb_plugin` re-recorded (one more
+     variable).
 6. `duckdb_apply_batch_max_bytes`.
 7. Container-aware CPU count.
 
@@ -270,6 +313,8 @@ earlier runs, the cost only for a first run.
 
 - TPC-H at 8 and 16 streams (`tpch_spill_check.sh`, HammerDB): short query
   times close to their solo times while heavy ones run; no spill growth.
+- MTR `checkpoint_threshold`: the variable reaches DuckDB (WAL emptied at
+  the next commit), at open too.
 - MTR: a query out of memory is refused with the `out_of_memory` reason
   (InnoDB answers with ON), other sessions unaffected; the applier
   retries (`query_out_of_memory`).

@@ -78,7 +78,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-88 tests (about 55 minutes with a debug build and `--parallel=2`); see
+89 tests (about 55 minutes with a debug build and `--parallel=2`); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -115,6 +115,7 @@ loose-duckdb_threads            = 2      # mandatory, 1 .. number of cores
 # loose-duckdb_short_query_cost  = 0      # 0: InnoDB cost not used for first runs
 # loose-duckdb_lane_history_size = 1M     # bytes for the shapes' times (about 8,600)
 # loose-duckdb_tmp_path           =        # empty: <duckdb_data_path>/tmp
+# loose-duckdb_checkpoint_threshold = 256M # WAL size that triggers a checkpoint
 # loose-duckdb_executor_stack_size = 8M
 
 # required by SECONDARY_LOAD (the copies are kept current from the binary log)
@@ -1791,6 +1792,10 @@ step of a batch, a large transaction, a load and a history request
 (`crash_*` MTR tests), and by `crash_loop.sh` in windmills_htap (kill -9
 under load, then `duckdb_check_copy` on every table).
 
+When the lake opens, DuckDB first replays its WAL (the commits since the
+last checkpoint): with `duckdb_checkpoint_threshold` at 256 MiB, a few
+seconds at most (about 60 MB/s measured).
+
 To check after any crash: `SELECT duckdb_check_copy('<db>.<table>')` for
 the tables that matter, once `DUCKDB_TABLES` shows them `LOADED`.
 
@@ -2072,6 +2077,7 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_data_path` | global | no | `""` | path | Lake directory. Empty: `<datadir>/duckdb_data`; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable. |
 | `duckdb_memory_limit` | global | yes | none (mandatory) | ≥ 256 MiB | Memory limit of DuckDB, applied at once. |
 | `duckdb_threads` | global | yes | none (mandatory) | 1 .. cores | DuckDB worker threads, applied at once. |
+| `duckdb_checkpoint_threshold` | global | yes | 256 MiB | 1 MiB .. 64 GiB | Size of the DuckDB WAL (`repository.duckdb.wal`) at which DuckDB checkpoints: it writes the changed data into `repository.duckdb` and empties the WAL. Applied at once and when the lake opens (since 2026-12-19, DWL#12). DuckDB's own default is 16 MiB; why ours is 256 MiB, and what a larger value costs: "Checkpoints" below. |
 | `duckdb_executor_threads` | global | yes | 0 (one per core) | 0, 1 .. cores | Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`). Above the number of cores: lowered with a warning at startup, refused by `SET GLOBAL`. |
 | `duckdb_max_concurrent_queries` | global | yes | 0 (max(2, cores / 4)) | 0 .. 65536 | Offloaded queries that compute in DuckDB at the same time; the others wait (processlist `Waiting to run in DuckDB: ...`, `duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait. Bounds memory use and spills of concurrent heavy queries (since 2026-11-27). EXPLAIN is not counted. Split in two lanes by `duckdb_short_queries_reserved` (section 10). |
 | `duckdb_short_queries_reserved` | global | yes | 1 | 1 .. 65536 | Of `duckdb_max_concurrent_queries`, how many are kept for short queries: heavy queries run in the others, short ones in any. At most `duckdb_max_concurrent_queries` - 1 (no lanes when that is 1). Since 2026-12-18 (DWL#12). |
@@ -2125,6 +2131,48 @@ configured limits and delay apply again. The defaults therefore stay small
 `duckdb_apply_lag_bytes` keeps growing although `duckdb_apply_batch_scale`
 stays at 16. `..._max_delay_ms` sets the lag floor when caught up (about
 that delay plus one commit).
+
+**Checkpoints (`duckdb_checkpoint_threshold`, since 2026-12-19).** DuckDB
+writes every commit to its WAL (`repository.duckdb.wal`). When the WAL has
+grown past `duckdb_checkpoint_threshold`, the next commit that changes data
+checkpoints: it writes the changed data into `repository.duckdb`
+(compressing it) and empties the WAL. DuckDB has no background writer like
+InnoDB's page cleaners: the checkpoint runs inside that commit, usually the
+applier's, which waits for it, and no other write can happen meanwhile.
+DuckDB decides from the WAL size before the commit's own writes, so a large
+batch takes the WAL past the threshold and the next commit, even a small
+one, pays the checkpoint.
+
+A checkpoint costs seconds almost whatever the WAL size: measured
+2026-12-19 (`project_duckdb/perf/results-2026-12-19-dwl12-checkpoint.txt`,
+sysbench-tpcc catch-ups of 140-200 thousand transactions, 4 GB limit), 2 to
+10 s each with a 16 MiB WAL, about 6 s with 300 MB, 19.6 s with 990 MB. With
+DuckDB's default of 16 MiB the applier checkpointed every few seconds
+(about 12 times in a 2-minute catch-up, longest commit 9.6 s, 311 us of
+commit per transaction); with 256 MiB twice (longest commit 6.5 s, 172 us
+per transaction: commit time nearly halved); with 1 GiB once, but that one
+checkpoint stopped the applier for 19.6 s and the commit time per
+transaction was back at 307 us. Hence the default of 256 MiB.
+
+What a larger threshold costs:
+- **Memory.** DuckDB keeps the changes not yet checkpointed in memory,
+  inside `duckdb_memory_limit` (measured: about 460 MB in use at 256 MiB
+  against about 190 MB at 16 MiB, 1.1 GB at 1 GiB). Keep the threshold at
+  most about an eighth of `duckdb_memory_limit`: with the minimum limit
+  (256 MiB) lower it to 32 MiB.
+- **Restart after a crash.** DuckDB replays the WAL when the lake opens:
+  about 12 s for 700 MB measured, so a full 256 MiB WAL adds about 4-5 s.
+- **Clean shutdown.** DuckDB checkpoints when it closes: about 5 s more
+  with a 250 MB WAL.
+- **Disk.** The WAL file grows up to about the threshold plus one batch.
+
+`duckdb_wal_bytes` shows the WAL size now: it rises to about the threshold
+and drops to 0 at each checkpoint. A WAL far above the threshold means
+checkpoints are being skipped: a commit that changes rows does not
+checkpoint while another DuckDB transaction is open (a long query, a
+load); the next commit in a quiet moment does. Lower the threshold for
+faster restarts and less memory; raise it (with the memory to match) when
+`duckdb_apply_time_commit_us` grows in steps of seconds during a catch-up.
 
 Privileges registered by the plugin: `DUCKDB_HISTORY_READER` (needed for
 `duckdb_history_scope = FULL`) and `DUCKDB_HISTORY_ADMIN` (needed for
@@ -2202,6 +2250,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). Like `duckdb_apply_batches`, only commits with changes count: the commit of the applied position alone (transactions on tables without a copy) is not a batch. Empty until the first batch. |
 | `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory (since 2026-12-19; for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
+| `duckdb_wal_bytes` | Size of DuckDB's WAL (`repository.duckdb.wal`) now, read from the file at each `SHOW STATUS`; 0 when the lake is closed. Rises to about `duckdb_checkpoint_threshold`, drops to 0 at each checkpoint (since 2026-12-19, DWL#12). |
 | `duckdb_apply_purge_transactions` / `duckdb_apply_archived_rows` | Tagged purge transactions on loaded tables; rows kept as archived rows. |
 | `duckdb_apply_ddl_refreshes` / `duckdb_apply_ddl_in_place` / `duckdb_apply_ddl_renames` / `duckdb_apply_ddl_deferred` / `duckdb_apply_ddl_failures` | Copies refreshed (reloaded) after DDL, column changes made in place (section 9), copies renamed, refreshes deferred to a later rename, copies marked stale by a DDL. |
 | `duckdb_applied_file` / `duckdb_applied_position` / `duckdb_applied_gtid` | Applied position: what DuckDB contains. |
@@ -2258,7 +2307,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 88 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 89 tests) covers the
   features; restarts with special options, replica, semi-sync and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).
   Loads, unloads and the history privilege need `sql_log_bin = 0` on the

@@ -99,10 +99,8 @@ Where the engine can race.
 
 - Vector search in the copy: similarity search with filters and over
   history, portable to Oracle MySQL (DWL#25, proposal)
-- Parallel apply for the heaviest write loads (closed in DWL#11 as not
-  needed: reading is no longer the limit; to reconsider if commits get
-  cheaper, DWL#12)
-- Indexes in DuckDB where measurements ask for them (DWL#24)
-- Optimizations parked until a measurement asks for them, such as a
-  memory gate for heavy queries (DWL#26)
+- Optimizations parked until a measurement asks for them (DWL#26):
+  parallel apply for the heaviest write loads (reading is no longer the
+  limit; to reconsider if commits get cheaper), indexes in DuckDB for
+  needles in very long history, a memory gate for heavy queries
 - MySQL 8.4 LTS (DWL#16, if chosen)

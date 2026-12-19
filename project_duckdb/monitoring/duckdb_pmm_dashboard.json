@@ -3164,19 +3164,87 @@
     },
     {
       "id": 49,
+      "type": "timeseries",
+      "title": "DuckDB WAL and checkpoints",
+      "description": "duckdb_wal_bytes: size of repository.duckdb.wal. It rises to about duckdb_checkpoint_threshold and drops to 0 at each checkpoint (seconds of applier pause each). Far above the threshold for long: checkpoints skipped while long queries or loads keep DuckDB transactions open.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 101,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "mysql_global_status_duckdb_wal_bytes{service_name=~\"$service_name\"}",
+          "legendFormat": "WAL",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "mysql_global_variables_duckdb_checkpoint_threshold{service_name=~\"$service_name\"}",
+          "legendFormat": "threshold (duckdb_checkpoint_threshold)",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "stacking": {
+              "mode": "none"
+            },
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 50,
       "type": "row",
       "title": "Executor (threads that run DuckDB calls)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 101,
+        "y": 109,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 50,
+      "id": 51,
       "type": "timeseries",
       "title": "Executor threads",
       "description": "Busy executor threads against duckdb_executor_threads, and tasks waiting. A queue that stays above 0: raise duckdb_executor_threads.",
@@ -3186,7 +3254,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 102,
+        "y": 110,
         "w": 12,
         "h": 8
       },
@@ -3253,7 +3321,7 @@
       }
     },
     {
-      "id": 51,
+      "id": 52,
       "type": "timeseries",
       "title": "Executor tasks and waits",
       "description": "DuckDB calls run by the executor, those that waited for a free thread, and the total wait (duckdb_executor_queue_*).",
@@ -3263,7 +3331,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 102,
+        "y": 110,
         "w": 12,
         "h": 8
       },
@@ -3330,7 +3398,7 @@
       }
     },
     {
-      "id": 52,
+      "id": 53,
       "type": "timeseries",
       "title": "Running queries and lanes",
       "description": "Offloaded queries running per lane against duckdb_max_concurrent_queries (0 means the default, max(2, cores / 4)); heavy queries use at most the places not kept for short ones (DWL#12).",
@@ -3340,7 +3408,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 110,
+        "y": 118,
         "w": 12,
         "h": 8
       },
@@ -3416,7 +3484,7 @@
       }
     },
     {
-      "id": 53,
+      "id": 54,
       "type": "timeseries",
       "title": "Waits to run, per lane",
       "description": "Queries that waited to run, per lane, and how lanes were chosen (duckdb_lane_history_hits / _misses). Short queries waiting: raise duckdb_short_queries_reserved. Many waits with little spill: raise duckdb_max_concurrent_queries; spill with waits: keep it or lower it.",
@@ -3426,7 +3494,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 110,
+        "y": 118,
         "w": 12,
         "h": 8
       },
@@ -3511,20 +3579,20 @@
       }
     },
     {
-      "id": 54,
+      "id": 55,
       "type": "row",
       "title": "Configuration",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 118,
+        "y": 126,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 55,
+      "id": 56,
       "type": "stat",
       "title": "Memory limit",
       "description": "duckdb_memory_limit (global value).",
@@ -3534,7 +3602,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -3584,7 +3652,7 @@
       }
     },
     {
-      "id": 56,
+      "id": 57,
       "type": "stat",
       "title": "DuckDB threads",
       "description": "duckdb_threads (global value).",
@@ -3594,7 +3662,7 @@
       },
       "gridPos": {
         "x": 3,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -3644,7 +3712,7 @@
       }
     },
     {
-      "id": 57,
+      "id": 58,
       "type": "stat",
       "title": "Executor threads",
       "description": "duckdb_executor_threads (global value).",
@@ -3654,7 +3722,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -3704,7 +3772,7 @@
       }
     },
     {
-      "id": 58,
+      "id": 59,
       "type": "stat",
       "title": "Max concurrent queries",
       "description": "duckdb_max_concurrent_queries (global value).",
@@ -3714,7 +3782,7 @@
       },
       "gridPos": {
         "x": 9,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -3764,7 +3832,7 @@
       }
     },
     {
-      "id": 59,
+      "id": 60,
       "type": "stat",
       "title": "Batch max trx",
       "description": "duckdb_apply_batch_max_trx (global value).",
@@ -3774,7 +3842,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -3824,7 +3892,7 @@
       }
     },
     {
-      "id": 60,
+      "id": 61,
       "type": "stat",
       "title": "Batch max rows",
       "description": "duckdb_apply_batch_max_rows (global value).",
@@ -3834,7 +3902,7 @@
       },
       "gridPos": {
         "x": 15,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -3884,7 +3952,7 @@
       }
     },
     {
-      "id": 61,
+      "id": 62,
       "type": "stat",
       "title": "Batch max delay",
       "description": "duckdb_apply_batch_max_delay_ms (global value).",
@@ -3894,7 +3962,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -3944,7 +4012,7 @@
       }
     },
     {
-      "id": 62,
+      "id": 63,
       "type": "stat",
       "title": "Offload min rows",
       "description": "duckdb_offload_min_rows (global value).",
@@ -3954,7 +4022,7 @@
       },
       "gridPos": {
         "x": 21,
-        "y": 119,
+        "y": 127,
         "w": 3,
         "h": 3
       },
@@ -4004,7 +4072,7 @@
       }
     },
     {
-      "id": 63,
+      "id": 64,
       "type": "stat",
       "title": "Wait timeout",
       "description": "duckdb_offload_wait_timeout_ms (global value).",
@@ -4014,7 +4082,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 122,
+        "y": 130,
         "w": 3,
         "h": 3
       },

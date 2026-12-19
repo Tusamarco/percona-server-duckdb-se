@@ -87,6 +87,90 @@ losing too much throughput.
    short query still runs, KILL, 0 = off); bench 16 streams at a lower
    limit with and without the gate (refusals and total time).
 
+### 2. Parallel apply: prepare workers / parallel decode (from DWL#11 11e, parked 2026-12-16)
+
+**What.** `duckdb_apply_workers` prepare workers that decode, convert and
+collapse per primary key in parallel, ahead of the one committer (design
+doc decision 4; the replica's parallel commit model is rejected, DuckDB
+commits being expensive).
+
+**Measured** (DWL#11, 11g and 11h, sysbench-tpcc catch-up): after 11g
+(reading -35 to -38% per transaction) and 11h (reading overlaps
+committing), a catch-up waits on the DuckDB commit, not on reading: the
+wait for the committer was 1.3 to 18.5 s per run, the more the heavier the
+checkpoints.
+
+**Why parked** (Marco, 2026-12-16): parallel decode would shorten a phase
+already hidden behind the commit.
+
+**Revisit when**: reading becomes the limit again, for example once
+`duckdb_checkpoint_threshold` (DWL#12 step 5) makes commits cheaper;
+the sign is a reader that is busy while the committer waits for
+batches.
+
+**Design sketch**: DWL#11 section "11e: parallel decode (requirement 3)"
+and the design doc's applier model; the reader profile of 2026-12-15
+(malloc and per-row copies about 40% of the reader before 11g).
+
+### 3. Indexes in the DuckDB copy (from DWL#24, parked 2026-12-05)
+
+**What.** DuckDB ART indexes on the copy: an opt-in ART per column with
+the generator writing the indexed filter first (DWL#24 choices 4 and 5);
+not an automatic ART on the primary key, not a mirror of InnoDB's
+secondary indexes (choices 1 and 3, rejected).
+
+**Measured** (`perf/results-2026-12-05-dwl24-spike.txt`): an ART helps
+only a needle in long history: FULL `cust = 42` at 100M rows 113 ms warm
+(797 ms cold) without, 3.5 ms (383 ms) with; through MySQL at 20M rows
+38-48 ms against 6.4-6.9 ms. Costs: 1.6-5x the space, an applier slower on
+slow storage (mostly at checkpoint), rebuilds on reload and DDL.
+
+**Why parked** (Marco and Clio, 2026-12-05): at our scales a scan already
+answers a needle fast; 3-7 ms instead rarely matters against the costs.
+
+**Revisit when**: history tables of billions of rows (a needle scan about
+1 s warm, more cold), or a workload with many concurrent needle lookups.
+
+**Design sketch**: DWL#24 choices 3 to 5 (opt-in attribute, the indexed
+filter first behind a MATERIALIZED CTE); still open there: the applier
+cost of an opt-in ART at 100M rows on the HDD.
+
+### 4. A checkpoint thread for DuckDB (from DWL#12 step 5, parked 2026-12-19)
+
+**What.** Take DuckDB's checkpoint out of the applier's commits: DuckDB's
+own `checkpoint_threshold` set very high as a backstop, and a plugin
+thread with its own connection that runs `CHECKPOINT` when
+`duckdb_wal_bytes` passes our threshold, or after some seconds of applier
+idleness (DWL#13 requirement 2). A plain `CHECKPOINT` fails at once while a
+write transaction is open, so it lands between batches; it does not wait
+for queries (DuckDB then checkpoints concurrently with readers).
+`debug_skip_checkpoint_on_commit` exists in DuckDB but is a debug setting,
+not a stable interface.
+
+**Measured** (`perf/results-2026-12-19-dwl12-checkpoint.txt`): a checkpoint
+costs seconds almost whatever the WAL size; with the threshold at 256 MiB
+the applier checkpointed twice in a 2-minute catch-up instead of about 12
+times, commit time per transaction 172 us instead of 311 us.
+
+**Why parked** (Marco, 2026-12-19, on Clio's review): DuckDB's checkpoint
+holds its checkpoint lock exclusively and every write transaction takes it
+shared at its first write, so the applier cannot write during a checkpoint
+wherever it runs: a thread would only overlap the checkpoint with reading
+the binary log, while the larger threshold already removes most
+checkpoints. Not an InnoDB-like background flush: that would need DuckDB's
+storage changed (decision 11: no DuckDB patches unless a hard stopper).
+
+**Revisit when**: `duckdb_wal_bytes` stays far above the threshold under
+continuous query load (commits with updates skip the checkpoint while
+another DuckDB transaction is open; to check in the DWL#12 16-stream run),
+or applier pauses of seconds at each checkpoint matter for a workload, or
+an idle server keeping a large WAL makes restarts too slow.
+
+**Design sketch**: the thread above; status for checkpoints done, their
+time and the last one's duration, failures; loads and resyncs are long
+write transactions (the backstop covers them); stop with the lake; an MTR
+test and a crash point during a checkpoint.
+
 ## Dependent Tasks
 
 - Each item names the worklog it came from.

@@ -1467,6 +1467,21 @@ cores). DuckDB's own worker threads for one query.
 SET GLOBAL duckdb_threads = 4;
 ```
 
+**`duckdb_checkpoint_threshold`** (global, dynamic, default 256M, 1M to
+64G). When DuckDB's WAL (`repository.duckdb.wal`) has grown past it, the
+next commit writes the changes into `repository.duckdb` and empties the
+WAL: a checkpoint, which costs seconds and stops the applier while it
+runs. DuckDB's own default, 16M, made the applier checkpoint every few
+seconds under heavy writes; 256M halved its commit time (measured
+2026-12-19). A larger value holds more changes in DuckDB's memory and
+makes a restart after a crash longer: keep it at most about an eighth of
+`duckdb_memory_limit`. `duckdb_wal_bytes` shows the WAL now.
+
+```sql
+SET GLOBAL duckdb_checkpoint_threshold = 256 * 1024 * 1024;
+SHOW GLOBAL STATUS LIKE 'duckdb_wal_bytes';
+```
+
 **`duckdb_executor_threads`** (global, dynamic, default 0 = one per core).
 Threads that run DuckDB calls (loads, queries, applier commits): at most
 this many DuckDB operations at the same time; others wait in a queue
@@ -1763,6 +1778,7 @@ SHOW GLOBAL STATUS LIKE 'duckdb_applied%';
 | `duckdb_apply_reader_state_code` | Applier state as a number (0 idle ... 5 error, 6 stopped, 7 waiting for DuckDB memory). | 0 to 3; 5 is an alert, 7 a warning |
 | `duckdb_memory_used_bytes` | DuckDB memory in use (sampled every ~5 s). | below `duckdb_memory_limit` |
 | `duckdb_temp_spill_bytes` | Data DuckDB moved to disk for lack of memory. | 0; growing: raise the memory limit |
+| `duckdb_wal_bytes` | Size of DuckDB's WAL now; drops to 0 at each checkpoint. | up to about `duckdb_checkpoint_threshold`; far above it for long: checkpoints skipped (long queries or loads) |
 | `duckdb_offload_refused` | Queries the plugin refused (they ran on InnoDB, or failed with FORCED). | |
 | `duckdb_offload_last_refusal` | Reason of the last refusal (section 12.3). | |
 | `duckdb_guard_forced` | Statements on history tables under FULL sent to DuckDB only. | |
