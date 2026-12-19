@@ -187,6 +187,20 @@ DEALLOCATE PREPARE ps;
 SELECT VARIABLE_VALUE - @hits0 AS ps_hits FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_hits';
 SELECT VARIABLE_VALUE - @miss0 AS ps_misses FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_misses';
 
+--echo # The history is counted in bytes
+SELECT VARIABLE_VALUE > 0 AS has_entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE > 0 AS has_bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+--echo # 300 bytes: room for one shape, the most recent; lowering trims at once
+SET GLOBAL duckdb_lane_history_size = 300;
+SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 2;
+SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE <= 300 AS within_limit FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 1;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+  FROM information_schema.OPTIMIZER_TRACE;
+
 --echo # duckdb_lane_history_size = 0: nothing kept
 SET GLOBAL duckdb_lane_history_size = 0;
 SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
@@ -194,6 +208,7 @@ SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
   FROM information_schema.OPTIMIZER_TRACE;
 SET optimizer_trace = 'enabled=off';
 SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE AS bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
 
 --echo # The stages
 SELECT NAME FROM performance_schema.setup_instruments WHERE NAME LIKE 'stage/duckdb/waiting to run%' ORDER BY NAME;

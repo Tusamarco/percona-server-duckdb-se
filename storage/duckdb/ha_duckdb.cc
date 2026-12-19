@@ -84,7 +84,7 @@ unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, cores / 4)
 unsigned int srv_short_query_time = 500;          // ms
 unsigned long long srv_short_query_cost = 0;      // 0: not used
 unsigned int srv_short_queries_reserved = 1;
-unsigned int srv_lane_history_size = 4096;        // 0: no history
+unsigned long long srv_lane_history_size = 1ULL << 20;  // bytes, 0: none
 const char *query_lane_names[] = {"AUTO", "SHORT", "HEAVY", nullptr};
 TYPELIB query_lane_typelib = {3, "", query_lane_names, nullptr};
 unsigned int srv_history_undo_max_retention_days = 1;  // DWL#8 undo
@@ -778,13 +778,24 @@ MYSQL_SYSVAR_UINT(short_queries_reserved, srv_short_queries_reserved,
                   "duckdb_max_concurrent_queries - 1 (none when that is 1).",
                   nullptr, nullptr, 1, 1, 65536, 0);
 
-MYSQL_SYSVAR_UINT(lane_history_size, srv_lane_history_size,
-                  PLUGIN_VAR_RQCMDARG,
-                  "Lanes (DWL#12): statement shapes whose average time in "
-                  "DuckDB is kept, the least recently used dropped first. 0: "
-                  "none kept (lanes from duckdb_query_lane and "
-                  "duckdb_short_query_cost only).",
-                  nullptr, nullptr, 4096, 0, 1048576, 0);
+// A lower limit takes effect at once (trimming cannot fail).
+void update_lane_history_size(MYSQL_THD, SYS_VAR *, void *var_ptr,
+                              const void *save) {
+  *static_cast<unsigned long long *>(var_ptr) =
+      *static_cast<const unsigned long long *>(save);
+  lane_history_resize();
+}
+
+MYSQL_SYSVAR_ULONGLONG(lane_history_size, srv_lane_history_size,
+                       PLUGIN_VAR_RQCMDARG,
+                       "Lanes (DWL#12): memory, in bytes, for the statement "
+                       "shapes whose average time in DuckDB is kept (about "
+                       "120 bytes each, plus malloc's overhead); the least "
+                       "recently used are dropped first. 0: none kept (lanes "
+                       "from duckdb_query_lane and duckdb_short_query_cost "
+                       "only).",
+                       nullptr, update_lane_history_size, 1ULL << 20, 0,
+                       1ULL << 30, 0);
 
 MYSQL_SYSVAR_UINT(executor_threads, srv_executor_threads, PLUGIN_VAR_RQCMDARG,
                   "Threads that run DuckDB calls, from 1 to the number of "
@@ -1200,6 +1211,9 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_SCOPE_GLOBAL},
     {"duckdb_lane_history_entries",
      reinterpret_cast<char *>(&show_counter<lane_history_entries>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_bytes",
+     reinterpret_cast<char *>(&show_counter<lane_history_bytes>), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
     {"duckdb_history_requests",
      reinterpret_cast<char *>(&show_counter<history_requests_done>), SHOW_FUNC,
@@ -1621,7 +1635,7 @@ bool history_scope_full(THD *thd) {
 unsigned int short_query_time_ms() { return srv_short_query_time; }
 unsigned long long short_query_cost() { return srv_short_query_cost; }
 unsigned int short_queries_reserved() { return srv_short_queries_reserved; }
-unsigned int lane_history_size() { return srv_lane_history_size; }
+unsigned long long lane_history_size() { return srv_lane_history_size; }
 unsigned int query_lane(THD *thd) {
   return thd != nullptr ? static_cast<unsigned int>(THDVAR(thd, query_lane))
                         : 0;

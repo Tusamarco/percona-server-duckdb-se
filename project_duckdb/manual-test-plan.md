@@ -1637,7 +1637,7 @@ with debug sync; here we check it with real queries and the monitoring.
 
 | Step | Command | Expected |
 |---|---|---|
-| 1 | `SHOW GLOBAL VARIABLES LIKE 'duckdb_short%'; SHOW GLOBAL VARIABLES LIKE 'duckdb_%lane%';` | `duckdb_short_queries_reserved` 1, `duckdb_short_query_time` 500, `duckdb_short_query_cost` 0, `duckdb_lane_history_size` 4096, `duckdb_query_lane` AUTO |
+| 1 | `SHOW GLOBAL VARIABLES LIKE 'duckdb_short%'; SHOW GLOBAL VARIABLES LIKE 'duckdb_%lane%';` | `duckdb_short_queries_reserved` 1, `duckdb_short_query_time` 500, `duckdb_short_query_cost` 0, `duckdb_lane_history_size` 1048576, `duckdb_query_lane` AUTO |
 | 2 | `SET GLOBAL duckdb_max_concurrent_queries = 4;` then in four sessions a heavy query each (`/*+ SET_VAR(duckdb_query_lane = HEAVY) */`, one that runs for seconds) | three run, one waits: `SHOW PROCESSLIST` shows `Waiting to run in DuckDB: heavy lane, 3 of 3 heavy queries running ...`; `performance_schema.processlist` the stage `waiting to run in DuckDB (heavy lane)` |
 | 3 | meanwhile a short query in a fifth session (`/*+ SET_VAR(duckdb_query_lane = SHORT) */`) | it runs at once, its time close to its time alone |
 | 4 | `SHOW GLOBAL STATUS LIKE 'duckdb_quer%';` | `duckdb_queries_running_heavy` 3, `duckdb_query_waits_heavy` grows, `duckdb_query_waits_short` does not |

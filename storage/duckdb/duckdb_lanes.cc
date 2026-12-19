@@ -19,6 +19,7 @@
 #include <cstring>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -42,15 +43,44 @@ struct KeyHash {
   }
 };
 
-// The shapes seen, least recently used last, at most duckdb_lane_history_size
-// (DWL#12). Not touched by writes: a run time stays valid when rows change.
+// The bytes the history allocates (list and hash nodes, bucket array),
+// counted exactly; malloc's own overhead per allocation is not in it.
+std::atomic<unsigned long long> g_bytes{0};
+
+template <class T>
+struct CountingAlloc {
+  using value_type = T;
+  CountingAlloc() = default;
+  template <class U>
+  CountingAlloc(const CountingAlloc<U> &) noexcept {}
+  T *allocate(size_t n) {
+    T *p = std::allocator<T>().allocate(n);
+    g_bytes += n * sizeof(T);
+    return p;
+  }
+  void deallocate(T *p, size_t n) noexcept {
+    g_bytes -= n * sizeof(T);
+    std::allocator<T>().deallocate(p, n);
+  }
+  template <class U>
+  bool operator==(const CountingAlloc<U> &) const noexcept {
+    return true;
+  }
+};
+
+// The shapes seen, least recently used last, within duckdb_lane_history_size
+// bytes (DWL#12). Not touched by writes: a run time stays valid when rows
+// change.
 struct Shape {
   Key key;
   double avg_ms;
 };
+using ShapeList = std::list<Shape, CountingAlloc<Shape>>;
 std::mutex g_mutex;
-std::list<Shape> g_lru;
-std::unordered_map<Key, std::list<Shape>::iterator, KeyHash> g_index;
+ShapeList g_lru;
+std::unordered_map<Key, ShapeList::iterator, KeyHash, std::equal_to<Key>,
+                   CountingAlloc<std::pair<const Key, ShapeList::iterator>>>
+    g_index;
 std::atomic<unsigned long long> g_hits{0};
 std::atomic<unsigned long long> g_misses{0};
 std::atomic<unsigned long long> g_entries{0};
@@ -59,11 +89,24 @@ std::atomic<unsigned long long> g_entries{0};
 // lane: each new run counts for 30%.
 constexpr double kNewRunWeight = 0.3;
 
-// Under g_mutex.
-void trim(size_t capacity) {
-  while (g_lru.size() > capacity) {
-    g_index.erase(g_lru.back().key);
-    g_lru.pop_back();
+// Under g_mutex. Drops the least recently used shapes until the history
+// fits in `limit` bytes.
+void trim(unsigned long long limit) {
+  for (int pass = 0; pass < 2; pass++) {
+    while (g_bytes > limit && !g_lru.empty()) {
+      g_index.erase(g_lru.back().key);
+      g_lru.pop_back();
+    }
+    // A lowered limit leaves the bucket array sized for more shapes:
+    // shrink it (not in steady state, where buckets follow the shapes);
+    // with no shape left, release it.
+    if (g_bytes <= limit) break;
+    if (g_lru.empty()) {
+      decltype(g_index)().swap(g_index);  // a new map allocates nothing
+      break;
+    }
+    if (g_index.bucket_count() <= 2 * g_index.size() + 16) break;
+    g_index.rehash(0);
   }
   g_entries = g_lru.size();
 }
@@ -109,9 +152,9 @@ std::unordered_map<const THD *, Cost> g_costs;
 }  // namespace
 
 void lane_history_record(const Key &key, double ms) {
-  const size_t capacity = lane_history_size();
+  const unsigned long long limit = lane_history_size();
   std::lock_guard<std::mutex> g(g_mutex);
-  if (capacity == 0) {
+  if (limit == 0) {
     trim(0);
     return;
   }
@@ -124,7 +167,7 @@ void lane_history_record(const Key &key, double ms) {
     g_lru.push_front(Shape{key, ms});
     g_index.emplace(key, g_lru.begin());
   }
-  trim(capacity);
+  trim(limit);
 }
 
 LaneChoice choose_lane(THD *thd, double innodb_cost) {
@@ -190,5 +233,11 @@ void forget_innodb_cost(THD *thd) {
 unsigned long long lane_history_hits() { return g_hits.load(); }
 unsigned long long lane_history_misses() { return g_misses.load(); }
 unsigned long long lane_history_entries() { return g_entries.load(); }
+unsigned long long lane_history_bytes() { return g_bytes.load(); }
+
+void lane_history_resize() {
+  std::lock_guard<std::mutex> g(g_mutex);
+  trim(lane_history_size());
+}
 
 }  // namespace duckdb_se

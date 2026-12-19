@@ -64,12 +64,18 @@ void forget_innodb_cost(THD *thd);
 unsigned long long lane_history_hits();
 unsigned long long lane_history_misses();
 unsigned long long lane_history_entries();
+/** Drops shapes until the history fits duckdb_lane_history_size (after the
+    variable is lowered). */
+void lane_history_resize();
+/** Bytes the history allocates (malloc's overhead not counted). */
+unsigned long long lane_history_bytes();
 
 // Variables (ha_duckdb.cc).
 unsigned int short_query_time_ms();
 unsigned long long short_query_cost();
 unsigned int short_queries_reserved();
-unsigned int lane_history_size();
+/** duckdb_lane_history_size, in bytes. */
+unsigned long long lane_history_size();
 /** duckdb_query_lane: 0 AUTO, 1 SHORT, 2 HEAVY. */
 unsigned int query_lane(THD *thd);
 

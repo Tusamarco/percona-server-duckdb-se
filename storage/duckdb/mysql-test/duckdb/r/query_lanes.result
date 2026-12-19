@@ -11,7 +11,7 @@ SELECT @@GLOBAL.duckdb_short_query_time, @@GLOBAL.duckdb_short_query_cost,
 @@GLOBAL.duckdb_short_queries_reserved, @@GLOBAL.duckdb_lane_history_size,
 @@SESSION.duckdb_query_lane;
 @@GLOBAL.duckdb_short_query_time	@@GLOBAL.duckdb_short_query_cost	@@GLOBAL.duckdb_short_queries_reserved	@@GLOBAL.duckdb_lane_history_size	@@SESSION.duckdb_query_lane
-500	0	1	4096	AUTO
+500	0	1	1048576	AUTO
 SET SESSION duckdb_query_lane = 'FAST';
 ERROR 42000: Variable 'duckdb_query_lane' can't be set to the value of 'FAST'
 # 4 at once, 2 kept for short queries: at most 2 heavy queries
@@ -172,6 +172,37 @@ ps_hits
 SELECT VARIABLE_VALUE - @miss0 AS ps_misses FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_misses';
 ps_misses
 1
+# The history is counted in bytes
+SELECT VARIABLE_VALUE > 0 AS has_entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+has_entries
+1
+SELECT VARIABLE_VALUE > 0 AS has_bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+has_bytes
+1
+# 300 bytes: room for one shape, the most recent; lowering trims at once
+SET GLOBAL duckdb_lane_history_size = 300;
+SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+entries
+1
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+SUM(v)
+30
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 2;
+MAX(v)
+40
+SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+entries
+1
+SELECT VARIABLE_VALUE <= 300 AS within_limit FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+within_limit
+1
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 1;
+MAX(v)
+20
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+FROM information_schema.OPTIMIZER_TRACE;
+reason
+["average time of earlier runs (duckdb_short_query_time)"]
 # duckdb_lane_history_size = 0: nothing kept
 SET GLOBAL duckdb_lane_history_size = 0;
 SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
@@ -184,6 +215,9 @@ reason
 SET optimizer_trace = 'enabled=off';
 SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
 entries
+0
+SELECT VARIABLE_VALUE AS bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+bytes
 0
 # The stages
 SELECT NAME FROM performance_schema.setup_instruments WHERE NAME LIKE 'stage/duckdb/waiting to run%' ORDER BY NAME;

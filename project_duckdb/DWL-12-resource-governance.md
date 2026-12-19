@@ -98,8 +98,13 @@ The lane of a statement, in this order:
 2. Its shape ran before: short when the average time of its earlier runs is
    below `duckdb_short_query_time` (500 ms). The shape is MySQL's statement
    digest (values replaced by '?', IN lists folded) and the current
-   database. `duckdb_lane_history_size` shapes are kept (4096, least
-   recently used dropped; about 150 bytes each, 0.6 MB). The time is from
+   database. The shapes are kept within `duckdb_lane_history_size` bytes
+   (Marco, 2026-12-18: a memory size is a clearer resource number than a
+   count; 1 MB by default). We count what the list and hash map allocate
+   (nodes and bucket array, through a counting allocator; malloc's own
+   overhead not counted), status `duckdb_lane_history_bytes`: 121 bytes
+   per shape measured, 1 MB holds 8,628; least recently used dropped,
+   at once when the variable is lowered. The time is from
    admission to the end of the statement (how long it holds its place),
    each new run counting for 30% of the average. A digest truncated by
    `max_digest_length`, or none, means no shape. Prepared statements have

@@ -1709,7 +1709,7 @@ Counters restart at 0 when the server starts.
 | `duckdb_queries_running` | Offloaded queries running now; `_short` / `_heavy` per lane. | up to `duckdb_max_concurrent_queries` |
 | `duckdb_queries_short` / `duckdb_queries_heavy` | Offloaded queries admitted in each lane. | grow |
 | `duckdb_query_waits` / `duckdb_query_wait_us` | Queries that waited to run, and their total wait; `_short` / `_heavy` per lane. | low; short-lane waits: raise `duckdb_short_queries_reserved` |
-| `duckdb_lane_history_hits` / `_misses` / `_entries` | Lanes chosen from earlier runs of the same shape, shapes not seen before, shapes kept. | hits grow with repeated reports |
+| `duckdb_lane_history_hits` / `_misses` / `_entries` / `_bytes` | Lanes chosen from earlier runs of the same shape, shapes not seen before, shapes kept, their bytes (`duckdb_lane_history_size`, 1 MB). | hits grow with repeated reports |
 
 ### Applier
 
