@@ -22,7 +22,7 @@
    |---|---|
    | `duckdb_apply_lag_seconds` | age of the oldest transaction committed in MySQL and not yet in DuckDB (its `immediate_commit_timestamp`); 0 when everything is applied |
    | `duckdb_apply_lag_bytes` | binary log between the applied position and the end of the binary log, across files |
-   | `duckdb_apply_reader_state_code` | 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing a copy, 5 error, 6 stopped |
+   | `duckdb_apply_reader_state_code` | 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing a copy, 5 error, 6 stopped, 7 waiting for DuckDB memory (a batch commit is retried, DWL-12) |
    | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory and temporary storage (`duckdb_memory()`, sampled about every 5 s by the applier thread) |
    | `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | where the applier's time goes since it started (DWL-11, 2026-12-13): reading and decoding the binary log, writing batches in DuckDB, the applied position and COMMIT, refreshes after DDL; `rate(...) / 1e6` is the share of each second, `rate(time_write_us) / rate(batches)` the time per batch. (`duckdb_apply_last_batch` is text, `transactions,rows,ms`: the exporter skips it.) |
    | `duckdb_offload_time_us` | total time in DuckDB of the queries counted in `duckdb_offload_queries`: `rate(time) / rate(queries)` is the average offloaded query time |
@@ -111,6 +111,7 @@ Alert ideas (Grafana alerting / PMM alert rules):
 | Alert | Expression |
 |---|---|
 | Applier stopped | `mysql_global_status_duckdb_apply_reader_state_code == 5` |
+| DuckDB out of memory | `increase(mysql_global_status_duckdb_apply_out_of_memory_retries[10m]) > 0` or `increase(mysql_global_status_duckdb_offload_out_of_memory[10m]) > 5`: raise `duckdb_memory_limit` or lower `duckdb_max_concurrent_queries` |
 | Applier behind | `mysql_global_status_duckdb_apply_lag_seconds > 60` for 10 min |
 | A copy went stale | `increase(mysql_global_status_duckdb_apply_ddl_failures[10m]) > 0` |
 | Queries fall back | `rate(mysql_global_status_duckdb_offload_wait_timeouts[5m]) > 0` |

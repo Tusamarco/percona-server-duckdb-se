@@ -45,6 +45,7 @@
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_json.h"  // set_json_thd
 #include "storage/duckdb/duckdb_load.h"  // refresh and rename after DDL
+#include "storage/duckdb/duckdb_offload.h"  // memory_limit_bytes
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_session.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_literal
@@ -472,6 +473,7 @@ void BinlogReader::stop() {
     m_stop = true;
     m_cv.notify_all();
     m_refresh_cv.notify_all();
+    m_commit_cv.notify_all();  // a committer waiting for DuckDB memory
   }
   my_thread_join(&m_thread, nullptr);
   std::lock_guard<std::mutex> lk(m_mutex);
@@ -643,6 +645,7 @@ BinlogReader::Status BinlogReader::status() {
   s.batch_scale = m_batch_scale;
   s.time_wait_commit_us = m_time_wait_commit_us;
   s.batch_memory_max = m_batch_memory_max;
+  s.out_of_memory_retries = m_out_of_memory_retries;
   s.refresh_queue =
       m_refresh_queue.size() + (m_refresh_active.table.empty() ? 0 : 1);
   if (!m_refresh_active.table.empty())
@@ -658,6 +661,7 @@ BinlogReader::Status BinlogReader::status() {
                  : starts("committing")        ? 3
                  : starts("refreshing")        ? 4
                  : starts("error")             ? 5
+                 : starts("waiting for DuckDB memory") ? 7  // DWL#12
                                                : 6;
   s.memory_used = m_memory_used;
   s.temp_storage = m_temp_storage;
@@ -2417,7 +2421,34 @@ void BinlogReader::committer_loop() {
       err = "the committer has no DuckDB connection: " + err;
     } else {
       crash_point("duckdb_crash_batch_read");
-      failed = commit_batch(*con, m_inflight, m_debug_log, &stats, &err);
+      // DWL#12 step 3: DuckDB out of memory (queries hold it) is not the
+      // batch's fault. The transaction was rolled back and the batch is
+      // unchanged, so we wait and commit it again: 1, 2, 4, 8, 16, then
+      // every 30 seconds, until it fits or the applier stops. Other errors
+      // stop the applier.
+      for (unsigned attempt = 1;; attempt++) {
+        stats = CommitStats();
+        failed = commit_batch(*con, m_inflight, m_debug_log, &stats, &err);
+        if (!failed || !is_out_of_memory_error(err)) break;
+        const unsigned wait_s = attempt <= 5 ? 1u << (attempt - 1) : 30u;
+        const std::string first = err.substr(0, err.find('\n'));
+        DUCKDB_LOG_WARNING(
+            "binlog applier: DuckDB out of memory committing a batch of %llu "
+            "transactions (duckdb_memory_limit %llu MB): retry %u in %u s: "
+            "%s",
+            static_cast<unsigned long long>(m_inflight.transactions),
+            memory_limit_bytes() >> 20, attempt, wait_s, first.c_str());
+        std::unique_lock<std::mutex> wl(m_mutex);
+        m_out_of_memory_retries++;
+        m_state = "waiting for DuckDB memory (retry " +
+                  std::to_string(attempt) + " in " + std::to_string(wait_s) +
+                  " s): " + first.substr(0, 200);
+        if (m_commit_cv.wait_for(wl, std::chrono::seconds(wait_s), [this] {
+              return m_stop.load() || m_stop_committer;
+            }))
+          break;  // stopping: the batch is read again at the next start
+        // The reader sets its own state again once the batch is committed.
+      }
       if (!failed) crash_point("duckdb_crash_batch_committed");
     }
     if (!failed) protect_binlog(m_inflight.end.file);

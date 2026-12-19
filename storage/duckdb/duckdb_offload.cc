@@ -166,6 +166,7 @@ std::atomic<unsigned long long> g_explained{0};
 std::atomic<unsigned long long> g_waits{0};
 std::atomic<unsigned long long> g_wait_timeouts{0};
 std::atomic<unsigned long long> g_decimal_reruns{0};
+std::atomic<unsigned long long> g_out_of_memory{0};  // DWL#12 step 3
 // Time in DuckDB of the statements counted in g_offloaded (execution and
 // fetch, plus a first run during optimization), in microseconds.
 std::atomic<unsigned long long> g_offload_time_us{0};
@@ -574,7 +575,32 @@ void explain_notes(THD *thd, OffloadContext *ctx) {
 // (check_secondary_engine_statement); the flag is reset for the next one.
 static void stop_killed(THD *thd) { thd->fatal_error(); }
 
+// DuckDB ran out of memory (DWL#12 step 3): what to change, and DuckDB's
+// first line (the rest of its text lists generic solutions).
+std::string out_of_memory_text(const std::string &err) {
+  g_out_of_memory++;
+  const std::string first = err.substr(0, err.find('\n')).substr(0, 160);
+  return "DuckDB ran out of memory (duckdb_memory_limit = " +
+         std::to_string(memory_limit_bytes() >> 20) +
+         " MB): raise it, or run fewer heavy queries at once "
+         "(duckdb_max_concurrent_queries, duckdb_short_queries_reserved). " +
+         first;
+}
+
+// The refusal reason of a statement DuckDB could not prepare or run.
+std::string execution_reason(const std::string &err, const char *prefix) {
+  if (is_out_of_memory_error(err))
+    return "out_of_memory: " + out_of_memory_text(err);
+  return prefix + err.substr(0, 200);
+}
+
 void report_duckdb_error(const std::string &msg) {
+  if (is_out_of_memory_error(msg)) {
+    // Rows were already sent: the statement ends with the error.
+    my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0),
+             out_of_memory_text(msg).c_str());
+    return;
+  }
   const std::string text = msg.substr(0, 400);
   if (msg.find(kDuckDBMultipleRows) != std::string::npos ||
       msg.find("More than one row returned by a subquery") !=
@@ -997,7 +1023,7 @@ bool optimize(THD *thd, LEX *lex) {
     if (!ctx->con)
       reason = "duckdb_connection: " + err;
     else if (prepare_sql(&err))
-      reason = "duckdb_prepare: " + err.substr(0, 200);
+      reason = execution_reason(err, "duckdb_prepare: ");
   }
   // DECIMAL values MySQL declares above 38 digits (duckdb_decimal_overflow):
   // DuckDB computes them as DECIMAL(38, scale), exact while they fit. With
@@ -1078,9 +1104,9 @@ bool optimize(THD *thd, LEX *lex) {
         if (out_of_range_error) return true;
         reason = kOutOfRangeReason;
       } else if (!wide || mode == DecimalOverflow::ERROR) {
-        reason = "duckdb_execution: " + err.substr(0, 200);
+        reason = execution_reason(err, "duckdb_execution: ");
       } else if (!is_decimal_overflow(run_error, err)) {
-        reason = "duckdb_execution: " + err.substr(0, 200);
+        reason = execution_reason(err, "duckdb_execution: ");
       } else if (mode == DecimalOverflow::FALLBACK) {
         reason = "decimal_overflow: a DECIMAL value exceeds DuckDB's 38 "
                  "digits (duckdb_decimal_overflow=FALLBACK): " +
@@ -1098,7 +1124,7 @@ bool optimize(THD *thd, LEX *lex) {
           if (!reason.empty()) break;
           g_decimal_reruns++;
           if (prepare_sql(&err)) {
-            reason = "duckdb_prepare: " + err.substr(0, 200);
+            reason = execution_reason(err, "duckdb_prepare: ");
           } else if (!run_first(&err)) {
             done = true;
             push_warning_printf(
@@ -1113,7 +1139,7 @@ bool optimize(THD *thd, LEX *lex) {
             if (out_of_range_error) return true;
             reason = kOutOfRangeReason;
           } else if (!is_decimal_overflow(run_error, err)) {
-            reason = "duckdb_execution: " + err.substr(0, 200);
+            reason = execution_reason(err, "duckdb_execution: ");
           }
         }
         if (!done && reason.empty())
@@ -1181,7 +1207,7 @@ bool optimize(THD *thd, LEX *lex) {
         if (thd->is_killed()) stop_killed(thd);
         return true;
       }
-      reason = "duckdb_execution: " + err.substr(0, 200);
+      reason = execution_reason(err, "duckdb_execution: ");
     }
   }
   if (!reason.empty()) {
@@ -1277,6 +1303,7 @@ OffloadStatus offload_status() {
   s.waits = g_waits;
   s.wait_timeouts = g_wait_timeouts;
   s.decimal_reruns = g_decimal_reruns;
+  s.out_of_memory = g_out_of_memory;
   s.time_us = g_offload_time_us;
   std::lock_guard<std::mutex> guard(g_reason_mutex);
   s.last_refusal = g_last_refusal;

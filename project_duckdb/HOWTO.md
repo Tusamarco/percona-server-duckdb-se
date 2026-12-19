@@ -78,7 +78,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-87 tests (about 55 minutes with a debug build and `--parallel=2`); see
+88 tests (about 55 minutes with a debug build and `--parallel=2`); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -1902,7 +1902,9 @@ SHOW GLOBAL STATUS LIKE 'duckdb%';
 - `duckdb_apply_reader_state`: `idle` (everything read is committed in
   DuckDB), `reading`, `waiting to commit` (a batch waits for its commit
   deadline), `committing` (nothing left to read, the last batch is still being
-  committed; DWL-11 11h), `refreshing db.t`, `error: <reason>`, `stopped`
+  committed; DWL-11 11h), `waiting for DuckDB memory (retry N in S s):
+  <DuckDB error>` (a batch commit ran out of memory, see below),
+  `refreshing db.t`, `error: <reason>`, `stopped`
   (`duckdb_enable = OFF`, shutdown) or `idle: binary log disabled`. A
   rebuild after DDL runs on the refresh worker, so `idle` does not mean it
   is done: `duckdb_apply_refresh_queue` and `DUCKDB_TABLES.STATE` show it.
@@ -1961,12 +1963,37 @@ at the optimizer trace (section 7). Common reasons:
 Below `secondary_engine_cost_threshold` it is not even tried (no refusal).
 
 A DuckDB error while the query starts (out of memory, temporary disk full)
-is a refusal too, with the reason `duckdb_execution: <DuckDB error>`: with
-`use_secondary_engine = ON` InnoDB answers the query (since 2026-11-23).
-DuckDB runs the heavy parts of a query (joins, aggregates, sorts) before
-the first rows, so that covers the usual cases; an error after rows were
-sent still reaches the client. Many `duckdb_execution` refusals: raise
-`duckdb_memory_limit` or check the disk of the lake's `tmp/` directory.
+is a refusal too: with `use_secondary_engine = ON` InnoDB answers the query
+(since 2026-11-23); with `FORCED` and in FULL scope the statement fails
+with the reason. DuckDB runs the heavy parts of a query (joins, aggregates,
+sorts) before the first rows, so that covers the usual cases; an error
+after rows were sent still reaches the client. Most operators spill to
+the lake's `tmp/` directory above `duckdb_memory_limit`; some cannot, or
+not entirely, and then DuckDB runs out of memory (measured: `COUNT(DISTINCT
+...)` per group, `GROUP_CONCAT`, window functions; a TPC-H SF10 `SELECT
+l_returnflag, COUNT(DISTINCT l_comment) FROM LINEITEM GROUP BY 1` at 256
+MB, while the same without GROUP BY spilled and finished).
+
+Out of memory (DWL#12, since 2026-12-19) has its own reason,
+`out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = N MB):
+raise it, or run fewer heavy queries at once (...)`, followed by DuckDB's
+message, and is counted in `duckdb_offload_out_of_memory`. Other DuckDB
+errors keep the reason `duckdb_execution: <DuckDB error>` (a full
+temporary disk: check the disk of `tmp/`).
+
+The applier shares `duckdb_memory_limit` with the queries. When heavy
+queries hold the memory and a batch cannot be committed, the applier does
+not stop: DuckDB rolled the batch back, so it waits and commits the same
+batch again (1, 2, 4, 8, 16 seconds, then every 30 seconds) until it fits.
+Meanwhile `duckdb_apply_reader_state` is `waiting for DuckDB memory`, the
+copies fall behind (`DUCKDB_TABLES.APPLY_LAG_SECONDS`), each retry writes
+a warning to the error log and counts in
+`duckdb_apply_out_of_memory_retries`. Nothing is lost or applied twice
+(the data and the applied position commit together); `duckdb_enable = OFF`
+stops the wait, and at the next start the applier reads the batch again
+from the applied position. Retries growing: raise `duckdb_memory_limit`
+or lower `duckdb_max_concurrent_queries`. Any other commit error still
+stops the applier in `error:` state.
 
 Many concurrent memory-heavy queries (large joins, aggregations, sorts)
 together exceed `duckdb_memory_limit` and spill, and then all of them
@@ -2160,6 +2187,7 @@ stops the applier at the first change it cannot decode.
 | `duckdb_offload_explained` | EXPLAIN of statements that would run in DuckDB. |
 | `duckdb_offload_waits` / `duckdb_offload_wait_timeouts` | Waits for the connection's last commit, and those that timed out (the query ran on InnoDB). |
 | `duckdb_offload_decimal_reruns` | Runs again with fewer decimals under `duckdb_decimal_overflow = ROUND`. |
+| `duckdb_offload_out_of_memory` | Statements DuckDB could not run because it ran out of memory: refused before the first rows (reason `out_of_memory`), or ended with the error after them (since 2026-12-19, DWL#12). |
 | `duckdb_offload_time_us` | Total time in DuckDB of the queries counted in `duckdb_offload_queries` (microseconds); divided by them, the average offloaded query time. |
 | `duckdb_version` | Plugin version, the git commit it was built from (`-dirty`: with uncommitted changes) and the DuckDB library version; also in `INFORMATION_SCHEMA.PLUGINS.PLUGIN_DESCRIPTION` and the error log at startup. |
 | `duckdb_apply_lag_seconds` | Age of the oldest transaction committed in MySQL and not yet in DuckDB (0 when everything is applied). Per table: `INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS` (DWL-11 11f). |
@@ -2169,9 +2197,10 @@ stops the applier at the first change it cannot decode.
 | `duckdb_apply_time_refresh_worker_us` | Time of the refresh worker's loads, in microseconds since the applier started. Not part of the applier's own time (`duckdb_apply_time_refresh_us` counts the changes in place and attribute updates made by the applier itself). |
 | `duckdb_apply_batch_scale` | The factor of the batch size limits now: 1 when the applier is caught up, doubling after each batch while it is behind, up to 16 (DWL-11 11b). |
 | `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer, in microseconds since the applier started (DWL-11 11h: a batch is committed while the next one is read, at most one in flight). Growing about as fast as the wall clock during a catch-up: committing, not reading, is the limit. |
+| `duckdb_apply_out_of_memory_retries` | Batch commits retried because DuckDB ran out of memory (the applier waits instead of stopping; since 2026-12-19, DWL#12). |
 | `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch committed since the applier started (DWL-11 11h). The applier can hold two batches at once (one being committed, one being read): plan about twice this value besides `duckdb_memory_limit`. |
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). Like `duckdb_apply_batches`, only commits with changes count: the commit of the applied position alone (transactions on tables without a copy) is not a batch. Empty until the first batch. |
-| `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped (for alerts). |
+| `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory (since 2026-12-19; for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
 | `duckdb_apply_purge_transactions` / `duckdb_apply_archived_rows` | Tagged purge transactions on loaded tables; rows kept as archived rows. |
 | `duckdb_apply_ddl_refreshes` / `duckdb_apply_ddl_in_place` / `duckdb_apply_ddl_renames` / `duckdb_apply_ddl_deferred` / `duckdb_apply_ddl_failures` | Copies refreshed (reloaded) after DDL, column changes made in place (section 9), copies renamed, refreshes deferred to a later rename, copies marked stale by a DDL. |
@@ -2229,7 +2258,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 87 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 88 tests) covers the
   features; restarts with special options, replica, semi-sync and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).
   Loads, unloads and the history privilege need `sql_log_bin = 0` on the

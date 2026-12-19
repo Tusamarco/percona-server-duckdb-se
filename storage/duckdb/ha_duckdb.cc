@@ -276,7 +276,10 @@ int check_memory_limit_impl(MYSQL_THD, SYS_VAR *, void *save,
   if (value->val_int(value, &v) != 0) return 1;
   if (!value->is_unsigned(value) && v < 0) return 1;
   const unsigned long long bytes = static_cast<unsigned long long>(v);
-  if (bytes < kMinMemoryLimit) {
+  // MTR (DWL#12 step 3): a limit small enough to run out of memory with
+  // test-sized tables.
+  if (bytes < kMinMemoryLimit &&
+      !DBUG_EVALUATE_IF("duckdb_small_memory_limit", true, false)) {
     my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "duckdb_memory_limit",
              std::to_string(bytes).c_str());
     return 1;
@@ -936,6 +939,10 @@ int show_batch_memory_max(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().batch_memory_max);
 }
 
+int show_apply_out_of_memory_retries(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().out_of_memory_retries);
+}
+
 int show_refresh_queue(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().refresh_queue);
 }
@@ -1059,6 +1066,10 @@ int show_offload_wait_timeouts(THD *, SHOW_VAR *var, char *buff) {
 
 int show_offload_decimal_reruns(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, offload_status().decimal_reruns);
+}
+
+int show_offload_out_of_memory(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, offload_status().out_of_memory);
 }
 
 int show_offload_refused(THD *, SHOW_VAR *var, char *buff) {
@@ -1297,6 +1308,9 @@ SHOW_VAR duckdb_status_variables[] = {
     {"duckdb_offload_decimal_reruns",
      reinterpret_cast<char *>(&show_offload_decimal_reruns), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
+    {"duckdb_offload_out_of_memory",
+     reinterpret_cast<char *>(&show_offload_out_of_memory), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_offload_time_us", reinterpret_cast<char *>(&show_offload_time),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_reader_state_code",
@@ -1322,6 +1336,9 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_time_wait_commit_us",
      reinterpret_cast<char *>(&show_time_wait_commit), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_out_of_memory_retries",
+     reinterpret_cast<char *>(&show_apply_out_of_memory_retries), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_batch_memory_max",
      reinterpret_cast<char *>(&show_batch_memory_max), SHOW_FUNC,
@@ -1594,6 +1611,8 @@ DecimalOverflow decimal_overflow(THD *thd) {
 bool ddl_wait_refresh(THD *thd) {
   return thd != nullptr && THDVAR(thd, ddl_wait_refresh);
 }
+
+unsigned long long memory_limit_bytes() { return srv_memory_limit; }
 
 unsigned int max_concurrent_queries() {
   return srv_max_concurrent_queries != 0 ? srv_max_concurrent_queries

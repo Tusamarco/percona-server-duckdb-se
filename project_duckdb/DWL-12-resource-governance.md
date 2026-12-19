@@ -137,7 +137,7 @@ stage and its progress. The stages become:
 | `waiting to run in DuckDB (short lane)` | a short query waits (done, step 2) |
 | `waiting to run in DuckDB (heavy lane)` | a heavy query waits (done, step 2) |
 | `waiting for DuckDB memory` | a heavy query waits at the memory gate (step 4) |
-| `running query in DuckDB` | running; with `PSI_FLAG_STAGE_PROGRESS`, fed by `duckdb_query_progress()` (rows processed / rows to process): to do |
+| `running query in DuckDB` | running (no progress figure: moved to DWL#20 as optional, 2026-12-19) |
 
 Time in each stage comes from the stage timer; totals per stage from
 `events_stages_summary_*`. Needs the `stage/duckdb/%` instruments and the
@@ -146,8 +146,9 @@ HOWTO does for the load stages). What stages cannot carry: the cost per
 query, written to the optimizer trace with the lane decision; and memory
 per query, which DuckDB does not report (total in use and the limit are
 status variables). Per-lane counters (running, admitted, waits, wait time)
-and the history hits, misses and entries are status variables. To verify: whether `duckdb_query_progress()` needs
-DuckDB's progress bar setting, and its cost. An INFORMATION_SCHEMA table
+and the history hits, misses, entries and bytes are status variables. A
+progress figure in the running stage was measured and moved to DWL#20
+(optional, low priority; Marco, 2026-12-19). An INFORMATION_SCHEMA table
 can come later if a view without the performance schema is needed.
 
 ### Other items
@@ -213,10 +214,50 @@ earlier runs, the cost only for a first run.
    (`perf/results-2026-12-17-dwl12-cost-vs-time.txt`): with 1 kept,
    Q2, Q6, Q11 stay close to their solo times (worst 0.84 s, against up
    to 17 s with lanes off), total 121 s against 113 s without lanes and
-   261 s with half kept; history 353 hits, 0 misses. Default changed to 1. Progress in the running stage
-   (`duckdb_query_progress()`) still to do.
-3. Out of memory during a query: a clean error, or InnoDB before rows
-   were sent (requirement 3); MTR with a small memory limit.
+   261 s with half kept; history 353 hits, 0 misses. Default changed to 1. Progress in the running stage: measured,
+   moved to DWL#20 as optional (2026-12-19).
+3. Out of memory (requirement 3). Done 2026-12-19. Queries already
+   became a refusal before the first rows (T2, 2026-11-23), tested only
+   with a simulated error. Measured: with a small limit DuckDB really runs
+   out of memory for operators that cannot spill, or not entirely
+   (COUNT(DISTINCT) per group, string_agg / GROUP_CONCAT, median, window
+   functions; sorts and plain GROUP BY spill). On the bench (SF10, 256 MB):
+   `SELECT l_returnflag, COUNT(DISTINCT l_comment) FROM LINEITEM GROUP BY
+   1` fails ("failed to pin block of size 256.0 KiB") after 23 s, the same
+   without GROUP BY spills and finishes in 52 s. Found: the applier shares `duckdb_memory_limit`, and a
+   batch commit that ran out of memory stopped it in `error:` state (MTR,
+   2 MB: "TransactionContext Error: Failed to commit: could not allocate
+   block of size 256.0 KiB"), so a heavy query could stop replication into
+   DuckDB. Done:
+   - `is_out_of_memory_error()` (duckdb_lake): DuckDB's "Out of Memory
+     Error" and its buffer manager's messages, also wrapped (at COMMIT
+     DuckDB reports them as a TransactionContext error). Errors cross the
+     executor thread as text, so the check is on the text.
+   - Queries: reason `out_of_memory: DuckDB ran out of memory
+     (duckdb_memory_limit = N MB): raise it, or run fewer heavy queries at
+     once (...)` plus DuckDB's first line, at prepare and execution;
+     after rows were sent the same text as the error. Counter
+     `duckdb_offload_out_of_memory`. ON: InnoDB answers; FORCED and FULL:
+     the error.
+   - Applier: the committer commits the same batch again (it is const, the
+     DuckDB transaction was rolled back, data and applied position commit
+     together: exactly once) after 1, 2, 4, 8, 16, then every 30 s; state
+     `waiting for DuckDB memory (retry N in S s): ...`, a warning per
+     retry, counter `duckdb_apply_out_of_memory_retries`. A stop
+     (`duckdb_enable = OFF`, shutdown) ends the wait (stop() wakes the
+     committer); the batch is read again at the next start. Other errors
+     still stop the applier.
+   - MTR `query_out_of_memory` (debug keyword `duckdb_small_memory_limit`
+     allows limits below 256 MB): 8 MB, COUNT(DISTINCT) answered by InnoDB
+     with ON, the reason with FORCED, MAX still in DuckDB; 2 MB, the
+     applier waits for memory, OFF during the wait, then ON: caught up;
+     again 2 MB, the limit raised: the retry commits; DuckDB and InnoDB
+     equal (count and sum). `offload_exec_errors` re-recorded (the
+     simulated error now has the `out_of_memory` reason).
+   Not changed: large transactions the reader applies itself and the
+   refresh after DDL (refresh worker) keep their own error handling, with
+   no retry on out of memory; the memory gate (step 4) makes it less
+   likely there too.
 4. Memory gate on the heavy lane.
 5. `duckdb_checkpoint_threshold`.
 6. `duckdb_apply_batch_max_bytes`.
@@ -256,3 +297,11 @@ earlier runs, the cost only for a first run.
   to the heavy lane when the server is busy (documented in HOWTO: raise
   `duckdb_short_query_time` or use `duckdb_query_lane`).
 - Per-account limits: GA, not beta.
+- Lanes in PMM (Marco, 2026-12-19: useful, postponed): per lane the
+  execution time (counters `duckdb_query_time_us_short` / `_heavy` for
+  exact averages, `duckdb_queries_waiting_short` / `_heavy`), min / avg /
+  max over the last minute in `INFORMATION_SCHEMA.DUCKDB_LANES` (values
+  at the moment of reading, safe with several scrapers), a "Lanes" row
+  in the dashboard with the history bytes against
+  `duckdb_lane_history_size`. Memory per query is not available exactly
+  (one DuckDB buffer manager for all queries).

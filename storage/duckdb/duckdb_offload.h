@@ -40,6 +40,7 @@ struct OffloadStatus {
   unsigned long long waits{0};      // waits for the session's last commit
   unsigned long long wait_timeouts{0};
   unsigned long long decimal_reruns{0};  // ROUND runs with fewer decimals
+  unsigned long long out_of_memory{0};  // DuckDB out of memory (DWL#12)
   unsigned long long time_us{0};  // time in DuckDB of the offloaded ones
   std::string last_refusal;
 };
@@ -61,6 +62,8 @@ bool session_commit_position(THD *thd, BinlogPos *pos);
     no limit) of the session (ha_duckdb.cc). */
 bool ddl_wait_refresh(THD *thd);
 unsigned long long ddl_wait_refresh_timeout(THD *thd);
+/** duckdb_memory_limit, in bytes (ha_duckdb.cc). */
+unsigned long long memory_limit_bytes();
 /** duckdb_max_concurrent_queries, 0 resolved to max(2, cores / 4). */
 unsigned int max_concurrent_queries();
 

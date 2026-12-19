@@ -140,7 +140,8 @@ STATE_CODES = [{"type": "value", "options": {
     "3": {"text": "committing", "color": "blue", "index": 3},
     "4": {"text": "refreshing", "color": "purple", "index": 4},
     "5": {"text": "ERROR", "color": "red", "index": 5},
-    "6": {"text": "stopped", "color": "orange", "index": 6}}}]
+    "6": {"text": "stopped", "color": "orange", "index": 6},
+    "7": {"text": "waiting for memory", "color": "yellow", "index": 7}}}]
 ON_OFF = [{"type": "value", "options": {
     "0": {"text": "OFF", "color": "red", "index": 0},
     "1": {"text": "ON", "color": "green", "index": 1}}}]
@@ -161,7 +162,8 @@ panels += [
          desc="duckdb_apply_reader_state_code: idle (everything applied), "
               "reading, waiting to commit, committing, refreshing (a copy "
               "after DDL), error (the applier stopped: see the error log), "
-              "stopped.",
+              "stopped, waiting for memory (a batch commit ran out of DuckDB "
+              "memory and is retried: raise duckdb_memory_limit).",
          mappings=STATE_CODES, color_mode="background",
          thresholds=[{"color": "green", "value": None},
                      {"color": "red", "value": 5}]),
@@ -347,10 +349,12 @@ panels += [
     timeseries("Queries", [
         target(f"sum({rate('duckdb_offload_queries')})", "run in DuckDB"),
         target(f"sum({rate('duckdb_offload_refused')})", "refused (InnoDB)"),
-        target(f"sum({rate('duckdb_offload_explained')})", "EXPLAIN")],
+        target(f"sum({rate('duckdb_offload_explained')})", "EXPLAIN"),
+        target(f"sum({rate('duckdb_offload_out_of_memory')})", "out of memory")],
         0, y, unit="reqps",
         desc="duckdb_offload_queries (run to the end), duckdb_offload_refused, "
-             "duckdb_offload_explained."),
+             "duckdb_offload_explained, duckdb_offload_out_of_memory (DuckDB "
+             "ran out of memory: refused, or an error after the first rows)."),
     timeseries("Offload ratio", [
         target(f"100 * sum({rate('duckdb_offload_queries')}) / clamp_min("
                f"sum({rate('duckdb_offload_queries')}) + "
@@ -405,10 +409,13 @@ panels += [
     timeseries("Batches", [
         target(f"sum({rate('duckdb_apply_batches')})", "batches (DuckDB commits)"),
         target(f"sum({rate('duckdb_apply_large_transactions')})", "large transactions"),
-        target(f"sum({rate('duckdb_apply_pieces')})", "pieces")],
+        target(f"sum({rate('duckdb_apply_pieces')})", "pieces"),
+        target(f"sum({rate('duckdb_apply_out_of_memory_retries')})",
+               "commits retried (out of memory)")],
         16, y, w=8, unit="ops",
         desc="One DuckDB commit per batch; large transactions are applied "
-             "in pieces (duckdb_apply_batch_max_rows)."),
+             "in pieces (duckdb_apply_batch_max_rows); a commit that ran out "
+             "of DuckDB memory is retried (duckdb_apply_out_of_memory_retries)."),
 ]
 y += 8
 panels += [

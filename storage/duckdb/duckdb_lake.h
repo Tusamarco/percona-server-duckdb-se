@@ -34,6 +34,13 @@ bool run_sql(duckdb_connection con, const std::string &sql, std::string *err);
 bool query_value_sql(duckdb_connection con, const std::string &sql,
                      std::string *value, std::string *err);
 
+/** DuckDB ran out of memory (duckdb_memory_limit; DWL#12 step 3). Errors
+    reach us as text from the executor thread: DuckDB writes the type of an
+    OutOfMemoryException as "Out of Memory Error", and its buffer manager's
+    messages ("could not allocate block", "failed to pin block", ...) also
+    appear wrapped in other errors (at COMMIT). */
+bool is_out_of_memory_error(const std::string &err);
+
 /** Settings used when the lake opens (from the duckdb_* variables). */
 struct LakeSettings {
   const char *data_path;

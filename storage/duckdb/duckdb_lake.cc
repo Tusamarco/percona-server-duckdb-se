@@ -216,6 +216,19 @@ Lake &Lake::instance() {
   return lake;
 }
 
+bool is_out_of_memory_error(const std::string &err) {
+  // Also wrapped in another error: at COMMIT DuckDB reports it as
+  // "TransactionContext Error: Failed to commit: could not allocate ...".
+  // The buffer manager's messages (EvictBlocksOrThrow in DuckDB v2.0.1).
+  static const char *const kBufferManager[] = {
+      "could not allocate block of size", "failed to allocate data of size",
+      "failed to pin block of size", "failed to reserve memory data of size"};
+  if (err.find("Out of Memory Error") != std::string::npos) return true;
+  for (const char *m : kBufferManager)
+    if (err.find(m) != std::string::npos) return true;
+  return false;
+}
+
 bool run_sql(duckdb_connection con, const std::string &sql, std::string *err) {
   duckdb_result res;
   const bool failed = duckdb_query(con, sql.c_str(), &res) == DuckDBError;

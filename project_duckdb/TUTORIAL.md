@@ -1733,6 +1733,7 @@ Counters restart at 0 when the server starts.
 | `duckdb_apply_refresh_queue` | Refreshes after DDL queued or running on the refresh worker. | 0 |
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds`. | small numbers when caught up |
 | `duckdb_apply_batch_scale` | Factor of the batch size limits: 1 when caught up, doubling after each batch while behind, up to 16. | 1 |
+| `duckdb_apply_out_of_memory_retries` | Batch commits retried because DuckDB ran out of memory (the applier waits, state `waiting for DuckDB memory`, instead of stopping). | 0; growing: raise `duckdb_memory_limit` |
 | `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch since the applier started; two can be in memory at once (one filling, one committing). | well below `duckdb_memory_limit` |
 | `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | Where the applier's time goes, in microseconds: reading and decoding, writing batches in DuckDB, DuckDB commits, its own changes in place. | commit grows fastest under load |
 | `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer thread (a batch is committed while the next is read). | grows during a catch-up |
@@ -1754,11 +1755,12 @@ SHOW GLOBAL STATUS LIKE 'duckdb_applied%';
 | `duckdb_offload_explained` | EXPLAIN of statements that would run in DuckDB. | |
 | `duckdb_offload_waits` / `duckdb_offload_wait_timeouts` | Waits for the connection's last commit (`duckdb_offload_wait_applied`), and those that reached `duckdb_offload_wait_timeout_ms` (the query ran on InnoDB). | timeouts near 0; growing: the applier is behind |
 | `duckdb_offload_decimal_reruns` | Runs again with fewer decimals (`duckdb_decimal_overflow = ROUND`). | |
+| `duckdb_offload_out_of_memory` | Statements DuckDB could not run for lack of memory (reason `out_of_memory`; InnoDB answers with `ON`). | 0; growing: raise `duckdb_memory_limit` or run fewer heavy queries at once |
 | `duckdb_offload_time_us` | Total time in DuckDB of the queries it ran, in microseconds. Divide by `duckdb_offload_queries` for the average. | grows with offloaded queries |
 | `duckdb_version` | Plugin version, git commit of the build (`-dirty`: uncommitted changes) and DuckDB version. Check it after a rebuild. | `0.1 (commit ..., DuckDB v2.0.1)` |
 | `duckdb_apply_lag_seconds` | How far DuckDB is behind: age of the oldest commit not yet applied. | 0, or below 1-2 s under load |
 | `duckdb_apply_lag_bytes` | The same in binary log bytes, across files. | near 0 |
-| `duckdb_apply_reader_state_code` | Applier state as a number (0 idle ... 5 error, 6 stopped). | 0 to 3; 5 is an alert |
+| `duckdb_apply_reader_state_code` | Applier state as a number (0 idle ... 5 error, 6 stopped, 7 waiting for DuckDB memory). | 0 to 3; 5 is an alert, 7 a warning |
 | `duckdb_memory_used_bytes` | DuckDB memory in use (sampled every ~5 s). | below `duckdb_memory_limit` |
 | `duckdb_temp_spill_bytes` | Data DuckDB moved to disk for lack of memory. | 0; growing: raise the memory limit |
 | `duckdb_offload_refused` | Queries the plugin refused (they ran on InnoDB, or failed with FORCED). | |

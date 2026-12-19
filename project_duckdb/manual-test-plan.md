@@ -1645,6 +1645,21 @@ with debug sync; here we check it with real queries and the monitoring.
 | 6 | PMM: the dashboard of `monitoring/` (regenerated 2026-12-18) and its custom queries | the panels "Waiting to run", "Running queries and lanes", "Waits to run, per lane" show the two lanes |
 | 7 | TPC-H at 16 streams (`tpch/tpch_spill_check.sh`, `STREAMS=16 SOLO=1`) three times: `duckdb_short_queries_reserved` 1, 2 (half), and lanes off (`SET GLOBAL duckdb_query_lane = SHORT`: every query takes any free place, as before DWL-12; new sessions) | the short queries (Q2, Q6, Q11: under 500 ms alone) close to their solo times with 1 kept; total time compared; `duckdb_lane_history_hits` / `_misses` (the hit rate) |
 
+## 49. DuckDB out of memory (DWL-12 step 3, 2026-12-19)
+
+On the reference instance with the TPC-H schema of `tpch/` at SF10 (at a
+smaller scale the query may fit in 256 MB; below 256 MB only a debug build
+with the keyword `duckdb_small_memory_limit` accepts the limit, as MTR
+`query_out_of_memory` does). We put the limit back at the end.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SET GLOBAL duckdb_memory_limit = 256 * 1024 * 1024;` | accepted (the minimum) |
+| 2 | `SET use_secondary_engine = FORCED; SELECT l_returnflag, COUNT(DISTINCT l_comment) FROM LINEITEM GROUP BY 1;` | after some seconds `ERROR 3877 ... out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = 256 MB): raise it, or run fewer heavy queries at once (...)` followed by DuckDB's message; the server and other sessions unaffected |
+| 3 | the same with `SET use_secondary_engine = ON;` | InnoDB answers (slowly); `duckdb_offload_last_refusal` starts with `out_of_memory`; `duckdb_offload_out_of_memory` grows by one per statement |
+| 4 | while step 2 runs again in a loop in one session, sysbench (or `perf/`) writes to a loaded table in others | the applier may show `waiting for DuckDB memory (retry N ...)` in `duckdb_apply_reader_state`, never `error:`; `duckdb_apply_out_of_memory_retries` and warnings in the error log when it happens |
+| 5 | stop the loop; `SET GLOBAL duckdb_memory_limit = <the old value>;` | the applier catches up (`idle`); `DUCKDB_TABLES` lag back to 0; a count compared with use_secondary_engine OFF and FORCED is equal |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |

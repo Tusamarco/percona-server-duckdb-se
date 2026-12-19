@@ -118,6 +118,9 @@ class BinlogReader {
         decoded values and their strings, map entries). */
     unsigned long long time_wait_commit_us{0};
     unsigned long long batch_memory_max{0};
+    /** DWL#12 step 3: batch commits retried after DuckDB ran out of
+        memory. */
+    unsigned long long out_of_memory_retries{0};
   };
 
   /** DWL#11 11b: behind, the batch size limits double after each batch up
@@ -442,6 +445,7 @@ class BinlogReader {
   unsigned long long m_reader_busy_us{0};
   unsigned long long m_time_wait_commit_us{0};
   unsigned long long m_batch_memory_max{0};
+  unsigned long long m_out_of_memory_retries{0};  // under m_mutex
   std::string m_last_batch;
   // DWL#11 11b: factor of the batch size limits (reader thread; atomic for
   // the status).
