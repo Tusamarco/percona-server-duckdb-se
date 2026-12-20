@@ -1690,6 +1690,21 @@ back at the end.
 | 5 | `SET GLOBAL duckdb_memory_limit = <the old value>;` | at the next retry the transaction is applied (`idle`); a count with use_secondary_engine OFF and FORCED is equal |
 | 6 | `SET GLOBAL duckdb_apply_batch_max_bytes = DEFAULT;` | 1073741824 |
 
+## 52. CPUs available: affinity and cgroup CPU quota (DWL-12 step 7, 2026-12-20)
+
+On a throwaway instance with the plugin loaded (`duckdb_threads = 1`), on
+Linux with cgroup v2 and the `cpu` controller delegated to the user
+(`systemd-run --user` works); the machine's CPU count is N.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | start mysqld normally; `SELECT DATA FROM performance_schema.error_log WHERE DATA LIKE '%CPUs available%';` | `N CPUs available (CPU affinity N, no cgroup CPU quota): N executor threads, max(2, N/4) offloaded queries at once` |
+| 2 | start it with `taskset -c 0-1 mysqld ...` | `2 CPUs available (CPU affinity 2, ...)`; `SET GLOBAL duckdb_threads = 3;` gives ERROR 1231 |
+| 3 | start it with `systemd-run --user --scope -p CPUQuota=300% mysqld ...` | `3 CPUs available (CPU affinity N, cgroup CPU quota 3)`; `SET GLOBAL duckdb_threads = 4;` gives ERROR 1231 |
+| 4 | start it with `systemd-run --user --scope -p CPUQuota=150% taskset -c 0-5 mysqld ...` | `2 CPUs available (CPU affinity 6, cgroup CPU quota 2)`: the smaller of both, the quota rounded up |
+| 5 | start it with `systemd-run --user --scope -p CPUQuota=300% mysqld ... --loose-duckdb_threads=8 --loose-duckdb_executor_threads=8` | the plugin loads (`INFORMATION_SCHEMA.PLUGINS` ACTIVE); `@@GLOBAL.duckdb_threads` and `@@GLOBAL.duckdb_executor_threads` are 3; the error log has five warnings per variable starting with `duckdb_threads LOWERED` / `duckdb_executor_threads LOWERED` (from 8 to 3, value in use differs from the configuration, why, why not an error, how to fix); `SET GLOBAL duckdb_threads = 4;` gives ERROR 1231 |
+| 6 | in a container (`docker run --cpus=4 ...` on a larger host), if one is at hand | `4 CPUs available (CPU affinity <host CPUs>, cgroup CPU quota 4)` |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |

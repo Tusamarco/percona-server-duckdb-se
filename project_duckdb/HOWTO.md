@@ -85,7 +85,7 @@ MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/
 
 ```bash
 ls -l plugin_output_directory/ha_duckdb.so          # the plugin
-./runtime_output_directory/duckdb_apply-t | tail -1  # [  PASSED  ] 51 tests.
+./runtime_output_directory/duckdb_apply-t | tail -1  # [  PASSED  ] 54 tests.
 ctest -R duckdb_build_smoke --output-on-failure      # DuckDB libraries alone
 ```
 
@@ -105,11 +105,11 @@ build directory.
 # the plugin
 plugin-load-add                 = ha_duckdb.so
 loose-duckdb_memory_limit       = 1G     # mandatory, at least 256M
-loose-duckdb_threads            = 2      # mandatory, 1 .. number of cores
+loose-duckdb_threads            = 2      # mandatory, 1 .. CPUs available
 # optional (defaults shown)
 # loose-duckdb_data_path          =        # empty: <datadir>/duckdb_data
-# loose-duckdb_executor_threads   = 0      # 0: one per core
-# loose-duckdb_max_concurrent_queries = 0  # 0: max(2, cores / 4)
+# loose-duckdb_executor_threads   = 0      # 0: one per CPU available
+# loose-duckdb_max_concurrent_queries = 0  # 0: max(2, CPUs available / 4)
 # loose-duckdb_short_queries_reserved = 1  # of them kept for short queries
 # loose-duckdb_short_query_time  = 500    # ms: shapes faster than this are short
 # loose-duckdb_short_query_cost  = 0      # 0: InnoDB cost not used for first runs
@@ -142,6 +142,51 @@ log_error_verbosity        = 3       # the plugin's progress messages are notes
 
 Use the `loose-` prefix for every `duckdb_*` option: without it the server
 refuses to start when the plugin is not loaded.
+
+**CPUs available (since 2026-12-20, DWL#12).** The upper limit of
+`duckdb_threads` and `duckdb_executor_threads`, and the automatic values
+of `duckdb_executor_threads` and `duckdb_max_concurrent_queries`, come from
+the CPUs the server may use, counted once at startup: the smaller of the
+CPU affinity (the server's own count, as InnoDB uses it: cpusets, `taskset`,
+`docker --cpuset-cpus`, the Kubernetes static CPU manager) and the cgroup
+CPU quota rounded up (`docker --cpus`, Kubernetes CPU limits, systemd
+`CPUQuota`; cgroup v2 `cpu.max` or v1 `cpu.cfs_quota_us`, the smallest of
+the server's cgroup and its parents). The server's count reads only the
+affinity, so in a container limited with `--cpus=4` on a 64-CPU host the
+plugin sizes itself for 4 CPUs where the server's count says 64. The
+quota applies whatever `container_aware` says (DuckDB reads it for its own
+defaults too). The error log shows the result at startup, for example
+`4 CPUs available (CPU affinity 64, cgroup CPU quota 4): 4 executor
+threads, 2 offloaded queries at once`. A quota changed while the server
+runs is seen at the next start.
+
+**A configured thread count above the CPUs available is lowered at
+startup, not refused.** When `duckdb_threads` or `duckdb_executor_threads`
+in the configuration file is above the CPUs available (typically after a
+move to a smaller machine or a container with `--cpus`, keeping the old
+configuration file), the plugin loads with the value lowered to the CPUs
+available, and **the value in use no longer matches the configuration
+file**: `SELECT @@GLOBAL.duckdb_threads` shows the lowered value. The error
+log says so in five warnings that start with `<variable> LOWERED`: the
+configured value and the value in use, why (the CPUs available and where
+the count comes from; more threads than CPUs only wait for a CPU, and under
+a cgroup quota the kernel pauses the whole server each time the quota is
+used up), why not an error (refusing would start the server without the
+plugin: no offloaded queries, copies no longer kept current from the binary
+log), and how to remove the warning (set the variable to at most the CPUs
+available, or give the server more CPUs). For example:
+
+```
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED from 8 to 3 at startup: the value in use does not match the configured value.'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: configured 8 (configuration file or command line), in use now 3 (SELECT @@GLOBAL.duckdb_threads shows 3).'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: why: only 3 CPUs are available to this server (CPU affinity 8 CPUs, cgroup CPU quota 3 CPUs). More DuckDB worker threads than CPUs do not make the work faster: ...'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: why not an error: refusing would start the server without the DuckDB plugin (...). SET GLOBAL duckdb_threads above 3 is still refused.'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: to remove this warning, set duckdb_threads to at most 3 in the configuration file, or give the server more CPUs (...).'
+```
+
+`SET GLOBAL` above the CPUs available is still refused (ERROR 1231): there
+the user sees the error at once. Before 2026-12-20 a too-high
+`duckdb_threads` stopped the plugin from loading.
 
 **Durability.** The copy follows the binary log, so after an operating
 system crash or power loss it matches InnoDB only if both are durable:
@@ -2018,7 +2063,7 @@ Many concurrent memory-heavy queries (large joins, aggregations, sorts)
 together exceed `duckdb_memory_limit` and spill, and then all of them
 slow down (TPC-H with 16 streams: 94 GB spilled, none with the queries
 alone). `duckdb_max_concurrent_queries` caps the offloaded queries that
-compute in DuckDB at the same time (default max(2, cores / 4)); the others
+compute in DuckDB at the same time (default max(2, CPUs available / 4)); the others
 wait, in `SHOW PROCESSLIST` as `Waiting to run in DuckDB: heavy lane, N of
 M heavy queries running (...)` (or `short lane`) and in Performance
 Schema as `stage/duckdb/waiting to run in DuckDB (heavy lane)` or `(short
@@ -2090,10 +2135,10 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_enable` | global | yes | ON | ON, OFF | Opens or closes the lake and starts or stops the applier. OFF behaves as if the plugin were not loaded; no data is deleted. |
 | `duckdb_data_path` | global | no | `""` | path | Lake directory. Empty: `<datadir>/duckdb_data`; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable. |
 | `duckdb_memory_limit` | global | yes | none (mandatory) | ≥ 256 MiB | Memory limit of DuckDB, applied at once. |
-| `duckdb_threads` | global | yes | none (mandatory) | 1 .. cores | DuckDB worker threads, applied at once. |
+| `duckdb_threads` | global | yes | none (mandatory) | 1 .. CPUs available (section 2) | DuckDB worker threads, applied at once. Above the CPUs available: lowered at startup with five `duckdb_threads LOWERED` warnings (section 2), refused by `SET GLOBAL`. |
 | `duckdb_checkpoint_threshold` | global | yes | 256 MiB | 1 MiB .. 64 GiB | Size of the DuckDB WAL (`repository.duckdb.wal`) at which DuckDB checkpoints: it writes the changed data into `repository.duckdb` and empties the WAL. Applied at once and when the lake opens (since 2026-12-19, DWL#12). DuckDB's own default is 16 MiB; why ours is 256 MiB, and what a larger value costs: "Checkpoints" below. |
-| `duckdb_executor_threads` | global | yes | 0 (one per core) | 0, 1 .. cores | Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`). Above the number of cores: lowered with a warning at startup, refused by `SET GLOBAL`. |
-| `duckdb_max_concurrent_queries` | global | yes | 0 (max(2, cores / 4)) | 0 .. 65536 | Offloaded queries that compute in DuckDB at the same time; the others wait (processlist `Waiting to run in DuckDB: ...`, `duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait. Bounds memory use and spills of concurrent heavy queries (since 2026-11-27). EXPLAIN is not counted. Split in two lanes by `duckdb_short_queries_reserved` (section 10). |
+| `duckdb_executor_threads` | global | yes | 0 (one per CPU available) | 0, 1 .. CPUs available | Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`). Above the CPUs available: lowered at startup with five `duckdb_executor_threads LOWERED` warnings (section 2), refused by `SET GLOBAL`. |
+| `duckdb_max_concurrent_queries` | global | yes | 0 (max(2, CPUs available / 4)) | 0 .. 65536 | Offloaded queries that compute in DuckDB at the same time; the others wait (processlist `Waiting to run in DuckDB: ...`, `duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait. Bounds memory use and spills of concurrent heavy queries (since 2026-11-27). EXPLAIN is not counted. Split in two lanes by `duckdb_short_queries_reserved` (section 10). |
 | `duckdb_short_queries_reserved` | global | yes | 1 | 1 .. 65536 | Of `duckdb_max_concurrent_queries`, how many are kept for short queries: heavy queries run in the others, short ones in any. At most `duckdb_max_concurrent_queries` - 1 (no lanes when that is 1). Since 2026-12-18 (DWL#12). |
 | `duckdb_short_query_time` | global | yes | 500 | 0 .. 86,400,000 (ms) | A statement whose earlier runs of the same shape (digest and database) took less than this on average runs in the short lane, the others in the heavy lane. 0: earlier runs are not used. |
 | `duckdb_short_query_cost` | global | yes | 0 | 0 .. 2^64-1 | First run of a shape with `use_secondary_engine = ON`: short lane when the cost of the InnoDB plan is below this. 0: not used (first runs are heavy). |

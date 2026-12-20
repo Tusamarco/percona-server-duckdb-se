@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,7 @@
 #include "mysql/strings/m_ctype.h"
 #include "storage/duckdb/duckdb_changes.h"
 #include "storage/duckdb/duckdb_collation.h"
+#include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_ddl.h"
 #include "storage/duckdb/duckdb_row_decoder.h"
 
@@ -1038,6 +1040,60 @@ TEST(DuckdbCollation, Weights) {
   ASSERT_FALSE(collation_weight_utf8(l1, "\xC3\xA9t\xC3\xA9", &from_utf8));
   EXPECT_EQ(from_utf8, w(l1, "\xE9t\xE9"));  // latin1 bytes
   EXPECT_EQ(w(l1, "ETE"), w(l1, "ete"));
+}
+
+// DWL#12 step 7: the cgroup CPU quota.
+TEST(DuckdbCpus, ParseCpuMax) {
+  EXPECT_EQ(0U, parse_cpu_max("max 100000\n"));
+  EXPECT_EQ(4U, parse_cpu_max("400000 100000\n"));
+  EXPECT_EQ(2U, parse_cpu_max("150000 100000"));  // 1.5 rounded up
+  EXPECT_EQ(1U, parse_cpu_max("50000 100000"));
+  EXPECT_EQ(0U, parse_cpu_max(""));
+  EXPECT_EQ(0U, parse_cpu_max("garbage"));
+  EXPECT_EQ(0U, parse_cpu_max("400000"));
+  EXPECT_EQ(0U, parse_cpu_max("-1 100000"));
+  EXPECT_EQ(0U, parse_cpu_max("400000 0"));
+}
+
+TEST(DuckdbCpus, ParseCfsQuota) {
+  EXPECT_EQ(0U, parse_cfs_quota("-1\n", "100000\n"));
+  EXPECT_EQ(3U, parse_cfs_quota("300000\n", "100000\n"));
+  EXPECT_EQ(1U, parse_cfs_quota("10000", "100000"));
+  EXPECT_EQ(0U, parse_cfs_quota("x", "100000"));
+  EXPECT_EQ(0U, parse_cfs_quota("300000", ""));
+}
+
+TEST(DuckdbCpus, CgroupWalk) {
+  std::map<std::string, std::string> files;
+  const FileReader read = [&files](const std::string &path, std::string *out) {
+    const auto it = files.find(path);
+    if (it == files.end()) return false;
+    *out = it->second;
+    return true;
+  };
+  // v2, no quota anywhere.
+  files["/sys/fs/cgroup/a/b/cpu.max"] = "max 100000";
+  EXPECT_EQ(0U, cgroup_cpu_quota("0::/a/b\n", read));
+  // A quota on the parent (a Kubernetes pod) and a larger one on the child.
+  files["/sys/fs/cgroup/a/cpu.max"] = "200000 100000";
+  files["/sys/fs/cgroup/a/b/cpu.max"] = "600000 100000";
+  EXPECT_EQ(2U, cgroup_cpu_quota("0::/a/b\n", read));
+  // A container with its own namespace: the path is "/".
+  files.clear();
+  files["/sys/fs/cgroup/cpu.max"] = "400000 100000";
+  EXPECT_EQ(4U, cgroup_cpu_quota("0::/\n", read));
+  // Without a namespace: the host path does not exist inside the container,
+  // its cgroup is mounted at the root.
+  EXPECT_EQ(4U, cgroup_cpu_quota("0::/system.slice/docker-1.scope\n", read));
+  // v1: the hierarchy with "cpu" among its controllers.
+  files.clear();
+  files["/sys/fs/cgroup/cpu/docker/x/cpu.cfs_quota_us"] = "300000";
+  files["/sys/fs/cgroup/cpu/docker/x/cpu.cfs_period_us"] = "100000";
+  EXPECT_EQ(3U, cgroup_cpu_quota(
+                    "12:memory:/docker/x\n4:cpu,cpuacct:/docker/x\n", read));
+  EXPECT_EQ(0U, cgroup_cpu_quota("4:cpuacct:/docker/x\n", read));
+  // Garbage lines are skipped.
+  EXPECT_EQ(0U, cgroup_cpu_quota("nonsense\n\n", read));
 }
 
 }  // namespace

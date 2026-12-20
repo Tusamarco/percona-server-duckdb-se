@@ -34,6 +34,8 @@
 #include "sql/handler.h"
 #include "mysql/components/my_service.h"
 #include "mysql/components/services/dynamic_privilege.h"
+#include "mysql/components/library_mysys/my_system.h"  // my_num_vcpus
+#include "mysql/components/services/mysql_system_variable.h"
 #include "sql/auth/sql_security_ctx.h"
 #include "sql/sql_class.h"
 #include "sql/sql_error.h"
@@ -42,6 +44,7 @@
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_check.h"
+#include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_executor.h"
 #include "storage/duckdb/duckdb_guard.h"
 #include "storage/duckdb/duckdb_history_requests.h"
@@ -83,8 +86,8 @@ unsigned int srv_threads = 0;             // 0: not set
 constexpr unsigned long long kDefaultCheckpointThreshold = 256ULL << 20;
 unsigned long long srv_checkpoint_threshold = kDefaultCheckpointThreshold;
 bool srv_encryption = false;
-unsigned int srv_executor_threads = 0;  // 0: one per core
-unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, cores / 4)
+unsigned int srv_executor_threads = 0;  // 0: one per CPU
+unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, CPUs / 4)
 // Lanes (DWL#12, 2026-12-18).
 unsigned int srv_short_query_time = 500;          // ms
 unsigned long long srv_short_query_cost = 0;      // 0: not used
@@ -140,18 +143,114 @@ constexpr unsigned long long kMaxCheckpointThreshold = 64ULL << 30;
 constexpr unsigned long long kMinStack = 2ULL << 20;
 constexpr unsigned long long kMaxStack = 64ULL << 20;
 
-// Upper limit of duckdb_threads and duckdb_executor_threads: the number of
-// cores.
-unsigned int max_threads() {
-  return std::max(1U, std::thread::hardware_concurrency());
+// CPUs available to the plugin (DWL#12 step 7), set at plugin init: the
+// smaller of the CPU affinity (the server's my_num_vcpus(): cpusets,
+// taskset) and the cgroup CPU quota (docker --cpus, Kubernetes limits),
+// which my_num_vcpus() does not read; DuckDB reads the quota for its own
+// defaults. We apply the quota whatever container_aware says: the count
+// sizes only our defaults and upper limits.
+struct CpuCount {
+  unsigned affinity{0};
+  unsigned quota{0};  // 0: no quota
+  unsigned available{0};
+};
+CpuCount cpu_count;
+
+// The server's container_aware, which my_num_vcpus() needs initialized in
+// our copy of library_mysys (as the thread_pool plugin does).
+bool server_container_aware() {
+  my_service<SERVICE_TYPE(mysql_system_variable_reader)> reader(
+      "mysql_system_variable_reader", reg_srv);
+  if (!reader.is_valid()) return false;
+  char buffer[8] = {0};
+  char *value = buffer;
+  size_t length = sizeof(buffer) - 1;
+  if (reader->get(nullptr, "GLOBAL", "mysql_server", "container_aware",
+                  reinterpret_cast<void **>(&value), &length) != 0)
+    return false;
+  return std::string(value, length) == "ON";
 }
 
-// duckdb_executor_threads = 0 (the default since 2026-11-26): one per core.
+void init_cpu_count() {
+  init_container_aware(server_container_aware());
+  CpuCount c;
+  c.affinity = my_num_vcpus();
+  if (c.affinity == 0) c.affinity = std::thread::hardware_concurrency();
+  c.affinity = std::max(1U, c.affinity);
+  c.quota = cgroup_cpu_quota();
+  c.available = c.quota != 0 ? std::min(c.affinity, c.quota) : c.affinity;
+  cpu_count = c;
+}
+
+// Upper limit of duckdb_threads and duckdb_executor_threads: the CPUs
+// available.
+unsigned int max_threads() {
+  return cpu_count.available != 0
+             ? cpu_count.available
+             : std::max(1U, std::thread::hardware_concurrency());
+}
+
+// duckdb_executor_threads = 0 (the default since 2026-11-26): one per CPU.
 // The pool runs every DuckDB call, an offloaded query holds a thread while
 // DuckDB computes its first rows: with 4 (the old default) a fifth
 // concurrent query waited.
 unsigned int executor_threads_value(unsigned int v) {
   return v == 0 ? max_threads() : v;
+}
+
+// A configured thread count above the CPUs available is lowered at
+// startup, with a full explanation in the error log (Marco, 2026-12-20): a
+// configuration file kept after a move to a smaller machine or container
+// must not leave the server without the plugin. SET GLOBAL still refuses
+// such a value: there the user sees the error at once.
+void lower_to_cpus(const char *var, const char *what, unsigned int *value) {
+  const unsigned int cpus = max_threads();
+  if (*value <= cpus) return;
+  const unsigned int configured = *value;
+  *value = cpus;
+  const CpuCount &c = cpu_count;
+  const std::string quota =
+      c.quota != 0 ? "cgroup CPU quota " + std::to_string(c.quota) + " CPUs"
+                   : std::string("no cgroup CPU quota");
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED from %u to %u at startup: the value in use does not match "
+      "the configured value.",
+      var, configured, cpus);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: configured %u (configuration file or command line), in "
+      "use now %u (SELECT @@GLOBAL.%s shows %u).",
+      var, configured, cpus, var, cpus);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: why: only %u CPUs are available to this server (CPU "
+      "affinity %u CPUs, %s). More %s than CPUs do not make the work "
+      "faster: the extra threads wait for a CPU, and under a cgroup quota "
+      "the kernel pauses the whole server each time the quota is used up.",
+      var, cpus, c.affinity, quota.c_str(), what);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: why not an error: refusing would start the server "
+      "without the DuckDB plugin (no queries offloaded, copies no longer "
+      "kept current from the binary log), typically after a move to a "
+      "smaller machine or container with the old configuration file. "
+      "SET GLOBAL %s above %u is still refused.",
+      var, var, cpus);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: to remove this warning, set %s to at most %u in the "
+      "configuration file, or give the server more CPUs (they are counted "
+      "again at the next start).",
+      var, var, cpus);
+}
+
+// Logged once the configured values are checked: what the CPU count sized.
+void log_cpu_count() {
+  const CpuCount &c = cpu_count;
+  const std::string quota =
+      c.quota != 0 ? "cgroup CPU quota " + std::to_string(c.quota)
+                   : std::string("no cgroup CPU quota");
+  DUCKDB_LOG_INFO(
+      "%u CPUs available (CPU affinity %u, %s): %u executor threads, %u "
+      "offloaded queries at once",
+      c.available, c.affinity, quota.c_str(),
+      executor_threads_value(srv_executor_threads), max_concurrent_queries());
 }
 
 LakeSettings lake_settings() {
@@ -564,8 +663,8 @@ MYSQL_SYSVAR_ULONGLONG(
     kMaxCheckpointThreshold, 0);
 
 MYSQL_SYSVAR_UINT(threads, srv_threads, PLUGIN_VAR_RQCMDARG,
-                  "Number of DuckDB worker threads, from 1 to the number of "
-                  "cores. Mandatory: the plugin does not load without it.",
+                  "Number of DuckDB worker threads, from 1 to the CPUs "
+                  "available (CPU affinity and cgroup CPU quota). Mandatory: the plugin does not load without it.",
                   check_threads, nullptr, 0, 0, 65536, 0);
 
 MYSQL_SYSVAR_BOOL(encryption, srv_encryption,
@@ -825,7 +924,7 @@ MYSQL_SYSVAR_UINT(max_concurrent_queries, srv_max_concurrent_queries,
                   "wait). duckdb_short_queries_reserved of them are kept for "
                   "short queries (lanes). Too many memory-heavy queries at "
                   "once exceed duckdb_memory_limit and make DuckDB spill. 0 "
-                  "(default): max(2, cores / 4).",
+                  "(default): max(2, CPUs available / 4).",
                   nullptr, nullptr, 0, 0, 65536, 0);
 
 MYSQL_SYSVAR_UINT(short_query_time, srv_short_query_time, PLUGIN_VAR_RQCMDARG,
@@ -875,8 +974,8 @@ MYSQL_SYSVAR_ULONGLONG(lane_history_size, srv_lane_history_size,
                        1ULL << 30, 0);
 
 MYSQL_SYSVAR_UINT(executor_threads, srv_executor_threads, PLUGIN_VAR_RQCMDARG,
-                  "Threads that run DuckDB calls, from 1 to the number of "
-                  "cores; 0 (default) is one per core. An offloaded query "
+                  "Threads that run DuckDB calls, from 1 to the CPUs "
+                  "available; 0 (default) is one per CPU. An offloaded query "
                   "holds one while DuckDB computes its first rows. DuckDB "
                   "never runs on MySQL connection threads.",
                   check_executor_threads, nullptr, 0, 0, 65536, 0);
@@ -1513,11 +1612,13 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
   BinlogReader::register_psi();
   register_progress_stages();
   install_json_decoder();
+  init_cpu_count();
   auto fail = [] {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
     release_privilege();
     unregister_offload_observer(plugin_handle);
+    deinit_container_aware();
     deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
     return 1;
   };
@@ -1540,21 +1641,11 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
         "the loose- prefix). Plugin not loaded.");
     return fail();
   }
-  if (srv_threads > max_threads()) {
-    DUCKDB_LOG_ERROR(
-        "duckdb_threads must be between 1 and %u (the number of cores). "
-        "Plugin not loaded.",
-        max_threads());
-    return fail();
-  }
-  if (srv_executor_threads > max_threads()) {
-    // A configured value can exceed the cores of a smaller machine: we
-    // lower it instead of refusing to load.
-    DUCKDB_LOG_WARNING(
-        "duckdb_executor_threads=%u is above the number of cores; using %u",
-        srv_executor_threads, max_threads());
-    srv_executor_threads = max_threads();
-  }
+  lower_to_cpus("duckdb_threads", "DuckDB worker threads", &srv_threads);
+  lower_to_cpus("duckdb_executor_threads",
+                "executor threads (the threads that run DuckDB calls)",
+                &srv_executor_threads);
+  log_cpu_count();
   {
     my_h_service handle = nullptr;
     if (reg_srv->acquire("dynamic_privilege_register", &handle) != 0) {
@@ -1644,6 +1735,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_history_functions(reg_srv);
   unregister_check_function(reg_srv);
   release_privilege();
+  deinit_container_aware();
   deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
   return 0;
 }
@@ -1662,6 +1754,7 @@ void cleanup_failed_init() {
     unregister_check_function(reg_srv);
   }
   release_privilege();
+  deinit_container_aware();
   if (log_bi != nullptr)
     deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
 }

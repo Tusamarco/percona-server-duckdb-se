@@ -47,8 +47,9 @@ limit.
 - Requirement 2 from the slot queue of `duckdb_progress.cc` (QuerySlot):
   admission by estimated cost, with the counters per queue in status
   variables and the PMM dashboard.
-- Requirement 4: use the server's `my_num_vcpus()` (mysys, cgroup-aware)
-  instead of `hardware_concurrency()`.
+- Requirement 4: use the server's `my_num_vcpus()` instead of
+  `hardware_concurrency()`. Checked in step 7: `my_num_vcpus()` counts the
+  CPU affinity only, not the cgroup CPU quota; we take the smaller of both.
 
 ## Low Level Design
 
@@ -167,7 +168,8 @@ can come later if a view without the performance schema is needed.
   `duckdb_apply_batch_memory_max` shows the peak). Done in step 6
   (2026-12-20): default 1 GiB after measuring (Marco).
 - **Requirement 4**: `my_num_vcpus()` instead of
-  `std::thread::hardware_concurrency()`.
+  `std::thread::hardware_concurrency()`, and the cgroup CPU quota. Done in
+  step 7 (2026-12-20).
 - Requirement 5 (per-account limits) stays at GA.
 
 ### Step 1 result: the cost estimate as the lane criterion (2026-12-17)
@@ -356,7 +358,50 @@ earlier runs, the cost only for a first run.
      wait for memory, state code 7, retried; with the limit raised, or
      after OFF / ON, the copy equals InnoDB). `duckdb_plugin`
      re-recorded (one more variable).
-7. Container-aware CPU count.
+7. CPUs available. Done 2026-12-20.
+   - Found: in this tree `my_num_vcpus()` (`components/library_mysys`)
+     counts the CPU affinity (`sched_getaffinity`: cpusets, `taskset`,
+     `docker --cpuset-cpus`), then `sysconf`; it does not read the cgroup
+     CPU quota (`docker --cpus`, Kubernetes CPU limits), which DuckDB reads
+     for its own defaults (`cgroups.cpp`, not the affinity). mysqld does not
+     export `my_num_vcpus()` to plugins.
+   - Code: the plugin links `library_mysys` (as the thread_pool plugin
+     does) and initializes its copy with the server's `container_aware`
+     (read through `mysql_system_variable_reader`; a debug build asserts
+     without it). `duckdb_cpus.cc` reads the quota: cgroup v2 `cpu.max`
+     or v1 `cpu.cfs_quota_us` / `cpu.cfs_period_us`, from the path in
+     `/proc/self/cgroup` up to the root, the smallest, rounded up (1.5 CPUs
+     count as 2, as in DuckDB); the walk also covers a quota on a parent (a
+     Kubernetes pod) and a container without its own cgroup namespace.
+     CPUs available = min(affinity, quota), counted once at plugin init.
+     The quota applies whatever `container_aware` says (Marco, 2026-12-20):
+     DuckDB applies it anyway, and the count only sizes our defaults and
+     limits. It bounds `duckdb_threads` and `duckdb_executor_threads` and
+     sizes their automatic values (`duckdb_executor_threads` 0, and
+     `duckdb_max_concurrent_queries` 0 = max(2, CPUs / 4)). Startup log:
+     `N CPUs available (CPU affinity A, cgroup CPU quota Q): E executor
+     threads, C offloaded queries at once`.
+   - A configured `duckdb_threads` above the CPUs available is lowered at
+     startup instead of refusing to load the plugin (Marco, 2026-12-20),
+     as `duckdb_executor_threads` already was: the new count is smaller
+     than the host's inside a container, so a configuration file that
+     loaded before could otherwise start the server without the plugin.
+     Five warnings per variable, starting with `<variable> LOWERED`: the
+     configured value and the value in use (they no longer match), why
+     (the CPUs available and their source; more threads only wait, a quota
+     throttles the whole server), why not an error, how to remove the
+     warning. SET GLOBAL above the count is still refused. Checked:
+     `duckdb_threads = 8`, `duckdb_executor_threads = 8` under
+     `CPUQuota=300%`: plugin active, both 3, ten warnings, SET 4 refused.
+   - Checked on a throwaway instance (8 CPUs): plain 8 (8 executor
+     threads); `taskset -c 0-1` 2; `systemd-run --user -p CPUQuota=300%`
+     3 (affinity 8); `CPUQuota=150%` with `taskset -c 0-5` 2 (affinity 6,
+     quota 1.5 rounded up); `SET GLOBAL duckdb_threads` above the count
+     refused each time.
+   - Unit tests `DuckdbCpus` (54 in all): `cpu.max` and cfs parsing, the
+     walk up the tree (parent quota, namespace, no namespace, v1, garbage).
+     MTR cannot set a quota: `duckdb_plugin`, `query_lanes`, `query_slots`
+     run unchanged.
 
 ## Test Plan
 
@@ -372,7 +417,8 @@ earlier runs, the cost only for a first run.
   retries (`query_out_of_memory`).
 - The 16-stream run at a lower `duckdb_memory_limit` counts
   `duckdb_offload_out_of_memory`: the signal for DWL#26 item 1.
-- A container with `--cpus=4`: defaults sized for 4 CPUs.
+- A container with `--cpus=4`: defaults sized for 4 CPUs (checked with
+  systemd `CPUQuota`, the same cgroup v2 `cpu.max`, and `taskset`).
 
 ## Open points
 

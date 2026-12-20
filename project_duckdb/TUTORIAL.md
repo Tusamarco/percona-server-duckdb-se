@@ -105,7 +105,7 @@ cmake --build . --target duckdb duckdb_apply-t -j "$(nproc)"
 ```bash
 cd "$BUILD"
 ls -l plugin_output_directory/ha_duckdb.so            # the plugin library
-./runtime_output_directory/duckdb_apply-t | tail -1   # [  PASSED  ] 51 tests.
+./runtime_output_directory/duckdb_apply-t | tail -1   # [  PASSED  ] 54 tests.
 ```
 
 The test suite (optional, long): see `storage/duckdb/mysql-test/duckdb/README.md`.
@@ -1460,11 +1460,26 @@ Memory DuckDB may use. Changes apply at once.
 SET GLOBAL duckdb_memory_limit = 4 * 1024 * 1024 * 1024;
 ```
 
-**`duckdb_threads`** (global, dynamic, mandatory, 1 to the number of
-cores). DuckDB's own worker threads for one query.
+**`duckdb_threads`** (global, dynamic, mandatory, 1 to the CPUs
+available; above them in the configuration file: lowered at startup). DuckDB's own worker threads for one query.
 
 ```sql
 SET GLOBAL duckdb_threads = 4;
+```
+
+The CPUs available are counted at startup: the smaller of the CPU affinity
+(`taskset`, cpusets) and the cgroup CPU quota (`docker --cpus`, Kubernetes
+CPU limits), so in a container the plugin sizes itself for the CPUs it
+may use, not the host's. A `duckdb_threads` or `duckdb_executor_threads`
+in the configuration file above that count is lowered at startup, so the
+value in use no longer matches the file; the error log explains it in
+warnings starting with `duckdb_threads LOWERED` (what, why, why not an
+error, how to remove the warning). `SET GLOBAL` above the count is refused.
+The error log shows the count and what it sized:
+
+```sql
+SELECT DATA FROM performance_schema.error_log
+WHERE DATA LIKE '%CPUs available%' ORDER BY LOGGED DESC LIMIT 1;
 ```
 
 **`duckdb_checkpoint_threshold`** (global, dynamic, default 256M, 1M to
@@ -1482,17 +1497,18 @@ SET GLOBAL duckdb_checkpoint_threshold = 256 * 1024 * 1024;
 SHOW GLOBAL STATUS LIKE 'duckdb_wal_bytes';
 ```
 
-**`duckdb_executor_threads`** (global, dynamic, default 0 = one per core).
+**`duckdb_executor_threads`** (global, dynamic, default 0 = one per CPU
+available).
 Threads that run DuckDB calls (loads, queries, applier commits): at most
 this many DuckDB operations at the same time; others wait in a queue
-(`duckdb_executor_queue_length`). Above the number of cores: lowered with a
-warning at startup, refused by `SET GLOBAL`.
+(`duckdb_executor_queue_length`). Above the CPUs available: lowered at
+startup with `duckdb_executor_threads LOWERED` warnings, refused by `SET GLOBAL`.
 
 **`duckdb_executor_stack_size`** (global, my.cnf only, default 8M, 2M to
 64M). Stack of those threads.
 
 **`duckdb_max_concurrent_queries`** (global, dynamic, default 0 =
-max(2, cores / 4)). Offloaded queries that compute in DuckDB at the same
+max(2, CPUs available / 4)). Offloaded queries that compute in DuckDB at the same
 time; the others wait (SHOW PROCESSLIST: `Waiting to run in DuckDB: ...`;
 `duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait;
 EXPLAIN is not counted.
