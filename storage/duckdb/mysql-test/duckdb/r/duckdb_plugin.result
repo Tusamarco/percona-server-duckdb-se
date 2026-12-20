@@ -15,6 +15,7 @@ duckdb_enabled	#
 SELECT VARIABLE_NAME FROM performance_schema.global_variables
 WHERE VARIABLE_NAME LIKE 'duckdb%' ORDER BY 1;
 VARIABLE_NAME
+duckdb_apply_batch_max_bytes
 duckdb_apply_batch_max_delay_ms
 duckdb_apply_batch_max_rows
 duckdb_apply_batch_max_trx

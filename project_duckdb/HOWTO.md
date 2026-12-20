@@ -78,7 +78,7 @@ cd ../percona-server-9.7-build/mysql-test
 MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=/opt/mysql_source/percona-server/storage/duckdb/mysql-test/duckdb --parallel=2
 ```
 
-89 tests (about 55 minutes with a debug build and `--parallel=2`); see
+91 tests (about 55 minutes with a debug build and `--parallel=2`); see
 `storage/duckdb/mysql-test/duckdb/README.md`.
 
 ### Results and checks
@@ -116,6 +116,7 @@ loose-duckdb_threads            = 2      # mandatory, 1 .. number of cores
 # loose-duckdb_lane_history_size = 1M     # bytes for the shapes' times (about 8,600)
 # loose-duckdb_tmp_path           =        # empty: <duckdb_data_path>/tmp
 # loose-duckdb_checkpoint_threshold = 256M # WAL size that triggers a checkpoint
+# loose-duckdb_apply_batch_max_bytes = 1G  # memory cap of an applier batch (0: none)
 # loose-duckdb_executor_stack_size = 8M
 
 # required by SECONDARY_LOAD (the copies are kept current from the binary log)
@@ -1447,7 +1448,8 @@ SET gtid_next = 'AUTOMATIC';
 - A row purged and inserted again with the same key: the old version stays
   archived, the new one is live.
 - Large purges are fine: transactions larger than `duckdb_apply_batch_max_rows`
-  are applied in pieces inside one DuckDB transaction.
+  (or `duckdb_apply_batch_max_bytes`) are applied in pieces inside one
+  DuckDB transaction.
 - The tag is always `duckdb_avoid_purge` (fixed, not configurable).
 - The tag affects only the transactions of the session that set it: other
   connections deleting at the same time are not purges (`gtid_next` is a
@@ -1997,8 +1999,20 @@ a warning to the error log and counts in
 (the data and the applied position commit together); `duckdb_enable = OFF`
 stops the wait, and at the next start the applier reads the batch again
 from the applied position. Retries growing: raise `duckdb_memory_limit`
-or lower `duckdb_max_concurrent_queries`. Any other commit error still
-stops the applier in `error:` state.
+or lower `duckdb_max_concurrent_queries`.
+
+A transaction larger than a batch (more rows than
+`duckdb_apply_batch_max_rows`, or more than `duckdb_apply_batch_max_bytes`)
+is written in pieces inside one DuckDB transaction, which DuckDB holds in
+memory until it commits; if it does not fit (since 2026-12-20), DuckDB
+rolls it all back and the applier reads the whole transaction again from
+its start after the same waits, with `duckdb_apply_reader_state` `waiting
+for DuckDB memory (retry N in S s): large transaction <gtid>: <DuckDB
+error>`, a warning per retry and `duckdb_apply_out_of_memory_retries`
+counting. A transaction that can never fit keeps the applier waiting:
+raise `duckdb_memory_limit` (the next retry succeeds) or lower the
+memory the queries take. Any other commit error still stops the applier in
+`error:` state.
 
 Many concurrent memory-heavy queries (large joins, aggregations, sorts)
 together exceed `duckdb_memory_limit` and spill, and then all of them
@@ -2090,6 +2104,7 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_encryption` | global | no | OFF | ON, OFF | Not supported: ON prevents the plugin from loading. |
 | `duckdb_apply_batch_max_trx` | global | yes | 1000 | 1 .. 1,000,000 | The applier commits a batch after this many source transactions that change loaded tables. While the applier is behind, the limit doubles after each batch, up to 16 times this value (`duckdb_apply_batch_scale`, DWL-11 11b). |
 | `duckdb_apply_batch_max_rows` | global | yes | 100000 | 1000 .. 100,000,000 | The applier commits a batch after this many changed rows (behind: up to 16 times, as `duckdb_apply_batch_max_trx`). A larger transaction is applied in pieces of this size inside one DuckDB transaction. |
+| `duckdb_apply_batch_max_bytes` | global | yes | 1 GiB | 0 .. 64 GiB | Estimated memory of a batch (the estimate of `duckdb_apply_batch_memory_max`): a batch is committed before a transaction would take it past this size, and a larger transaction is applied in pieces of about this size inside one DuckDB transaction. Unlike the two limits above it does not grow while the applier is behind. 0: no cap. Since 2026-12-20 (DWL#12). |
 | `duckdb_apply_batch_max_delay_ms` | global | yes | 1000 | 10 .. 60000 | A batch is committed at most this long after its first change (bounds the lag under light load). While the applier is behind, batches close on size and stay open up to 16 times this delay. |
 | `duckdb_apply_gap_action` | global | yes | STOP | STOP, FIRST_AVAILABLE | When binary logs the applier needs were purged and loaded tables miss changes: stop in error state, or warn and continue at the first available binary log. |
 | `duckdb_apply_start_position` | global | yes (command) | `""` | binary log name, FIRST, CURRENT | Setting it restarts the applier at the start of that binary log, which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, section 10). A command: the variable stays empty afterwards. Not persisted. |
@@ -2131,6 +2146,32 @@ configured limits and delay apply again. The defaults therefore stay small
 `duckdb_apply_lag_bytes` keeps growing although `duckdb_apply_batch_scale`
 stays at 16. `..._max_delay_ms` sets the lag floor when caught up (about
 that delay plus one commit).
+
+**Batch memory (`duckdb_apply_batch_max_bytes`, since 2026-12-20).** The
+transaction and row limits count rows, not bytes: 100,000 rows of a few
+columns are a few MB, 100,000 rows with large TEXT or JSON values can be
+gigabytes, and while the applier is behind the limits grow 16 times. The
+byte cap bounds the memory of a batch whatever the rows: the reader adds
+an estimate of each change as it decodes it, and when the estimate reaches
+the cap it counts the batch exactly (changes to the same key collapse into
+one) and commits the batch before the next transaction would take it past
+the cap. A single transaction larger than the cap is applied in pieces of
+about that size, as one larger than `duckdb_apply_batch_max_rows`; the
+pieces stay in one DuckDB transaction, so the cap bounds the applier's own
+memory, not what DuckDB holds until that transaction commits (section 10,
+out of memory, says what happens when that does not fit). The cap
+does not grow while the applier is behind. Plan mysqld's memory as about
+the InnoDB buffer pool + `duckdb_memory_limit` + twice the cap (one batch
+being committed while the next one is read). `duckdb_apply_batch_memory_max`
+shows the largest batch so far and `duckdb_apply_batches_closed_by_bytes`
+how many batches the cap closed.
+
+Measured 2026-12-20 (sysbench-tpcc catch-up of about 40,000 transactions,
+`project_duckdb/perf/results-2026-12-19-dwl12-checkpoint.txt`): the batches
+grew to about 950 MB without a cap, so the default of 1 GiB never closed
+one and costs nothing there; at 512 MiB batches stayed at 462 MB, and run
+to run noise on that machine (40%) hid any difference in throughput. Lower
+the cap when mysqld's memory is tight and the rows are wide; 0 removes it.
 
 **Checkpoints (`duckdb_checkpoint_threshold`, since 2026-12-19).** DuckDB
 writes every commit to its WAL (`repository.duckdb.wal`). When the WAL has
@@ -2245,8 +2286,9 @@ stops the applier at the first change it cannot decode.
 | `duckdb_apply_time_refresh_worker_us` | Time of the refresh worker's loads, in microseconds since the applier started. Not part of the applier's own time (`duckdb_apply_time_refresh_us` counts the changes in place and attribute updates made by the applier itself). |
 | `duckdb_apply_batch_scale` | The factor of the batch size limits now: 1 when the applier is caught up, doubling after each batch while it is behind, up to 16 (DWL-11 11b). |
 | `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer, in microseconds since the applier started (DWL-11 11h: a batch is committed while the next one is read, at most one in flight). Growing about as fast as the wall clock during a catch-up: committing, not reading, is the limit. |
-| `duckdb_apply_out_of_memory_retries` | Batch commits retried because DuckDB ran out of memory (the applier waits instead of stopping; since 2026-12-19, DWL#12). |
-| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch committed since the applier started (DWL-11 11h). The applier can hold two batches at once (one being committed, one being read): plan about twice this value besides `duckdb_memory_limit`. |
+| `duckdb_apply_out_of_memory_retries` | Batch commits, and large transactions applied in pieces (since 2026-12-20), retried because DuckDB ran out of memory (the applier waits instead of stopping; since 2026-12-19, DWL#12). |
+| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch committed since the applier started (DWL-11 11h). The applier can hold two batches at once (one being committed, one being read): plan about twice this value besides `duckdb_memory_limit`. Bounded by `duckdb_apply_batch_max_bytes` (a batch closes before it, a piece at about it). |
+| `duckdb_apply_batches_closed_by_bytes` | Batches committed, and pieces written, because the next transaction or row would take them past `duckdb_apply_batch_max_bytes` (since 2026-12-20, DWL#12). Growing with lag: the rows are wide; see the batch memory paragraph in section 11. |
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds` (milliseconds in DuckDB: write and commit). Like `duckdb_apply_batches`, only commits with changes count: the commit of the applied position alone (transactions on tables without a copy) is not a batch. Empty until the first batch. |
 | `duckdb_apply_reader_state_code` | The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory (since 2026-12-19; for alerts). |
 | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory in use and data spilled to its temporary directory, sampled about every 5 s. |
@@ -2307,7 +2349,7 @@ such a CHAR value then misses them).
   (DWL-11 11c-2), one refresh at a time, and the table is answered by
   InnoDB until it is done. Column changes that keep the other columns as
   they are change the copy in place instead (section 9).
-- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 89 tests) covers the
+- The MTR suite (`storage/duckdb/mysql-test/duckdb`, 91 tests) covers the
   features; restarts with special options, replica, semi-sync and performance stay in `manual-test-plan.md`.
 - Replicas: tested with a source without the plugin (section 2, Replicas).
   Loads, unloads and the history privilege need `sql_log_bin = 0` on the

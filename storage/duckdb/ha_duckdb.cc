@@ -98,6 +98,10 @@ bool srv_apply_debug_log = false;
 unsigned long long srv_apply_batch_max_trx = 1000;
 unsigned long long srv_apply_batch_max_rows = 100000;
 unsigned long long srv_apply_batch_max_delay_ms = 1000;
+// DWL#12 step 6: a memory bound on a batch. 1 GiB: on the tpcc catch-up
+// bench no batch reached it (they top out near 950 MB), so it costs nothing
+// there and still bounds batches of wide rows.
+unsigned long long srv_apply_batch_max_bytes = 1ULL << 30;
 char *srv_apply_start_position = nullptr;
 char *srv_discard_stale_copy = nullptr;
 const char *history_scope_names[] = {"LIVE", "FULL", nullptr};
@@ -211,6 +215,7 @@ bool open_engine(std::string *err) {
   BinlogReader::instance().set_batch_max_trx(srv_apply_batch_max_trx);
   BinlogReader::instance().set_batch_max_rows(srv_apply_batch_max_rows);
   BinlogReader::instance().set_batch_max_delay_ms(srv_apply_batch_max_delay_ms);
+  BinlogReader::instance().set_batch_max_bytes(srv_apply_batch_max_bytes);
   BinlogReader::instance().set_gap_first_available(srv_apply_gap_action == 1);
   if (BinlogReader::instance().start(
           static_cast<size_t>(srv_executor_stack_size), err)) {
@@ -596,6 +601,13 @@ void update_apply_batch_max_rows(MYSQL_THD, SYS_VAR *, void *var_ptr,
   BinlogReader::instance().set_batch_max_rows(n);
 }
 
+void update_apply_batch_max_bytes(MYSQL_THD, SYS_VAR *, void *var_ptr,
+                                  const void *save) {
+  const unsigned long long n = *static_cast<const unsigned long long *>(save);
+  *static_cast<unsigned long long *>(var_ptr) = n;
+  BinlogReader::instance().set_batch_max_bytes(n);
+}
+
 void update_apply_batch_max_delay_ms(MYSQL_THD, SYS_VAR *, void *var_ptr,
                                      const void *save) {
   const unsigned long long n = *static_cast<const unsigned long long *>(save);
@@ -626,6 +638,16 @@ MYSQL_SYSVAR_ULONGLONG(apply_batch_max_delay_ms, srv_apply_batch_max_delay_ms,
                        "this many milliseconds after its first change.",
                        nullptr, update_apply_batch_max_delay_ms, 1000, 10,
                        60000, 0);
+
+MYSQL_SYSVAR_ULONGLONG(
+    apply_batch_max_bytes, srv_apply_batch_max_bytes, PLUGIN_VAR_RQCMDARG,
+    "Estimated memory of a binlog applier batch, in bytes: a batch is "
+    "committed before a transaction would take it past this size, and a "
+    "larger source transaction is written in pieces of about this size, in "
+    "one DuckDB transaction. Unlike the transaction and row limits it does "
+    "not grow while the applier is behind. With reading beside committing, "
+    "two batches can be in memory. 0: no cap.",
+    nullptr, update_apply_batch_max_bytes, 1ULL << 30, 0, 64ULL << 30, 0);
 
 MYSQL_SYSVAR_STR(apply_start_position, srv_apply_start_position,
                  PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_MEMALLOC |
@@ -886,6 +908,7 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(apply_debug_log),
                                       MYSQL_SYSVAR(apply_batch_max_trx),
                                       MYSQL_SYSVAR(apply_batch_max_rows),
+                                      MYSQL_SYSVAR(apply_batch_max_bytes),
                                       MYSQL_SYSVAR(apply_batch_max_delay_ms),
                                       MYSQL_SYSVAR(apply_start_position),
                                       MYSQL_SYSVAR(apply_gap_action),
@@ -978,6 +1001,10 @@ int show_time_refresh(THD *, SHOW_VAR *var, char *buff) {
 }
 int show_last_batch(THD *, SHOW_VAR *var, char *buff) {
   return show_text(var, buff, safe_status().last_batch.c_str());
+}
+
+int show_batch_byte_closes(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().batch_byte_closes);
 }
 
 int show_batch_scale(THD *, SHOW_VAR *var, char *buff) {
@@ -1396,6 +1423,9 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_batch_scale", reinterpret_cast<char *>(&show_batch_scale),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_batches_closed_by_bytes",
+     reinterpret_cast<char *>(&show_batch_byte_closes), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_time_wait_commit_us",
      reinterpret_cast<char *>(&show_time_wait_commit), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},

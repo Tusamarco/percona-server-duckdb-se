@@ -1674,6 +1674,22 @@ On the reference instance under a write load on loaded tables (sysbench or
 | 5 | with the WAL near 256 MiB, kill -9 mysqld and start it | the error log shows the repository opened a few seconds later than usual (WAL replay); the applier resumes; `duckdb_check_copy` on a loaded table passes |
 | 6 | `SET GLOBAL duckdb_checkpoint_threshold = DEFAULT;` | 268435456 |
 
+## 51. Batch memory cap and large transactions out of memory (DWL-12 step 6, 2026-12-20)
+
+On the reference instance with a loaded table that has a large text
+column (for example `CREATE TABLE wide (id INT PRIMARY KEY, t MEDIUMTEXT)
+SECONDARY_ENGINE = duckdb;` loaded with a few rows); we put the variables
+back at the end.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;` | 1073741824 (1 GiB) |
+| 2 | `SET GLOBAL duckdb_apply_batch_max_bytes = 64 * 1024 * 1024;` then, in one transaction, insert 200 rows of 1 MB (`REPEAT('x', 1024*1024)`) | `duckdb_apply_batches_closed_by_bytes` grows (the transaction is written in pieces of about 64 MB: `duckdb_apply_pieces` grows); `duckdb_apply_batch_memory_max` stays near 64 MiB; a count with use_secondary_engine OFF and FORCED is equal |
+| 3 | `SET GLOBAL duckdb_apply_batch_max_bytes = 0;` and the same insert with new keys | no new closes by bytes; `duckdb_apply_batch_memory_max` reaches about 200 MB |
+| 4 | `SET GLOBAL duckdb_apply_batch_max_bytes = 64 * 1024 * 1024; SET GLOBAL duckdb_memory_limit = 256 * 1024 * 1024;` and one transaction inserting 1,000 rows of 1 MB (pieces of 64 MB, all held by DuckDB until the commit) | the applier shows `waiting for DuckDB memory (retry N in S s): large transaction <gtid>: ...` in `duckdb_apply_reader_state` (state code 7), never `error:`; a warning per retry in the error log; `duckdb_apply_out_of_memory_retries` grows |
+| 5 | `SET GLOBAL duckdb_memory_limit = <the old value>;` | at the next retry the transaction is applied (`idle`); a count with use_secondary_engine OFF and FORCED is equal |
+| 6 | `SET GLOBAL duckdb_apply_batch_max_bytes = DEFAULT;` | 1073741824 |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |

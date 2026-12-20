@@ -64,6 +64,9 @@ struct Batch {
   unsigned long long transactions{0};
   /** Row operations of those transactions. */
   unsigned long long rows{0};
+  /** Estimated bytes of the decoded changes (DWL#12 step 6; the reader adds
+      each transaction's, for duckdb_apply_batch_max_bytes). */
+  unsigned long long bytes{0};
   /** Position after the last committed transaction read. */
   BinlogPos end;
   /** GTID of the last committed transaction read. */

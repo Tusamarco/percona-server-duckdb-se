@@ -163,8 +163,9 @@ can come later if a view without the performance schema is needed.
   callback like `duckdb_memory_limit`. Done in step 5 (2026-12-19):
   default 256 MiB after measuring (Marco), not DuckDB's 16 MiB.
 - **`duckdb_apply_batch_max_bytes`**: a batch closes when its buffered
-  rows exceed the cap (today only transactions, rows and delay;
-  `duckdb_apply_batch_memory_max` shows the peak).
+  rows would exceed the cap (before: only transactions, rows and delay;
+  `duckdb_apply_batch_memory_max` shows the peak). Done in step 6
+  (2026-12-20): default 1 GiB after measuring (Marco).
 - **Requirement 4**: `my_num_vcpus()` instead of
   `std::thread::hardware_concurrency()`.
 - Requirement 5 (per-account limits) stays at GA.
@@ -257,9 +258,9 @@ earlier runs, the cost only for a first run.
      again 2 MB, the limit raised: the retry commits; DuckDB and InnoDB
      equal (count and sum). `offload_exec_errors` re-recorded (the
      simulated error now has the `out_of_memory` reason).
-   Not changed: large transactions the reader applies itself and the
-   refresh after DDL (refresh worker) keep their own error handling, with
-   no retry on out of memory.
+   Not changed here: large transactions the reader applies itself (retried
+   since step 6b) and the refresh after DDL (refresh worker, its own error
+   handling, no retry on out of memory).
 4. Memory gate on the heavy lane: measured, not built (Marco,
    2026-12-19); parked in DWL#26 item 1.
 5. `duckdb_checkpoint_threshold`. Done 2026-12-19.
@@ -306,7 +307,55 @@ earlier runs, the cost only for a first run.
      reading; parked in DWL#26 item 4.
    - MTR `checkpoint_threshold`; `duckdb_plugin` re-recorded (one more
      variable).
-6. `duckdb_apply_batch_max_bytes`.
+6. Batch memory. Done 2026-12-20.
+   - 6a, `duckdb_apply_batch_max_bytes` (global, dynamic, 0 to 64 GiB,
+     0 = no cap, default 1 GiB). The reader adds an estimate per decoded
+     change (the estimate of `duckdb_apply_batch_memory_max`: row vectors
+     and string buffers, plus a fixed cost per key), to the transaction and
+     to the batch. The estimate does not shrink when changes to one key
+     collapse, so when it reaches the cap the reader counts the batch
+     exactly (a walk of its changes) and acts only if the exact size is
+     within 10% of the cap: the walks stay few. Before a transaction
+     would take the batch past the cap, the batch is handed to the
+     committer (no drain: reading and committing still overlap); a single
+     transaction past the cap is written in pieces of about that size, as
+     one past `duckdb_apply_batch_max_rows`. The cap does not scale with
+     `duckdb_apply_batch_scale`: it is a memory bound. Status
+     `duckdb_apply_batches_closed_by_bytes`.
+   - First version without the exact count: the estimate overcounted
+     collapsed keys (cap 512M gave real batches of 286 MB, 256M of 144 MB)
+     and the extra commits cost throughput on the tpcc catch-up (cap 0
+     1672 trx/s, 512M 1300, 256M 961).
+   - Measured with the exact count (bench, tpcc catch-up of about 40,000
+     transactions, runs alternated 0 / 1G / 512M / 512M / 1G / 0): cap 0
+     1385 and 1754 trx/s, largest batch 955 and 787 MB; 1G 841 and 1570
+     trx/s, no batch closed by the cap (same code path as no cap: the
+     spread is the machine's noise); 512M 783 and 1166 trx/s, batches
+     462 MB. mysqld RSS 5.0-5.3 GB with every cap. The noise hides any
+     cost of 512M; at 1 GiB the cap never closes a tpcc batch, so it
+     costs nothing there by construction and still bounds wide rows.
+     Default 1 GiB (Marco, 2026-12-20). Sizing rule in HOWTO: mysqld
+     memory about buffer pool + `duckdb_memory_limit` + twice the cap.
+   - 6b, a large transaction that runs DuckDB out of memory (its pieces
+     stay in one DuckDB transaction, held in memory until it commits) no
+     longer stops the applier: DuckDB rolled it back, the reader waits
+     (1, 2, 4, 8, 16, then every 30 s, as step 3), with the state
+     `waiting for DuckDB memory (retry N in S s): large transaction
+     <gtid>: <error>` (state code 7) and a warning per retry, counted in
+     `duckdb_apply_out_of_memory_retries`, then reads the transaction
+     again from the applied position (its start: the batch before it was
+     committed before the first piece). A failed piece or COMMIT closes
+     the DuckDB transaction at once, so the reader marks the transaction
+     (`in_pieces`) when its first piece opens it and tests that mark.
+     Cost: nothing on the normal path (a test after an error only).
+   - MTR `apply_batch_bytes` (20 KB rows, a 512 KB cap with the reader
+     held: batches closed by bytes, largest batch at most the cap plus 64 KB;
+     one transaction of 100 rows in at least 3 pieces; cap 0 closes
+     nothing; InnoDB and DuckDB equal) and `apply_large_out_of_memory`
+     (debug, 2 MB limit: an INSERT of 20,000 rows and a DELETE of them
+     wait for memory, state code 7, retried; with the limit raised, or
+     after OFF / ON, the copy equals InnoDB). `duckdb_plugin`
+     re-recorded (one more variable).
 7. Container-aware CPU count.
 
 ## Test Plan
@@ -315,6 +364,9 @@ earlier runs, the cost only for a first run.
   times close to their solo times while heavy ones run; no spill growth.
 - MTR `checkpoint_threshold`: the variable reaches DuckDB (WAL emptied at
   the next commit), at open too.
+- MTR `apply_batch_bytes`, `apply_large_out_of_memory`: the cap closes
+  batches and pieces; a large transaction out of memory is retried and
+  the copy stays equal to InnoDB.
 - MTR: a query out of memory is refused with the `out_of_memory` reason
   (InnoDB answers with ON), other sessions unaffected; the applier
   retries (`query_out_of_memory`).

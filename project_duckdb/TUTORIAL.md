@@ -1541,6 +1541,21 @@ transaction.
 SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;     -- fresher, more commits
 ```
 
+**`duckdb_apply_batch_max_bytes`** (global, dynamic, default 1G, 0 to 64G;
+0 = no cap). The limits above count transactions and rows; this one bounds
+the estimated memory of a batch, which matters with wide rows (large TEXT
+or JSON values). A batch is committed before it would pass the cap, and a
+larger transaction is applied in pieces of about this size. Plan mysqld's
+memory as the buffer pool + `duckdb_memory_limit` + twice this cap.
+`duckdb_apply_batch_memory_max` shows the largest batch so far,
+`duckdb_apply_batches_closed_by_bytes` how often the cap closed one.
+
+```sql
+SET GLOBAL duckdb_apply_batch_max_bytes = 256 * 1024 * 1024;
+SHOW GLOBAL STATUS LIKE 'duckdb_apply_batch%';
+SET GLOBAL duckdb_apply_batch_max_bytes = DEFAULT;
+```
+
 **`duckdb_apply_gap_action`** (global, dynamic, default STOP). When binary
 logs the applier still needed were purged (purged while the applier was off,
 server down too long, short `binlog_expire_logs_seconds`; a running applier
@@ -1748,8 +1763,9 @@ Counters restart at 0 when the server starts.
 | `duckdb_apply_refresh_queue` | Refreshes after DDL queued or running on the refresh worker. | 0 |
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds`. | small numbers when caught up |
 | `duckdb_apply_batch_scale` | Factor of the batch size limits: 1 when caught up, doubling after each batch while behind, up to 16. | 1 |
-| `duckdb_apply_out_of_memory_retries` | Batch commits retried because DuckDB ran out of memory (the applier waits, state `waiting for DuckDB memory`, instead of stopping). | 0; growing: raise `duckdb_memory_limit` |
-| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch since the applier started; two can be in memory at once (one filling, one committing). | well below `duckdb_memory_limit` |
+| `duckdb_apply_out_of_memory_retries` | Batch commits, and large transactions applied in pieces, retried because DuckDB ran out of memory (the applier waits, state `waiting for DuckDB memory`, instead of stopping). | 0; growing: raise `duckdb_memory_limit` |
+| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch since the applier started; two can be in memory at once (one filling, one committing). At most about `duckdb_apply_batch_max_bytes`. | well below `duckdb_memory_limit` |
+| `duckdb_apply_batches_closed_by_bytes` | Batches and pieces closed by `duckdb_apply_batch_max_bytes`. | 0 or slow growth; fast growth: wide rows, check memory |
 | `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | Where the applier's time goes, in microseconds: reading and decoding, writing batches in DuckDB, DuckDB commits, its own changes in place. | commit grows fastest under load |
 | `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer thread (a batch is committed while the next is read). | grows during a catch-up |
 | `duckdb_apply_time_refresh_worker_us` | Time of the refresh worker's reloads. | grows with DDL |

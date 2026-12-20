@@ -411,11 +411,17 @@ panels += [
         target(f"sum({rate('duckdb_apply_large_transactions')})", "large transactions"),
         target(f"sum({rate('duckdb_apply_pieces')})", "pieces"),
         target(f"sum({rate('duckdb_apply_out_of_memory_retries')})",
-               "commits retried (out of memory)")],
+               "commits retried (out of memory)"),
+        target(f"sum({rate('duckdb_apply_batches_closed_by_bytes')})",
+               "closed by the byte cap")],
         16, y, w=8, unit="ops",
         desc="One DuckDB commit per batch; large transactions are applied "
-             "in pieces (duckdb_apply_batch_max_rows); a commit that ran out "
-             "of DuckDB memory is retried (duckdb_apply_out_of_memory_retries)."),
+             "in pieces (duckdb_apply_batch_max_rows, "
+             "duckdb_apply_batch_max_bytes); a commit or a large transaction "
+             "that ran out of DuckDB memory is retried "
+             "(duckdb_apply_out_of_memory_retries); batches and pieces closed "
+             "by duckdb_apply_batch_max_bytes "
+             "(duckdb_apply_batches_closed_by_bytes)."),
 ]
 y += 8
 panels += [
@@ -562,6 +568,16 @@ panels += [
              "checkpoint (seconds of applier pause each). Far above the "
              "threshold for long: checkpoints skipped while long queries "
              "or loads keep DuckDB transactions open."),
+    timeseries("Applier batch memory", [
+        target(gs("duckdb_apply_batch_memory_max"), "largest batch"),
+        target(gv("duckdb_apply_batch_max_bytes"),
+               "cap (duckdb_apply_batch_max_bytes)")],
+        12, y, unit="bytes",
+        desc="duckdb_apply_batch_memory_max: estimated bytes of the largest "
+             "batch since the applier started, against "
+             "duckdb_apply_batch_max_bytes (0: no cap). Two batches can be "
+             "in memory at once (one read, one committed): plan mysqld's "
+             "memory as buffer pool + duckdb_memory_limit + twice the cap."),
 ]
 y += 8
 
@@ -622,6 +638,7 @@ cfg = [("Memory limit", "duckdb_memory_limit", "bytes"),
        ("Batch max trx", "duckdb_apply_batch_max_trx", "short"),
        ("Batch max rows", "duckdb_apply_batch_max_rows", "short"),
        ("Batch max delay", "duckdb_apply_batch_max_delay_ms", "ms"),
+       ("Batch max bytes", "duckdb_apply_batch_max_bytes", "bytes"),
        ("Offload min rows", "duckdb_offload_min_rows", "short"),
        ("Wait timeout", "duckdb_offload_wait_timeout_ms", "ms")]
 for i, (title, var, unit) in enumerate(cfg):
