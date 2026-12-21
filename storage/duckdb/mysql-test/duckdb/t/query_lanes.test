@@ -190,12 +190,14 @@ SELECT VARIABLE_VALUE - @miss0 AS ps_misses FROM performance_schema.global_statu
 --echo # The history is counted in bytes
 SELECT VARIABLE_VALUE > 0 AS has_entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
 SELECT VARIABLE_VALUE > 0 AS has_bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
---echo # 300 bytes: room for one shape, the most recent; lowering trims at once
+--echo # 300 bytes: room for one or two shapes (the bucket array counts too, and
+--echo # its size depends on the shapes seen before); lowering trims at once and
+--echo # keeps the most recent
 SET GLOBAL duckdb_lane_history_size = 300;
-SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE BETWEEN 1 AND 2 AS kept FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
 SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
 SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 2;
-SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE BETWEEN 1 AND 2 AS kept FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
 SELECT VARIABLE_VALUE <= 300 AS within_limit FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
 SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 1;
 SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason

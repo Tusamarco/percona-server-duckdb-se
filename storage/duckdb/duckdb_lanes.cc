@@ -90,23 +90,22 @@ std::atomic<unsigned long long> g_entries{0};
 constexpr double kNewRunWeight = 0.3;
 
 // Under g_mutex. Drops the least recently used shapes until the history
-// fits in `limit` bytes.
+// fits in `limit` bytes. The bytes include the index's bucket array: when it
+// is sized for many more shapes than are left (after a lowered limit, or on
+// a server that saw many shapes), we shrink it first. Evicting shapes to pay
+// for empty buckets would empty the history, the most recent shape included.
 void trim(unsigned long long limit) {
-  for (int pass = 0; pass < 2; pass++) {
-    while (g_bytes > limit && !g_lru.empty()) {
-      g_index.erase(g_lru.back().key);
-      g_lru.pop_back();
+  while (g_bytes > limit) {
+    if (g_index.bucket_count() > 2 * g_index.size() + 16) {
+      g_index.rehash(0);
+      if (g_bytes <= limit) break;
     }
-    // A lowered limit leaves the bucket array sized for more shapes:
-    // shrink it (not in steady state, where buckets follow the shapes);
-    // with no shape left, release it.
-    if (g_bytes <= limit) break;
     if (g_lru.empty()) {
       decltype(g_index)().swap(g_index);  // a new map allocates nothing
       break;
     }
-    if (g_index.bucket_count() <= 2 * g_index.size() + 16) break;
-    g_index.rehash(0);
+    g_index.erase(g_lru.back().key);
+    g_lru.pop_back();
   }
   g_entries = g_lru.size();
 }

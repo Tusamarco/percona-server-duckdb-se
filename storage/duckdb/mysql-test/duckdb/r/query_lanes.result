@@ -179,10 +179,12 @@ has_entries
 SELECT VARIABLE_VALUE > 0 AS has_bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
 has_bytes
 1
-# 300 bytes: room for one shape, the most recent; lowering trims at once
+# 300 bytes: room for one or two shapes (the bucket array counts too, and
+# its size depends on the shapes seen before); lowering trims at once and
+# keeps the most recent
 SET GLOBAL duckdb_lane_history_size = 300;
-SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
-entries
+SELECT VARIABLE_VALUE BETWEEN 1 AND 2 AS kept FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+kept
 1
 SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
 SUM(v)
@@ -190,8 +192,8 @@ SUM(v)
 SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 2;
 MAX(v)
 40
-SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
-entries
+SELECT VARIABLE_VALUE BETWEEN 1 AND 2 AS kept FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+kept
 1
 SELECT VARIABLE_VALUE <= 300 AS within_limit FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
 within_limit
