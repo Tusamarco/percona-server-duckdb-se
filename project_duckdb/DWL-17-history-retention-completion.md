@@ -34,6 +34,14 @@ personal data in the copy.
    guidance in the operations guide.
 4. Retention policies (optional): archived rows older than N days removed
    automatically, by table attribute.
+5. From the comparison with other implementations (2026-12-21):
+   point-in-time reads and the history of every row change, not only of
+   purged rows (DBTrail offers `AS OF`, row history and undo SQL). Design
+   note first: every version of a row in the history copy (for example
+   valid-from and valid-to columns set by the applier), the `AS OF`
+   syntax without core changes (a session variable or a hint, as
+   `duckdb_history_scope`), privileges as FULL scope, and the cost in
+   file size and apply time measured before deciding.
 
 ## Dependent Tasks
 
@@ -61,3 +69,7 @@ To write when the work starts (design note for Marco's review first).
 
 - Whether a separate history name is worth a design at all.
 - Automatic retention policies: in GA or later.
+- From the comparison (2026-12-21), for Marco: history tables with
+  `sync_binlog` other than 1 are only warned about today, while the copy
+  holds the only copy of purged rows. Refuse `SECONDARY_LOAD` of a history
+  table (and warn at startup), or keep the warning?

@@ -34,6 +34,14 @@ apart (to test).
 5. Container image: full build checked on the build machine; image
    published with tags per version and commit.
 
+From the comparison with other implementations (2026-12-21):
+
+6. Packages for every server we support (DWL#16), not only Percona Server
+   9.7 (MariaDB's engine is packaged for MariaDB 11.4 to 13.2).
+7. A beta program: early users running DUCKDB_SE on real workloads, with
+   a channel for feedback and their refusal reasons (DWL#20 requirement
+   1); AliSQL and DBTrail have production users, we have none yet.
+
 ## Dependent Tasks
 
 - DWL#1 (build), DWL#16 (target release).
