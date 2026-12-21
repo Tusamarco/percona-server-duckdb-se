@@ -123,6 +123,24 @@ class TableChanges {
   unsigned long long m_input_rows{0};
 };
 
+/**
+  Estimated heap bytes of one decoded row (DWL#12 step 6): the values and
+  the strings they own (libstdc++ keeps up to 15 bytes inside the string).
+  The same estimate as duckdb_apply_batch_memory_max.
+*/
+inline unsigned long long row_memory(const Row &row) {
+  unsigned long long b = row.capacity() * sizeof(Value);
+  for (const Value &v : row) {
+    if (v.s.capacity() > 15) b += v.s.capacity() + 1;
+    if (v.w.capacity() > 15) b += v.w.capacity() + 1;
+  }
+  return b;
+}
+
+/** Estimated bytes of one change besides its rows: the KeyChange, its map
+    node and its key text (DWL#12 step 6). */
+constexpr unsigned long long kChangeMemory = sizeof(KeyChange) + 64;
+
 }  // namespace duckdb_se
 
 #endif  // STORAGE_DUCKDB_DUCKDB_CHANGES_H_

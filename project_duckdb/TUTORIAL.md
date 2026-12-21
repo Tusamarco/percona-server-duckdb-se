@@ -13,8 +13,8 @@ variables of step 0; SQL blocks are pasted into the client opened with
 `m tut` (step 2.5). Each SQL block sets the session variables it needs, so
 the blocks can also be run alone.
 
-For the design and the details behind each step: `HOWTO.md` (reference),
-`duckdb-secondary-engine-design.md`, the worklogs `DWL-0*.md`.
+For the details behind each step: the [reference manual](https://tusamarco.github.io/percona-server-duckdb-se/); for the
+design: `duckdb-secondary-engine-design.md` and the worklogs `DWL-*.md`.
 
 Contents:
 
@@ -42,9 +42,9 @@ Contents:
 Set them once in each shell you use (change the paths to yours):
 
 ```bash
-export SRC=/opt/mysql_source/percona-server              # source tree, branch 9.7-duckdb
-export BUILD=/opt/mysql_source/percona-server-9.7-build  # build directory
-export BASE=/opt/duckdb_tutorial                         # the tutorial server
+export SRC=$HOME/src/percona-server              # source tree, branch duckdb-beta
+export BUILD=$HOME/src/percona-server-build      # build directory
+export BASE=$HOME/duckdb_tutorial                # the tutorial server
 m() { "$BUILD/runtime_output_directory/mysql" -S "$BASE/mysql.sock" -uroot "$@"; }
 ```
 
@@ -105,7 +105,7 @@ cmake --build . --target duckdb duckdb_apply-t -j "$(nproc)"
 ```bash
 cd "$BUILD"
 ls -l plugin_output_directory/ha_duckdb.so            # the plugin library
-./runtime_output_directory/duckdb_apply-t | tail -1   # [  PASSED  ] 51 tests.
+./runtime_output_directory/duckdb_apply-t | tail -1   # [  PASSED  ] 54 tests.
 ```
 
 The test suite (optional, long): see `storage/duckdb/mysql-test/duckdb/README.md`.
@@ -963,8 +963,7 @@ build, 2026-12-08). Text keys roll up by the collation (`'b'` and `'B'`
 are one group under `_ci`, one spelling shown, as for GROUP BY).
 
 Over a join, an ENUM key of a ROLLUP needs an ORDER BY that names it:
-MySQL's own order of such rows depends on its plan (HOWTO, "WITH ROLLUP
-and GROUPING()").
+MySQL's own order of such rows depends on its plan ([SQL support](https://tusamarco.github.io/percona-server-duckdb-se/using/sql-support/)).
 
 `CUBE(...)` and `GROUPING SETS (...)`: MySQL 9.7 runs them only in a
 secondary engine (error 6033 "not supported" on InnoDB); they run in
@@ -1387,7 +1386,7 @@ From here the history can come back: create the table again with the same
 structure and run `SECONDARY_LOAD` (it reattaches the archived rows), or
 give it to a table with another name with
 `SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "adopt_history_from": "tut.old_h"}'`
-(HOWTO section 5).
+([Detach and reattach](https://tusamarco.github.io/percona-server-duckdb-se/using/detach-reattach/)).
 
 **Delete the history for good** (after the DROP):
 
@@ -1460,31 +1459,78 @@ Memory DuckDB may use. Changes apply at once.
 SET GLOBAL duckdb_memory_limit = 4 * 1024 * 1024 * 1024;
 ```
 
-**`duckdb_threads`** (global, dynamic, mandatory, 1 to the number of
-cores). DuckDB's own worker threads for one query.
+**`duckdb_threads`** (global, dynamic, mandatory, 1 to the CPUs
+available; above them in the configuration file: lowered at startup). DuckDB's own worker threads for one query.
 
 ```sql
 SET GLOBAL duckdb_threads = 4;
 ```
 
-**`duckdb_executor_threads`** (global, dynamic, default 0 = one per core).
+The CPUs available are counted at startup: the smaller of the CPU affinity
+(`taskset`, cpusets) and the cgroup CPU quota (`docker --cpus`, Kubernetes
+CPU limits), so in a container the plugin sizes itself for the CPUs it
+may use, not the host's. A `duckdb_threads` or `duckdb_executor_threads`
+in the configuration file above that count is lowered at startup, so the
+value in use no longer matches the file; the error log explains it in
+warnings starting with `duckdb_threads LOWERED` (what, why, why not an
+error, how to remove the warning). `SET GLOBAL` above the count is refused.
+The error log shows the count and what it sized:
+
+```sql
+SELECT DATA FROM performance_schema.error_log
+WHERE DATA LIKE '%CPUs available%' ORDER BY LOGGED DESC LIMIT 1;
+```
+
+**`duckdb_checkpoint_threshold`** (global, dynamic, default 256M, 1M to
+64G). When DuckDB's WAL (`repository.duckdb.wal`) has grown past it, the
+next commit writes the changes into `repository.duckdb` and empties the
+WAL: a checkpoint, which costs seconds and stops the applier while it
+runs. DuckDB's own default, 16M, made the applier checkpoint every few
+seconds under heavy writes; 256M halved its commit time (measured
+2026-12-19). A larger value holds more changes in DuckDB's memory and
+makes a restart after a crash longer: keep it at most about an eighth of
+`duckdb_memory_limit`. `duckdb_wal_bytes` shows the WAL now.
+
+```sql
+SET GLOBAL duckdb_checkpoint_threshold = 256 * 1024 * 1024;
+SHOW GLOBAL STATUS LIKE 'duckdb_wal_bytes';
+```
+
+**`duckdb_executor_threads`** (global, dynamic, default 0 = one per CPU
+available).
 Threads that run DuckDB calls (loads, queries, applier commits): at most
 this many DuckDB operations at the same time; others wait in a queue
-(`duckdb_executor_queue_length`). Above the number of cores: lowered with a
-warning at startup, refused by `SET GLOBAL`.
+(`duckdb_executor_queue_length`). Above the CPUs available: lowered at
+startup with `duckdb_executor_threads LOWERED` warnings, refused by `SET GLOBAL`.
 
 **`duckdb_executor_stack_size`** (global, my.cnf only, default 8M, 2M to
 64M). Stack of those threads.
 
 **`duckdb_max_concurrent_queries`** (global, dynamic, default 0 =
-max(2, cores / 4)). Offloaded queries that compute in DuckDB at the same
-time; the others wait for a slot (SHOW PROCESSLIST: `Waiting for a DuckDB
-query slot`; `duckdb_query_slot_waits`). KILL QUERY and
-`max_execution_time` end the wait; EXPLAIN takes no slot.
+max(2, CPUs available / 4)). Offloaded queries that compute in DuckDB at the same
+time; the others wait (SHOW PROCESSLIST: `Waiting to run in DuckDB: ...`;
+`duckdb_query_waits`). KILL QUERY and `max_execution_time` end the wait;
+EXPLAIN is not counted.
+
+**Lanes** (since 2026-12-18): `duckdb_short_queries_reserved` (global,
+dynamic, default 1) of those are kept for short queries, so that a
+short query does not wait behind heavy ones. A statement is short when its
+earlier runs (same shape: values replaced by `?`) took less than
+`duckdb_short_query_time` (500 ms) on average; a first run is short when
+the cost of its InnoDB plan is below `duckdb_short_query_cost` (0, the
+default: not used), else heavy. `duckdb_query_lane` (AUTO, SHORT, HEAVY;
+session, also a hint) chooses the lane by hand. The optimizer trace shows
+the lane and why.
 
 ```sql
 SHOW GLOBAL VARIABLES LIKE 'duckdb_max_concurrent_queries';
-SHOW GLOBAL STATUS LIKE 'duckdb_quer%';   -- duckdb_queries_running, duckdb_query_slot_waits, _wait_us
+SHOW GLOBAL VARIABLES LIKE 'duckdb_short%';
+SHOW GLOBAL STATUS LIKE 'duckdb_quer%';   -- running and waits, per lane too
+SET SESSION optimizer_trace = 'enabled=on';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) SET_VAR(duckdb_query_lane = SHORT) */
+       status, COUNT(*) FROM orders GROUP BY status ORDER BY status;
+SELECT JSON_EXTRACT(TRACE, '$**.duckdb_lane') FROM information_schema.OPTIMIZER_TRACE;
+SET SESSION optimizer_trace = 'enabled=off';
 ```
 
 **`duckdb_tmp_path`** (global, my.cnf only, default empty =
@@ -1508,6 +1554,21 @@ transaction.
 
 ```sql
 SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;     -- fresher, more commits
+```
+
+**`duckdb_apply_batch_max_bytes`** (global, dynamic, default 1G, 0 to 64G;
+0 = no cap). The limits above count transactions and rows; this one bounds
+the estimated memory of a batch, which matters with wide rows (large TEXT
+or JSON values). A batch is committed before it would pass the cap, and a
+larger transaction is applied in pieces of about this size. Plan mysqld's
+memory as the buffer pool + `duckdb_memory_limit` + twice this cap.
+`duckdb_apply_batch_memory_max` shows the largest batch so far,
+`duckdb_apply_batches_closed_by_bytes` how often the cap closed one.
+
+```sql
+SET GLOBAL duckdb_apply_batch_max_bytes = 256 * 1024 * 1024;
+SHOW GLOBAL STATUS LIKE 'duckdb_apply_batch%';
+SET GLOBAL duckdb_apply_batch_max_bytes = DEFAULT;
 ```
 
 **`duckdb_apply_gap_action`** (global, dynamic, default STOP). When binary
@@ -1690,8 +1751,10 @@ Counters restart at 0 when the server starts.
 | `duckdb_executor_queue_length` | Calls waiting for a thread. | 0; often above 0: raise `duckdb_executor_threads` |
 | `duckdb_executor_tasks` | Calls run since start. | grows |
 | `duckdb_executor_queue_waits` / `duckdb_executor_queue_wait_us` | Calls that waited more than 1 ms for an executor thread, and their total wait. | low |
-| `duckdb_queries_running` | Offloaded queries holding a query slot now. | up to `duckdb_max_concurrent_queries` |
-| `duckdb_query_slot_waits` / `duckdb_query_slot_wait_us` | Queries that waited for a slot, and their total wait. | low |
+| `duckdb_queries_running` | Offloaded queries running now; `_short` / `_heavy` per lane. | up to `duckdb_max_concurrent_queries` |
+| `duckdb_queries_short` / `duckdb_queries_heavy` | Offloaded queries admitted in each lane. | grow |
+| `duckdb_query_waits` / `duckdb_query_wait_us` | Queries that waited to run, and their total wait; `_short` / `_heavy` per lane. | low; short-lane waits: raise `duckdb_short_queries_reserved` |
+| `duckdb_lane_history_hits` / `_misses` / `_entries` / `_bytes` | Lanes chosen from earlier runs of the same shape, shapes not seen before, shapes kept, their bytes (`duckdb_lane_history_size`, 1 MB). | hits grow with repeated reports |
 
 ### Applier
 
@@ -1715,7 +1778,9 @@ Counters restart at 0 when the server starts.
 | `duckdb_apply_refresh_queue` | Refreshes after DDL queued or running on the refresh worker. | 0 |
 | `duckdb_apply_last_batch` | The last committed batch: `transactions,rows,milliseconds`. | small numbers when caught up |
 | `duckdb_apply_batch_scale` | Factor of the batch size limits: 1 when caught up, doubling after each batch while behind, up to 16. | 1 |
-| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch since the applier started; two can be in memory at once (one filling, one committing). | well below `duckdb_memory_limit` |
+| `duckdb_apply_out_of_memory_retries` | Batch commits, and large transactions applied in pieces, retried because DuckDB ran out of memory (the applier waits, state `waiting for DuckDB memory`, instead of stopping). | 0; growing: raise `duckdb_memory_limit` |
+| `duckdb_apply_batch_memory_max` | Estimated bytes of the largest batch since the applier started; two can be in memory at once (one filling, one committing). At most about `duckdb_apply_batch_max_bytes`. | well below `duckdb_memory_limit` |
+| `duckdb_apply_batches_closed_by_bytes` | Batches and pieces closed by `duckdb_apply_batch_max_bytes`. | 0 or slow growth; fast growth: wide rows, check memory |
 | `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | Where the applier's time goes, in microseconds: reading and decoding, writing batches in DuckDB, DuckDB commits, its own changes in place. | commit grows fastest under load |
 | `duckdb_apply_time_wait_commit_us` | Time the reader waited for the committer thread (a batch is committed while the next is read). | grows during a catch-up |
 | `duckdb_apply_time_refresh_worker_us` | Time of the refresh worker's reloads. | grows with DDL |
@@ -1736,13 +1801,15 @@ SHOW GLOBAL STATUS LIKE 'duckdb_applied%';
 | `duckdb_offload_explained` | EXPLAIN of statements that would run in DuckDB. | |
 | `duckdb_offload_waits` / `duckdb_offload_wait_timeouts` | Waits for the connection's last commit (`duckdb_offload_wait_applied`), and those that reached `duckdb_offload_wait_timeout_ms` (the query ran on InnoDB). | timeouts near 0; growing: the applier is behind |
 | `duckdb_offload_decimal_reruns` | Runs again with fewer decimals (`duckdb_decimal_overflow = ROUND`). | |
+| `duckdb_offload_out_of_memory` | Statements DuckDB could not run for lack of memory (reason `out_of_memory`; InnoDB answers with `ON`). | 0; growing: raise `duckdb_memory_limit` or run fewer heavy queries at once |
 | `duckdb_offload_time_us` | Total time in DuckDB of the queries it ran, in microseconds. Divide by `duckdb_offload_queries` for the average. | grows with offloaded queries |
 | `duckdb_version` | Plugin version, git commit of the build (`-dirty`: uncommitted changes) and DuckDB version. Check it after a rebuild. | `0.1 (commit ..., DuckDB v2.0.1)` |
 | `duckdb_apply_lag_seconds` | How far DuckDB is behind: age of the oldest commit not yet applied. | 0, or below 1-2 s under load |
 | `duckdb_apply_lag_bytes` | The same in binary log bytes, across files. | near 0 |
-| `duckdb_apply_reader_state_code` | Applier state as a number (0 idle ... 5 error, 6 stopped). | 0 to 3; 5 is an alert |
+| `duckdb_apply_reader_state_code` | Applier state as a number (0 idle ... 5 error, 6 stopped, 7 waiting for DuckDB memory). | 0 to 3; 5 is an alert, 7 a warning |
 | `duckdb_memory_used_bytes` | DuckDB memory in use (sampled every ~5 s). | below `duckdb_memory_limit` |
 | `duckdb_temp_spill_bytes` | Data DuckDB moved to disk for lack of memory. | 0; growing: raise the memory limit |
+| `duckdb_wal_bytes` | Size of DuckDB's WAL now; drops to 0 at each checkpoint. | up to about `duckdb_checkpoint_threshold`; far above it for long: checkpoints skipped (long queries or loads) |
 | `duckdb_offload_refused` | Queries the plugin refused (they ran on InnoDB, or failed with FORCED). | |
 | `duckdb_offload_last_refusal` | Reason of the last refusal (section 12.3). | |
 | `duckdb_guard_forced` | Statements on history tables under FULL sent to DuckDB only. | |
@@ -1786,7 +1853,7 @@ set ... Plugin not loaded"); `plugin-dir` or the `.so` link wrong; a
 `duckdb_*` option without `loose-` while the plugin is missing (the server
 does not start); `duckdb_encryption=ON`; a DuckLake lake of a version
 before 2026-11-25 (`catalog.ducklake`): start once with the tag
-`duckdb-ducklake-migration` to migrate it (HOWTO.md section 2).
+`duckdb-ducklake-migration` to migrate it ([Upgrading](https://tusamarco.github.io/percona-server-duckdb-se/install/upgrading/)).
 
 ### 12.2 SECONDARY_LOAD is refused
 
@@ -1884,7 +1951,7 @@ It waits for the applier, blocks writes on the table while it reads it
 (as a SECONDARY_LOAD does), and compares every column both ways. A history
 copy compares its live rows only: the archived rows have no InnoDB
 counterpart. `DIFFERENT` names the first differing keys and is a bug to
-report; the repair is a reload (HOWTO section 10). Use it after a crash or
+report; the repair is a reload ([Troubleshooting](https://tusamarco.github.io/percona-server-duckdb-se/operations/troubleshooting/)). Use it after a crash or
 any doubt.
 
 ### 12.7 More detail
@@ -1901,7 +1968,7 @@ any doubt.
 Load copies on a replica with `SET sql_log_bin = 0` (and `super_read_only =
 OFF` for the operation), grant `DUCKDB_HISTORY_READER` the same way: these
 statements are written to the binary log by the server and would otherwise
-be errant GTIDs. Read `HOWTO.md` section 2, "Replicas", before using a
+be errant GTIDs. Read [Replicas](https://tusamarco.github.io/percona-server-duckdb-se/config/replicas/) before using a
 replica.
 
 ---

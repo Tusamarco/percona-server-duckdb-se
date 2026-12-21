@@ -74,6 +74,7 @@
 #include "storage/duckdb/duckdb_guard.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_lake.h"
+#include "storage/duckdb/duckdb_lanes.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_mysql_functions.h"  // warnings
@@ -122,6 +123,7 @@ bool g_observer_registered = false;
 int close_connection(handlerton *, THD *thd) {
   guard_forget(thd);
   try {
+    forget_innodb_cost(thd);
     std::lock_guard<std::mutex> guard(g_commit_mutex);
     g_last_commit.erase(thd->thread_id());
   } catch (...) {
@@ -164,6 +166,7 @@ std::atomic<unsigned long long> g_explained{0};
 std::atomic<unsigned long long> g_waits{0};
 std::atomic<unsigned long long> g_wait_timeouts{0};
 std::atomic<unsigned long long> g_decimal_reruns{0};
+std::atomic<unsigned long long> g_out_of_memory{0};  // DWL#12 step 3
 // Time in DuckDB of the statements counted in g_offloaded (execution and
 // fetch, plus a first run during optimization), in microseconds.
 std::atomic<unsigned long long> g_offload_time_us{0};
@@ -183,6 +186,14 @@ std::string g_last_refusal;
 class OffloadContext : public Secondary_engine_execution_context {
  public:
   ~OffloadContext() override {
+    // The time this statement held its place, for the lane of the next
+    // statement of the same shape (DWL#12); only when it ran in DuckDB.
+    if (slot && executed && lane.has_key) {
+      try {
+        lane_history_record(lane.key, slot->held_ms());
+      } catch (...) {
+      }
+    }
     restore_optimizer_switch();
     if (duck_conn_known) warnings_clear(duck_conn);  // never handed over
     if (!con) return;
@@ -211,9 +222,10 @@ class OffloadContext : public Secondary_engine_execution_context {
   idx_t duck_conn{0};
   bool duck_conn_known{false};
   std::unique_ptr<Lake::Connection> con;
-  // A slot of duckdb_max_concurrent_queries, held until the statement ends
-  // (destroyed after the DuckDB result above is released).
+  // Admitted among duckdb_max_concurrent_queries, until the statement ends
+  // (destroyed after the DuckDB result above is released), in `lane`.
   std::unique_ptr<QuerySlot> slot;
+  LaneChoice lane;
   duckdb_prepared_statement stmt{nullptr};
   // A statement with DECIMAL values declared above 38 digits ran during
   // optimization (duckdb_decimal_overflow): its materialized result, sent by
@@ -563,7 +575,32 @@ void explain_notes(THD *thd, OffloadContext *ctx) {
 // (check_secondary_engine_statement); the flag is reset for the next one.
 static void stop_killed(THD *thd) { thd->fatal_error(); }
 
+// DuckDB ran out of memory (DWL#12 step 3): what to change, and DuckDB's
+// first line (the rest of its text lists generic solutions).
+std::string out_of_memory_text(const std::string &err) {
+  g_out_of_memory++;
+  const std::string first = err.substr(0, err.find('\n')).substr(0, 160);
+  return "DuckDB ran out of memory (duckdb_memory_limit = " +
+         std::to_string(memory_limit_bytes() >> 20) +
+         " MB): raise it, or run fewer heavy queries at once "
+         "(duckdb_max_concurrent_queries, duckdb_short_queries_reserved). " +
+         first;
+}
+
+// The refusal reason of a statement DuckDB could not prepare or run.
+std::string execution_reason(const std::string &err, const char *prefix) {
+  if (is_out_of_memory_error(err))
+    return "out_of_memory: " + out_of_memory_text(err);
+  return prefix + err.substr(0, 200);
+}
+
 void report_duckdb_error(const std::string &msg) {
+  if (is_out_of_memory_error(msg)) {
+    // Rows were already sent: the statement ends with the error.
+    my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0),
+             out_of_memory_text(msg).c_str());
+    return;
+  }
   const std::string text = msg.substr(0, 400);
   if (msg.find(kDuckDBMultipleRows) != std::string::npos ||
       msg.find("More than one row returned by a subquery") !=
@@ -821,6 +858,7 @@ bool pre_prepare(THD *thd) {
       oto.add_utf8("table", big.c_str());
       oto.add("cost", thd->m_current_query_cost);
     }
+    remember_innodb_cost(thd, thd->m_current_query_cost);
     return true;
   }
   if (thd->m_current_query_cost <=
@@ -837,6 +875,9 @@ bool pre_prepare(THD *thd) {
     }
     return false;
   }
+  // The lane of the statement uses this cost (DWL#12): the plan made for
+  // DuckDB is costed as if its tables had no indexes, far too high.
+  remember_innodb_cost(thd, thd->m_current_query_cost);
   return true;
 }
 
@@ -982,7 +1023,7 @@ bool optimize(THD *thd, LEX *lex) {
     if (!ctx->con)
       reason = "duckdb_connection: " + err;
     else if (prepare_sql(&err))
-      reason = "duckdb_prepare: " + err.substr(0, 200);
+      reason = execution_reason(err, "duckdb_prepare: ");
   }
   // DECIMAL values MySQL declares above 38 digits (duckdb_decimal_overflow):
   // DuckDB computes them as DECIMAL(38, scale), exact while they fit. With
@@ -1019,9 +1060,25 @@ bool optimize(THD *thd, LEX *lex) {
   // From here DuckDB may run the statement (first run, first chunk): the
   // session shows it (stage/duckdb/running query in DuckDB).
   // At most duckdb_max_concurrent_queries statements compute in DuckDB at
-  // once: wait for a slot first (2026-11-27).
+  // once: wait to be admitted first (2026-11-27), in the statement's lane
+  // (DWL#12).
   if (reason.empty() && !lex->is_explain() && ctx->slot == nullptr) {
-    ctx->slot = QuerySlot::acquire(thd, max_concurrent_queries());
+    ctx->lane = choose_lane(thd, take_innodb_cost(thd));
+    Opt_trace_context *const trace = &thd->opt_trace;
+    if (trace->is_started()) {
+      const Opt_trace_object wrapper(trace);
+      Opt_trace_object oto(trace, "duckdb_lane");
+      oto.add_alnum("lane", ctx->lane.lane == Lane::SHORT ? "SHORT" : "HEAVY");
+      oto.add_alnum("reason", ctx->lane.reason);
+      if (ctx->lane.cost >= 0) oto.add("innodb_cost", ctx->lane.cost);
+      if (ctx->lane.history_ms >= 0)
+        oto.add("average_ms", ctx->lane.history_ms);
+    }
+    const unsigned limit = max_concurrent_queries();
+    ctx->slot = QuerySlot::acquire(
+        thd, limit,
+        QuerySlot::resolve_reserved(limit, short_queries_reserved()),
+        ctx->lane.lane);
     if (ctx->slot == nullptr) {
       // KILL QUERY / max_execution_time while waiting: the statement ends
       // here, never on InnoDB (see stop_killed).
@@ -1047,9 +1104,9 @@ bool optimize(THD *thd, LEX *lex) {
         if (out_of_range_error) return true;
         reason = kOutOfRangeReason;
       } else if (!wide || mode == DecimalOverflow::ERROR) {
-        reason = "duckdb_execution: " + err.substr(0, 200);
+        reason = execution_reason(err, "duckdb_execution: ");
       } else if (!is_decimal_overflow(run_error, err)) {
-        reason = "duckdb_execution: " + err.substr(0, 200);
+        reason = execution_reason(err, "duckdb_execution: ");
       } else if (mode == DecimalOverflow::FALLBACK) {
         reason = "decimal_overflow: a DECIMAL value exceeds DuckDB's 38 "
                  "digits (duckdb_decimal_overflow=FALLBACK): " +
@@ -1067,7 +1124,7 @@ bool optimize(THD *thd, LEX *lex) {
           if (!reason.empty()) break;
           g_decimal_reruns++;
           if (prepare_sql(&err)) {
-            reason = "duckdb_prepare: " + err.substr(0, 200);
+            reason = execution_reason(err, "duckdb_prepare: ");
           } else if (!run_first(&err)) {
             done = true;
             push_warning_printf(
@@ -1082,7 +1139,7 @@ bool optimize(THD *thd, LEX *lex) {
             if (out_of_range_error) return true;
             reason = kOutOfRangeReason;
           } else if (!is_decimal_overflow(run_error, err)) {
-            reason = "duckdb_execution: " + err.substr(0, 200);
+            reason = execution_reason(err, "duckdb_execution: ");
           }
         }
         if (!done && reason.empty())
@@ -1150,7 +1207,7 @@ bool optimize(THD *thd, LEX *lex) {
         if (thd->is_killed()) stop_killed(thd);
         return true;
       }
-      reason = "duckdb_execution: " + err.substr(0, 200);
+      reason = execution_reason(err, "duckdb_execution: ");
     }
   }
   if (!reason.empty()) {
@@ -1246,6 +1303,7 @@ OffloadStatus offload_status() {
   s.waits = g_waits;
   s.wait_timeouts = g_wait_timeouts;
   s.decimal_reruns = g_decimal_reruns;
+  s.out_of_memory = g_out_of_memory;
   s.time_us = g_offload_time_us;
   std::lock_guard<std::mutex> guard(g_reason_mutex);
   s.last_refusal = g_last_refusal;

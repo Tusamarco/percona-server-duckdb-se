@@ -17,10 +17,10 @@ refused	offloaded
 1	0
 SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal';
 Variable_name	Value
-duckdb_offload_last_refusal	duckdb_execution: Out of Memory Error: simulated (duckdb_offload_fail_first_chunk)
+duckdb_offload_last_refusal	out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = 512 MB): raise it, or run fewer heavy queries at once (duckdb_max_concurrent_queries, duckdb_short_queries_reserved). Out of Memory Error: simulated (duckdb_offload_fail_first_chunk)
 SET SESSION use_secondary_engine = FORCED;
 SELECT g, COUNT(*) FROM ee GROUP BY g ORDER BY g LIMIT 3;
-ERROR HY000: the DuckDB secondary engine cannot run this query: duckdb_execution: Out of Memory Error: simulated (duckdb_offload_fail_first_chunk)
+ERROR HY000: the DuckDB secondary engine cannot run this query: out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = 512 MB): raise it, or run fewer heavy queries at once (duckdb_max_concurrent_queries, duckdb_short_queries_reserved). Out of Memory Error: simulated (duckdb_offload_fail_first_chunk)
 SET SESSION debug = '-d,duckdb_offload_fail_first_chunk';
 # Without the error: DuckDB again
 SET SESSION use_secondary_engine = DEFAULT, secondary_engine_cost_threshold = DEFAULT;

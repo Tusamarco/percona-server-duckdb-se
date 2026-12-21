@@ -15,12 +15,14 @@ duckdb_enabled	#
 SELECT VARIABLE_NAME FROM performance_schema.global_variables
 WHERE VARIABLE_NAME LIKE 'duckdb%' ORDER BY 1;
 VARIABLE_NAME
+duckdb_apply_batch_max_bytes
 duckdb_apply_batch_max_delay_ms
 duckdb_apply_batch_max_rows
 duckdb_apply_batch_max_trx
 duckdb_apply_debug_log
 duckdb_apply_gap_action
 duckdb_apply_start_position
+duckdb_checkpoint_threshold
 duckdb_data_path
 duckdb_ddl_wait_refresh
 duckdb_ddl_wait_refresh_timeout
@@ -36,12 +38,17 @@ duckdb_history_request_wait_timeout
 duckdb_history_scope
 duckdb_history_undo
 duckdb_history_undo_max_retention_days
+duckdb_lane_history_size
 duckdb_max_concurrent_queries
 duckdb_memory_limit
 duckdb_offload_float_aggregates
 duckdb_offload_min_rows
 duckdb_offload_wait_applied
 duckdb_offload_wait_timeout_ms
+duckdb_query_lane
+duckdb_short_queries_reserved
+duckdb_short_query_cost
+duckdb_short_query_time
 duckdb_threads
 duckdb_tmp_path
 duckdb_unload_history_confirm

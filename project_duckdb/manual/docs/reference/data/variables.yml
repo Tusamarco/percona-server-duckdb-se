@@ -1,0 +1,168 @@
+# Descriptions for the generated reference (gen_reference.py).
+# Facts (scope, type, default, range) come from the code and the server.
+duckdb_apply_batch_max_bytes:
+  description: 'Estimated memory of a batch (the estimate of `duckdb_apply_batch_memory_max`):
+    a batch is committed before a transaction would take it past this size, and
+    a larger transaction is applied in pieces of about this size inside one DuckDB
+    transaction. Unlike the two limits above it does not grow while the applier
+    is behind. 0: no cap.'
+duckdb_apply_batch_max_delay_ms:
+  description: A batch is committed at most this long after its first change (bounds
+    the lag under light load). While the applier is behind, batches close on size
+    and stay open up to 16 times this delay.
+duckdb_apply_batch_max_rows:
+  description: 'The applier commits a batch after this many changed rows (behind:
+    up to 16 times, as `duckdb_apply_batch_max_trx`). A larger transaction is applied
+    in pieces of this size inside one DuckDB transaction.'
+duckdb_apply_batch_max_trx:
+  description: The applier commits a batch after this many source transactions that
+    change loaded tables. While the applier is behind, the limit doubles after each
+    batch, up to 16 times this value (`duckdb_apply_batch_scale`).
+duckdb_apply_debug_log:
+  description: 'Testing aid: one error log line per change and per table of each
+    batch, with DuckDB row counts (needs `log_error_verbosity=3`).'
+duckdb_apply_gap_action:
+  description: 'When binary logs the applier needs were purged and loaded tables
+    miss changes: stop in error state, or warn and continue at the first available
+    binary log.'
+duckdb_apply_start_position:
+  description: 'Setting it restarts the applier at the start of that binary log
+    (`FIRST`: the oldest one; `CURRENT`: the current end of the current binary log),
+    which becomes the applied position. Positions before the applied position are
+    refused (except after a binary log reset, [Troubleshooting](../operations/troubleshooting.md)).
+    A command: the variable stays empty afterwards. Not persisted.'
+duckdb_checkpoint_threshold:
+  description: 'Size of the DuckDB WAL (`repository.duckdb.wal`) at which DuckDB
+    checkpoints: it writes the changed data into `repository.duckdb` and empties
+    the WAL. Applied at once and when the lake opens. DuckDB''s own default is 16
+    MiB; why ours is 256 MiB, and what a larger value costs: "Checkpoints" below.'
+duckdb_data_path:
+  description: 'Lake directory. Empty: `<datadir>/duckdb_data`; a relative path
+    is resolved against the datadir. Must not be the datadir or inside a schema
+    directory, must not be world-writable.'
+duckdb_ddl_wait_refresh:
+  description: After a DDL on a table with a copy, the session's next statement
+    waits until the applier has refreshed the copy ([DDL](../using/ddl.md)), showing
+    the progress in SHOW PROCESSLIST and Performance Schema.
+duckdb_ddl_wait_refresh_timeout:
+  description: Longest wait of `duckdb_ddl_wait_refresh`, in seconds; 0 = until
+    the refresh is done.
+duckdb_decimal_overflow:
+  description: 'DECIMAL results MySQL declares above 38 digits are computed as DECIMAL(38,
+    scale) and the statement runs in DuckDB first; if a value does not fit: FALLBACK
+    runs it on InnoDB (FORCED: error), ROUND runs it again with fewer decimals and
+    a warning (when that helps; otherwise as FALLBACK), ERROR fails with DuckDB''s
+    error (no first run).'
+duckdb_discard_stale_copy:
+  description: 'Setting it drops a stale copy (after DROP TABLE or SECONDARY_ENGINE
+    = NULL of a history table, or a failed refresh), whether the MySQL table exists
+    or not. History copies need `duckdb_unload_history_confirm=ON`. A command: the
+    variable stays empty afterwards. Not persisted.'
+duckdb_enable:
+  description: Opens or closes the lake and starts or stops the applier. OFF behaves
+    as if the plugin were not loaded; no data is deleted.
+duckdb_encryption:
+  description: 'Not supported: ON prevents the plugin from loading.'
+duckdb_executor_stack_size:
+  description: 'Stack size of the executor threads. Each thread reserves it as address
+    space (40 threads x 64 MiB = 2.5 GiB), used memory only as needed: not part
+    of `duckdb_memory_limit`.'
+duckdb_executor_threads:
+  default_note: one thread per CPU available
+  description: 'Threads that run DuckDB calls (DuckDB never runs on connection threads).
+    An offloaded query holds one while DuckDB computes its first rows: with fewer
+    threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`).
+    Above the CPUs available: lowered at startup with five `duckdb_executor_threads
+    LOWERED` warnings ([Resources](../config/resources.md)), refused by `SET GLOBAL`.'
+  maximum: the CPUs available ([Resources](../config/resources.md))
+duckdb_grouped_spelling:
+  description: 'A grouped `_ci` or PAD SPACE string (a column in a join, an expression,
+    a column dependent on GROUP BY, MIN / MAX in a join) whose group holds values
+    equal under the collation but spelled differently (`''Paris''`, `''paris''`):
+    MySQL shows the first one it meets, which depends on its plan. ANY: DuckDB shows
+    one of them (the same value for the collation, maybe not InnoDB''s bytes). STRICT:
+    such queries run on InnoDB (under FULL scope they fail); for byte-for-byte comparisons
+    with InnoDB.'
+duckdb_history_check_only:
+  description: SECONDARY_LOAD of a history table only checks that it can take over
+    a history copy (adopt, reattach, resync) and always ends with an error giving
+    the result.
+duckdb_history_request_wait_timeout:
+  description: 'How long `duckdb_history_delete` / `duckdb_history_update` wait
+    for the binlog applier (0: no limit). Local mode: an error, nothing changed.
+    Replicated mode: the result says `request pending` (the request is in the binary
+    log; every server applies it).'
+duckdb_history_scope:
+  description: 'What queries see in history tables: live rows only, or also archived
+    rows. FULL requires `DUCKDB_HISTORY_READER` and the `duckdb_guard` plugin, and
+    always runs in DuckDB (or fails with the reason).'
+duckdb_history_undo:
+  description: 'OFF: this session''s history requests keep no undo even on a table
+    with `history_undo_days` (legal erasure); recorded in `DUCKDB_HISTORY_REQUESTS`
+    and the error log. It cannot add undo to a table without the attribute.'
+duckdb_history_undo_max_retention_days:
+  description: 'Upper limit of the `history_undo_days` attribute ([Tables](../using/tables.md)):
+    an explicit SECONDARY_LOAD above it is refused, through DDL the value is capped.'
+duckdb_lane_history_size:
+  description: 'Memory for the statement shapes whose average time is kept for the
+    lane choice (about 121 bytes each, plus malloc''s overhead: 1 MB holds about
+    8,600), the least recently used dropped first, at once when lowered. 0: none
+    kept.'
+duckdb_max_concurrent_queries:
+  default_note: max(2, CPUs available / 4)
+  description: Offloaded queries that compute in DuckDB at the same time; the others
+    wait (processlist `Waiting to run in DuckDB:...`, `duckdb_query_waits`). KILL
+    QUERY and `max_execution_time` end the wait. Bounds memory use and spills of
+    concurrent heavy queries. EXPLAIN is not counted. Split in two lanes by `duckdb_short_queries_reserved`
+    ([Troubleshooting](../operations/troubleshooting.md)).
+duckdb_memory_limit:
+  description: Memory limit of DuckDB, applied at once.
+  maximum: 18446744073709551615 (no practical limit)
+  minimum: 268435456 (256 MiB)
+duckdb_offload_float_aggregates:
+  description: 'SUM and AVG of FLOAT / DOUBLE: DuckDB adds in parallel in no fixed
+    order, so the last digits can differ from InnoDB and between runs. APPROXIMATE
+    runs them in DuckDB; REFUSE runs such queries on InnoDB (under FULL scope they
+    fail).'
+duckdb_offload_min_rows:
+  description: 'Also try a query in DuckDB when MySQL''s plan reads a loaded table
+    of at least this many rows by a full scan, full index scan or non-unique index
+    lookup, whatever its estimated cost. 0: only `secondary_engine_cost_threshold`
+    decides.'
+duckdb_offload_wait_applied:
+  description: Before a query runs in DuckDB, wait until the applier has applied
+    this connection's last commit (at most `duckdb_offload_wait_timeout_ms`, otherwise
+    InnoDB).
+duckdb_offload_wait_timeout_ms:
+  description: How long that wait lasts, in milliseconds.
+duckdb_query_lane:
+  description: 'The lane of the session''s offloaded queries: AUTO (earlier runs,
+    the InnoDB cost, else heavy), SHORT or HEAVY. Also a SET_VAR hint. No privilege
+    needed.'
+duckdb_short_queries_reserved:
+  description: 'Of `duckdb_max_concurrent_queries`, how many are kept for short
+    queries: heavy queries run in the others, short ones in any. At most `duckdb_max_concurrent_queries`
+    - 1 (no lanes when that is 1).'
+duckdb_short_query_cost:
+  description: 'First run of a shape with `use_secondary_engine = ON`: short lane
+    when the cost of the InnoDB plan is below this. 0: not used (first runs are
+    heavy).'
+duckdb_short_query_time:
+  description: 'A statement whose earlier runs of the same shape (digest and database)
+    took less than this on average runs in the short lane, the others in the heavy
+    lane. 0: earlier runs are not used.'
+duckdb_threads:
+  description: 'DuckDB worker threads, applied at once. Above the CPUs available:
+    lowered at startup with five `duckdb_threads LOWERED` warnings ([Resources](../config/resources.md)),
+    refused by `SET GLOBAL`.'
+  maximum: 'the CPUs available: the smaller of the CPU affinity and the cgroup CPU
+    quota, counted at startup ([Resources](../config/resources.md))'
+  minimum: '1'
+duckdb_tmp_path:
+  description: 'Directory of DuckDB''s temporary data (spills). Empty: `<duckdb_data_path>/tmp`;
+    a relative path is resolved against the datadir. Must not be the datadir or
+    inside a schema directory, must not be world-writable. Leftover `duckdb_temp_*`
+    files are removed at startup.'
+duckdb_unload_history_confirm:
+  description: Allows SECONDARY_UNLOAD of a history table and `duckdb_discard_stale_copy`
+    of a history copy (archived rows are deleted).

@@ -1,0 +1,225 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# Lanes (DWL#12, 2026-12-18): of duckdb_max_concurrent_queries, some are
+# kept for short queries (duckdb_short_queries_reserved, default 1). Heavy
+# queries wait when the heavy lane is full; a short query still runs. The
+# lane comes from duckdb_query_lane (also a SET_VAR hint), else from the
+# average time of earlier runs of the same statement shape (digest:
+# values replaced), else from the InnoDB plan cost (ON only,
+# duckdb_short_query_cost), else heavy.
+--source include/have_debug_sync.inc
+--source include/count_sessions.inc
+--source ../include/have_duckdb.inc
+CREATE TABLE ql (id INT PRIMARY KEY, g INT, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO ql VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30), (4, 2, 40);
+ALTER TABLE ql SECONDARY_LOAD;
+SET @old_max = @@GLOBAL.duckdb_max_concurrent_queries;
+SET @old_reserved = @@GLOBAL.duckdb_short_queries_reserved;
+SET @old_time = @@GLOBAL.duckdb_short_query_time;
+SET @old_cost = @@GLOBAL.duckdb_short_query_cost;
+SET @old_size = @@GLOBAL.duckdb_lane_history_size;
+
+--echo # Variables and defaults
+SELECT @@GLOBAL.duckdb_short_query_time, @@GLOBAL.duckdb_short_query_cost,
+       @@GLOBAL.duckdb_short_queries_reserved, @@GLOBAL.duckdb_lane_history_size,
+       @@SESSION.duckdb_query_lane;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION duckdb_query_lane = 'FAST';
+
+--echo # 4 at once, 2 kept for short queries: at most 2 heavy queries
+SET GLOBAL duckdb_max_concurrent_queries = 4;
+SET GLOBAL duckdb_short_queries_reserved = 2;
+
+--connect (h1, localhost, root,,)
+--connect (h2, localhost, root,,)
+--connect (h3, localhost, root,,)
+--connect (s1, localhost, root,,)
+
+--connection default
+SELECT VARIABLE_VALUE INTO @hw0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits_heavy';
+SELECT VARIABLE_VALUE INTO @sw0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits_short';
+
+--echo # h1 and h2 (HEAVY) fill the heavy lane and stay there
+--connection h1
+SET DEBUG_SYNC = 'duckdb_query_slot_acquired SIGNAL h1_in WAIT_FOR h1_go';
+SET SESSION use_secondary_engine = FORCED, duckdb_query_lane = HEAVY;
+--send SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR h1_in';
+--connection h2
+SET DEBUG_SYNC = 'duckdb_query_slot_acquired SIGNAL h2_in WAIT_FOR h2_go';
+SET SESSION use_secondary_engine = FORCED, duckdb_query_lane = HEAVY;
+--send SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR h2_in';
+SELECT VARIABLE_VALUE AS running_heavy FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_queries_running_heavy';
+
+--echo # h3 (HEAVY) waits in the heavy lane, visibly
+--connection h3
+let $h3_id= `SELECT CONNECTION_ID()`;
+SET SESSION use_secondary_engine = FORCED, duckdb_query_lane = HEAVY;
+--send SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g
+--connection default
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHERE ID = $h3_id AND STATE = 'waiting to run in DuckDB (heavy lane)';
+--source include/wait_condition.inc
+--disable_warnings
+--replace_result $h3_id H3_ID
+--eval SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = $h3_id
+--enable_warnings
+
+--echo # a short query (SET_VAR hint) runs at once, past the waiting heavy one
+--connection s1
+SET SESSION use_secondary_engine = FORCED;
+SELECT /*+ SET_VAR(duckdb_query_lane = SHORT) */ g, SUM(v) FROM ql GROUP BY g ORDER BY g;
+
+--echo # h1 ends: h3 takes its place in the heavy lane
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL h1_go';
+--connection h1
+--reap
+--connection h3
+--reap
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL h2_go';
+--connection h2
+--reap
+--connection default
+SET DEBUG_SYNC = 'RESET';
+SELECT VARIABLE_VALUE - @hw0 AS heavy_waits FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits_heavy';
+SELECT VARIABLE_VALUE - @sw0 AS short_waits FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits_short';
+
+--echo # duckdb_short_queries_reserved = 3 of 4: one heavy query at a time
+SET GLOBAL duckdb_short_queries_reserved = 3;
+--connection h1
+SET DEBUG_SYNC = 'duckdb_query_slot_acquired SIGNAL h1_in WAIT_FOR h1_go';
+--send SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR h1_in';
+--connection h2
+let $h2_id= `SELECT CONNECTION_ID()`;
+--send SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g
+--connection default
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHERE ID = $h2_id AND STATE = 'waiting to run in DuckDB (heavy lane)';
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL h1_go';
+--connection h1
+--reap
+--connection h2
+--reap
+--echo # a setting above max - 1 keeps one place for heavy queries
+SET GLOBAL duckdb_short_queries_reserved = 100;
+--connection h1
+SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g;
+--connection default
+--echo # 0 is below the minimum: 1
+SET GLOBAL duckdb_short_queries_reserved = 0;
+SELECT @@GLOBAL.duckdb_short_queries_reserved;
+SET DEBUG_SYNC = 'RESET';
+--disconnect h1
+--disconnect h2
+--disconnect h3
+--disconnect s1
+
+--echo # AUTO: the first run of a shape is heavy (FORCED: no InnoDB plan),
+--echo # the next ones use its average time; other values, same shape.
+--echo # (FORCED in a hint: the session reads performance_schema too.)
+SET optimizer_trace = 'enabled=on';
+SELECT VARIABLE_VALUE INTO @hits0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_hits';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.lane')) AS lane,
+       JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+  FROM information_schema.OPTIMIZER_TRACE;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 2 AND v > 35;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.lane')) AS lane,
+       JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason,
+       JSON_EXTRACT(TRACE, '$**.duckdb_lane.average_ms') IS NOT NULL AS has_average
+  FROM information_schema.OPTIMIZER_TRACE;
+SELECT VARIABLE_VALUE - @hits0 AS hits FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_hits';
+
+--echo # duckdb_short_query_time = 0: earlier runs are not used
+SET GLOBAL duckdb_short_query_time = 0;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 15;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+  FROM information_schema.OPTIMIZER_TRACE;
+SET GLOBAL duckdb_short_query_time = 500;
+
+--echo # duckdb_query_lane wins over the history
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) SET_VAR(duckdb_query_lane = HEAVY) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.lane')) AS lane,
+       JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+  FROM information_schema.OPTIMIZER_TRACE;
+
+--echo # ON, first time seen: the InnoDB plan cost against duckdb_short_query_cost
+SET SESSION secondary_engine_cost_threshold = 0;
+SET GLOBAL duckdb_short_query_cost = 1000000000;
+SELECT MAX(v) FROM ql WHERE id > 1;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.lane')) AS lane,
+       JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason,
+       JSON_EXTRACT(TRACE, '$**.duckdb_lane.innodb_cost') IS NOT NULL AS has_cost
+  FROM information_schema.OPTIMIZER_TRACE;
+SET GLOBAL duckdb_short_query_cost = 0;
+SELECT MIN(v) FROM ql WHERE id > 1;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+  FROM information_schema.OPTIMIZER_TRACE;
+SET SESSION secondary_engine_cost_threshold = DEFAULT;
+
+--echo # Prepared statements: is there a shape?
+SELECT VARIABLE_VALUE INTO @hits0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_hits';
+SELECT VARIABLE_VALUE INTO @miss0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_misses';
+PREPARE ps FROM 'SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*) FROM ql WHERE v > ?';
+SET @a = 10;
+EXECUTE ps USING @a;
+EXECUTE ps USING @a;
+DEALLOCATE PREPARE ps;
+SELECT VARIABLE_VALUE - @hits0 AS ps_hits FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_hits';
+SELECT VARIABLE_VALUE - @miss0 AS ps_misses FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_misses';
+
+--echo # The history is counted in bytes
+SELECT VARIABLE_VALUE > 0 AS has_entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE > 0 AS has_bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+--echo # 300 bytes: room for one or two shapes (the bucket array counts too, and
+--echo # its size depends on the shapes seen before); lowering trims at once and
+--echo # keeps the most recent
+SET GLOBAL duckdb_lane_history_size = 300;
+SELECT VARIABLE_VALUE BETWEEN 1 AND 2 AS kept FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 2;
+SELECT VARIABLE_VALUE BETWEEN 1 AND 2 AS kept FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE <= 300 AS within_limit FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(v) FROM ql WHERE g = 1;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+  FROM information_schema.OPTIMIZER_TRACE;
+
+--echo # duckdb_lane_history_size = 0: nothing kept
+SET GLOBAL duckdb_lane_history_size = 0;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
+  FROM information_schema.OPTIMIZER_TRACE;
+SET optimizer_trace = 'enabled=off';
+SELECT VARIABLE_VALUE AS entries FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_entries';
+SELECT VARIABLE_VALUE AS bytes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lane_history_bytes';
+
+--echo # The stages
+SELECT NAME FROM performance_schema.setup_instruments WHERE NAME LIKE 'stage/duckdb/waiting to run%' ORDER BY NAME;
+
+SET GLOBAL duckdb_max_concurrent_queries = @old_max;
+SET GLOBAL duckdb_short_queries_reserved = @old_reserved;
+SET GLOBAL duckdb_short_query_time = @old_time;
+SET GLOBAL duckdb_short_query_cost = @old_cost;
+SET GLOBAL duckdb_lane_history_size = @old_size;
+DROP TABLE ql;
+--source include/wait_until_count_sessions.inc
+--source ../include/cleanup.inc

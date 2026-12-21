@@ -52,8 +52,11 @@ PSI_stage_info stage_wait_applier = {0, "waiting for applier",
 // its last own stage ("Creating tmp table"), 2026-11-26.
 PSI_stage_info stage_running = {0, "running query in DuckDB", 0,
                                 PSI_DOCUMENT_ME};
-PSI_stage_info stage_slot_wait = {0, "waiting for query slot", 0,
-                                  PSI_DOCUMENT_ME};
+// Waiting to be admitted (duckdb_max_concurrent_queries), per lane (DWL#12).
+PSI_stage_info stage_wait_short = {0, "waiting to run in DuckDB (short lane)",
+                                   0, PSI_DOCUMENT_ME};
+PSI_stage_info stage_wait_heavy = {0, "waiting to run in DuckDB (heavy lane)",
+                                   0, PSI_DOCUMENT_ME};
 
 struct Entry {
   std::string db, table;
@@ -161,7 +164,7 @@ std::string seconds_text(double s) {
 void register_progress_stages() {
   PSI_stage_info *stages[] = {&stage_copy_load, &stage_wait_refresh,
                               &stage_wait_applier, &stage_running,
-                              &stage_slot_wait};
+                              &stage_wait_short, &stage_wait_heavy};
   mysql_stage_register("duckdb", stages,
                        static_cast<int>(sizeof(stages) / sizeof(stages[0])));
 }
@@ -169,30 +172,73 @@ void register_progress_stages() {
 namespace {
 std::mutex g_slot_mutex;
 std::condition_variable g_slot_free;
-unsigned long g_slots_used = 0;
+unsigned long g_slots_used = 0;   // all running queries
+unsigned long g_heavy_used = 0;   // of which in the heavy lane
 std::atomic<unsigned long long> g_slot_waits{0};
 std::atomic<unsigned long long> g_slot_wait_us{0};
+std::atomic<unsigned long long> g_lane_admitted[2]{{0}, {0}};
+std::atomic<unsigned long long> g_lane_waits[2]{{0}, {0}};
+std::atomic<unsigned long long> g_lane_wait_us[2]{{0}, {0}};
+
+int lane_index(Lane lane) { return lane == Lane::HEAVY ? 1 : 0; }
+
+// Under g_slot_mutex.
+bool may_run(Lane lane, unsigned limit, unsigned reserved) {
+  if (limit == 0) return true;
+  if (g_slots_used >= limit) return false;
+  return lane != Lane::HEAVY || g_heavy_used < limit - reserved;
+}
+
+// Under g_slot_mutex.
+void admit(Lane lane) {
+  g_slots_used++;
+  if (lane == Lane::HEAVY) g_heavy_used++;
+  g_lane_admitted[lane_index(lane)]++;
+}
 }  // namespace
 
-std::unique_ptr<QuerySlot> QuerySlot::acquire(THD *thd, unsigned limit) {
+unsigned QuerySlot::resolve_reserved(unsigned limit, unsigned setting) {
+  if (limit <= 1) return 0;
+  unsigned r = setting < 1 ? 1 : setting;
+  if (r > limit - 1) r = limit - 1;
+  return r;
+}
+
+QuerySlot::QuerySlot(Lane lane) : m_lane(lane), m_start(Clock::now()) {}
+
+double QuerySlot::held_ms() const {
+  return std::chrono::duration<double, std::milli>(Clock::now() - m_start)
+      .count();
+}
+
+std::unique_ptr<QuerySlot> QuerySlot::acquire(THD *thd, unsigned limit,
+                                              unsigned reserved, Lane lane) {
   std::unique_lock<std::mutex> lk(g_slot_mutex);
-  if (limit == 0 || g_slots_used < limit) {
-    g_slots_used++;
-    return std::unique_ptr<QuerySlot>(new QuerySlot());
+  if (may_run(lane, limit, reserved)) {
+    admit(lane);
+    return std::unique_ptr<QuerySlot>(new QuerySlot(lane));
   }
   // Wait, visibly; KILL QUERY and max_execution_time stop the wait.
   const auto start = Clock::now();
   std::unique_ptr<ThreadDisplay> display;
   lk.unlock();
-  display = std::make_unique<ThreadDisplay>(thd, &stage_slot_wait);
+  display = std::make_unique<ThreadDisplay>(
+      thd, lane == Lane::HEAVY ? &stage_wait_heavy : &stage_wait_short);
   lk.lock();
   bool killed = false;
-  while (g_slots_used >= limit) {
-    char text[160];
-    snprintf(text, sizeof(text),
-             "Waiting for a DuckDB query slot (%lu of %u running, "
-             "duckdb_max_concurrent_queries)",
-             g_slots_used, limit);
+  while (!may_run(lane, limit, reserved)) {
+    char text[200];
+    if (lane == Lane::HEAVY)
+      snprintf(text, sizeof(text),
+               "Waiting to run in DuckDB: heavy lane, %lu of %u heavy "
+               "queries running (duckdb_max_concurrent_queries %u, %u kept "
+               "for short queries)",
+               g_heavy_used, limit - reserved, limit, reserved);
+    else
+      snprintf(text, sizeof(text),
+               "Waiting to run in DuckDB: short lane, %lu of %u queries "
+               "running (duckdb_max_concurrent_queries)",
+               g_slots_used, limit);
     lk.unlock();
     display->show(text, 0, 0);
     killed = thd != nullptr && thd->is_killed();
@@ -200,30 +246,48 @@ std::unique_ptr<QuerySlot> QuerySlot::acquire(THD *thd, unsigned limit) {
     if (killed) break;
     g_slot_free.wait_for(lk, std::chrono::milliseconds(100));
   }
-  g_slot_waits++;
-  g_slot_wait_us += static_cast<unsigned long long>(
+  const auto waited = static_cast<unsigned long long>(
       std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() -
                                                             start)
           .count());
+  g_slot_waits++;
+  g_slot_wait_us += waited;
+  g_lane_waits[lane_index(lane)]++;
+  g_lane_wait_us[lane_index(lane)] += waited;
   if (killed) return nullptr;
-  g_slots_used++;
+  admit(lane);
   lk.unlock();
   display.reset();  // the previous stage comes back
-  return std::unique_ptr<QuerySlot>(new QuerySlot());
+  return std::unique_ptr<QuerySlot>(new QuerySlot(lane));
 }
 
 QuerySlot::~QuerySlot() {
   std::lock_guard<std::mutex> lk(g_slot_mutex);
   if (g_slots_used > 0) g_slots_used--;
-  g_slot_free.notify_one();
+  if (m_lane == Lane::HEAVY && g_heavy_used > 0) g_heavy_used--;
+  // Both lanes may be waiting: a freed heavy place serves either lane.
+  g_slot_free.notify_all();
 }
 
 unsigned long QuerySlot::running() {
   std::lock_guard<std::mutex> lk(g_slot_mutex);
   return g_slots_used;
 }
+unsigned long QuerySlot::running(Lane lane) {
+  std::lock_guard<std::mutex> lk(g_slot_mutex);
+  return lane == Lane::HEAVY ? g_heavy_used : g_slots_used - g_heavy_used;
+}
+unsigned long long QuerySlot::admitted(Lane lane) {
+  return g_lane_admitted[lane_index(lane)].load();
+}
 unsigned long long QuerySlot::waits() { return g_slot_waits.load(); }
 unsigned long long QuerySlot::wait_us() { return g_slot_wait_us.load(); }
+unsigned long long QuerySlot::waits(Lane lane) {
+  return g_lane_waits[lane_index(lane)].load();
+}
+unsigned long long QuerySlot::wait_us(Lane lane) {
+  return g_lane_wait_us[lane_index(lane)].load();
+}
 
 struct RunningStage::Impl {
   ThreadDisplay display;

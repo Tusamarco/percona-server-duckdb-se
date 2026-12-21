@@ -160,7 +160,8 @@ After the spike (numbers below, one table per choice):
      the rows: about 1 s warm per needle, more cold), or a workload with
      many concurrent needle lookups. Choices 3 to 5 have the numbers and
      the design (opt-in attribute, the indexed filter first behind a
-     MATERIALIZED CTE) to start from.
+     MATERIALIZED CTE) to start from. Parked in DWL#26 item 3
+     (2026-12-19).
 2. **Clustering at load: to implement** (Choice 6), as a small item after
    DWL#9: a table attribute (`"duckdb_cluster_by": "<column>"`) and
    SECONDARY_LOAD (and reload, resync) writing the copy in that order. The

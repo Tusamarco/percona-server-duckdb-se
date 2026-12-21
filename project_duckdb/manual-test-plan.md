@@ -113,7 +113,7 @@ ls -la $DATADIR/duckdb_data/        # repository.duckdb  (repository.duckdb.wal)
 
 ```sql
 SHOW ENGINES;                               -- duckdb listed
-SHOW VARIABLES LIKE 'duckdb%';              -- 30 variables (on 2026-12-17)
+SHOW VARIABLES LIKE 'duckdb%';              -- 35 variables (on 2026-12-18)
 SHOW STATUS    LIKE 'duckdb%';              -- 62 on 2026-12-17: duckdb_version, duckdb_enabled=ON,
                                             -- duckdb_lake_path, executor, applier, offload and guard counters
 SELECT @@thread_stack;                      -- server default
@@ -1247,7 +1247,7 @@ mysqld --defaults-file=/path/inst_moved/my.cnf &
 
 `duckdb_lake_relocate` (for moved DuckLake lakes being migrated) was
 removed with DuckLake on 2026-12-17; migrating such a lake is done with the
-tag `duckdb-ducklake-migration` (HOWTO.md section 2).
+tag `duckdb-ducklake-migration` (manual, [Upgrading](https://tusamarco.github.io/percona-server-duckdb-se/install/upgrading/)).
 
 ## 32. Weight strings, storage (DWL#6 step A1, 2026-11-14)
 
@@ -1526,7 +1526,7 @@ MTR covers the function on small tables (`check_copy`). On the reference
 instance we check it on real copies. The function waits for the applier to
 reach the end of the binary log and blocks writes on the table for the
 whole scan, as `SECONDARY_LOAD` does: on `mill1` (about one million rows)
-writers wait for it. HOWTO.md section 10, "Check a copy against InnoDB".
+writers wait for it. Manual, [Check a copy against InnoDB](https://tusamarco.github.io/percona-server-duckdb-se/operations/troubleshooting/#check-copy).
 
 | Step | Command | Expected |
 |---|---|---|
@@ -1540,7 +1540,7 @@ writers wait for it. HOWTO.md section 10, "Check a copy against InnoDB".
 | 8 | during a refresh after DDL (section 46 step 13) | `<db>.<table>: the copy is not in use (being refreshed after a DDL): nothing to compare` |
 
 A `DIFFERENT` answer is a bug: we keep the error log line and the table,
-and report the case before repairing the copy (HOWTO.md: a classic copy with
+and report the case before repairing the copy (manual, Troubleshooting: a classic copy with
 `SECONDARY_UNLOAD` + `SECONDARY_LOAD`, a history copy with
 `SECONDARY_LOAD`).
 
@@ -1628,6 +1628,82 @@ release build under heavy writes (thebeast), with the lag curve.
 | 2 | from `src/lua`: `SB="sysbench windmills_htap/windmills_htap.lua <connection and size options>" MYSQL="mysql <options> <db>" START_CMD="<how to start mysqld>" PID_FILE=<pid file> CYCLES=<n> MIN_S=60 MAX_S=300 windmills_htap/crash_loop.sh` | each cycle logged in `LOG_DIR` (default `./crash_loop_logs`); at the end `VERDICT: PASS: <n> crashes under load, nothing lost, every copy identical to InnoDB` |
 | 3 | on a difference | the loop stops: `VERDICT: FAIL in cycle <c>: ...`, the evidence in `LOG_DIR`; we keep the instance as it is and report it |
 | 4 | after the run | a results log line: build, cycles, hours, verdict; the lag curve in DWL-10 |
+
+## 48. Lanes for short and heavy queries (DWL-12 step 2, 2026-12-18)
+
+On the reference instance with loaded tables of some size (the TPC-H
+schema of `tpch/`, or `perf/`). MTR `query_lanes` covers the mechanism
+with debug sync; here we check it with real queries and the monitoring.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SHOW GLOBAL VARIABLES LIKE 'duckdb_short%'; SHOW GLOBAL VARIABLES LIKE 'duckdb_%lane%';` | `duckdb_short_queries_reserved` 1, `duckdb_short_query_time` 500, `duckdb_short_query_cost` 0, `duckdb_lane_history_size` 1048576, `duckdb_query_lane` AUTO |
+| 2 | `SET GLOBAL duckdb_max_concurrent_queries = 4;` then in four sessions a heavy query each (`/*+ SET_VAR(duckdb_query_lane = HEAVY) */`, one that runs for seconds) | three run, one waits: `SHOW PROCESSLIST` shows `Waiting to run in DuckDB: heavy lane, 3 of 3 heavy queries running ...`; `performance_schema.processlist` the stage `waiting to run in DuckDB (heavy lane)` |
+| 3 | meanwhile a short query in a fifth session (`/*+ SET_VAR(duckdb_query_lane = SHORT) */`) | it runs at once, its time close to its time alone |
+| 4 | `SHOW GLOBAL STATUS LIKE 'duckdb_quer%';` | `duckdb_queries_running_heavy` 3, `duckdb_query_waits_heavy` grows, `duckdb_query_waits_short` does not |
+| 5 | the same report query twice with other values (AUTO), with `SET optimizer_trace = 'enabled=on'` and `SELECT JSON_EXTRACT(TRACE, '$**.duckdb_lane') FROM information_schema.OPTIMIZER_TRACE` after each | first: `HEAVY`, `first run ...` (or the InnoDB cost with ON and `duckdb_short_query_cost` set); second: the lane from `average_ms`, `duckdb_lane_history_hits` + 1 |
+| 6 | PMM: the dashboard of `monitoring/` (regenerated 2026-12-18) and its custom queries | the panels "Waiting to run", "Running queries and lanes", "Waits to run, per lane" show the two lanes |
+| 7 | TPC-H at 16 streams (`tpch/tpch_spill_check.sh`, `STREAMS=16 SOLO=1`) three times: `duckdb_short_queries_reserved` 1, 2 (half), and lanes off (`SET GLOBAL duckdb_query_lane = SHORT`: every query takes any free place, as before DWL-12; new sessions) | the short queries (Q2, Q6, Q11: under 500 ms alone) close to their solo times with 1 kept; total time compared; `duckdb_lane_history_hits` / `_misses` (the hit rate) |
+
+## 49. DuckDB out of memory (DWL-12 step 3, 2026-12-19)
+
+On the reference instance with the TPC-H schema of `tpch/` at SF10 (at a
+smaller scale the query may fit in 256 MB; below 256 MB only a debug build
+with the keyword `duckdb_small_memory_limit` accepts the limit, as MTR
+`query_out_of_memory` does). We put the limit back at the end.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SET GLOBAL duckdb_memory_limit = 256 * 1024 * 1024;` | accepted (the minimum) |
+| 2 | `SET use_secondary_engine = FORCED; SELECT l_returnflag, COUNT(DISTINCT l_comment) FROM LINEITEM GROUP BY 1;` | after some seconds `ERROR 3877 ... out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = 256 MB): raise it, or run fewer heavy queries at once (...)` followed by DuckDB's message; the server and other sessions unaffected |
+| 3 | the same with `SET use_secondary_engine = ON;` | InnoDB answers (slowly); `duckdb_offload_last_refusal` starts with `out_of_memory`; `duckdb_offload_out_of_memory` grows by one per statement |
+| 4 | while step 2 runs again in a loop in one session, sysbench (or `perf/`) writes to a loaded table in others | the applier may show `waiting for DuckDB memory (retry N ...)` in `duckdb_apply_reader_state`, never `error:`; `duckdb_apply_out_of_memory_retries` and warnings in the error log when it happens |
+| 5 | stop the loop; `SET GLOBAL duckdb_memory_limit = <the old value>;` | the applier catches up (`idle`); `DUCKDB_TABLES` lag back to 0; a count compared with use_secondary_engine OFF and FORCED is equal |
+
+## 50. Checkpoint threshold and WAL size (DWL-12 step 5, 2026-12-19)
+
+On the reference instance under a write load on loaded tables (sysbench or
+`perf/`); we put the threshold back at the end.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SELECT @@GLOBAL.duckdb_checkpoint_threshold;` | 268435456 (256 MiB) |
+| 2 | under load, `SHOW GLOBAL STATUS LIKE 'duckdb_wal_bytes';` every few seconds | rises to about 256 MiB, then drops to 0 (a checkpoint); the PMM panel "DuckDB WAL and checkpoints" shows the saw-tooth |
+| 3 | `SET GLOBAL duckdb_checkpoint_threshold = 16 * 1024 * 1024;` | drops to 0 at the next applier commit; under load the WAL now stays near 16 MiB and `duckdb_apply_time_commit_us` grows faster (more checkpoints) |
+| 4 | `SET GLOBAL duckdb_checkpoint_threshold = 1024;` | `ERROR 1231 ... can't be set to the value of '1024'` (range 1 MiB to 64 GiB) |
+| 5 | with the WAL near 256 MiB, kill -9 mysqld and start it | the error log shows the repository opened a few seconds later than usual (WAL replay); the applier resumes; `duckdb_check_copy` on a loaded table passes |
+| 6 | `SET GLOBAL duckdb_checkpoint_threshold = DEFAULT;` | 268435456 |
+
+## 51. Batch memory cap and large transactions out of memory (DWL-12 step 6, 2026-12-20)
+
+On the reference instance with a loaded table that has a large text
+column (for example `CREATE TABLE wide (id INT PRIMARY KEY, t MEDIUMTEXT)
+SECONDARY_ENGINE = duckdb;` loaded with a few rows); we put the variables
+back at the end.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;` | 1073741824 (1 GiB) |
+| 2 | `SET GLOBAL duckdb_apply_batch_max_bytes = 64 * 1024 * 1024;` then, in one transaction, insert 200 rows of 1 MB (`REPEAT('x', 1024*1024)`) | `duckdb_apply_batches_closed_by_bytes` grows (the transaction is written in pieces of about 64 MB: `duckdb_apply_pieces` grows); `duckdb_apply_batch_memory_max` stays near 64 MiB; a count with use_secondary_engine OFF and FORCED is equal |
+| 3 | `SET GLOBAL duckdb_apply_batch_max_bytes = 0;` and the same insert with new keys | no new closes by bytes; `duckdb_apply_batch_memory_max` reaches about 200 MB |
+| 4 | `SET GLOBAL duckdb_apply_batch_max_bytes = 64 * 1024 * 1024; SET GLOBAL duckdb_memory_limit = 256 * 1024 * 1024;` and one transaction inserting 1,000 rows of 1 MB (pieces of 64 MB, all held by DuckDB until the commit) | the applier shows `waiting for DuckDB memory (retry N in S s): large transaction <gtid>: ...` in `duckdb_apply_reader_state` (state code 7), never `error:`; a warning per retry in the error log; `duckdb_apply_out_of_memory_retries` grows |
+| 5 | `SET GLOBAL duckdb_memory_limit = <the old value>;` | at the next retry the transaction is applied (`idle`); a count with use_secondary_engine OFF and FORCED is equal |
+| 6 | `SET GLOBAL duckdb_apply_batch_max_bytes = DEFAULT;` | 1073741824 |
+
+## 52. CPUs available: affinity and cgroup CPU quota (DWL-12 step 7, 2026-12-20)
+
+On a throwaway instance with the plugin loaded (`duckdb_threads = 1`), on
+Linux with cgroup v2 and the `cpu` controller delegated to the user
+(`systemd-run --user` works); the machine's CPU count is N.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | start mysqld normally; `SELECT DATA FROM performance_schema.error_log WHERE DATA LIKE '%CPUs available%';` | `N CPUs available (CPU affinity N, no cgroup CPU quota): N executor threads, max(2, N/4) offloaded queries at once` |
+| 2 | start it with `taskset -c 0-1 mysqld ...` | `2 CPUs available (CPU affinity 2, ...)`; `SET GLOBAL duckdb_threads = 3;` gives ERROR 1231 |
+| 3 | start it with `systemd-run --user --scope -p CPUQuota=300% mysqld ...` | `3 CPUs available (CPU affinity N, cgroup CPU quota 3)`; `SET GLOBAL duckdb_threads = 4;` gives ERROR 1231 |
+| 4 | start it with `systemd-run --user --scope -p CPUQuota=150% taskset -c 0-5 mysqld ...` | `2 CPUs available (CPU affinity 6, cgroup CPU quota 2)`: the smaller of both, the quota rounded up |
+| 5 | start it with `systemd-run --user --scope -p CPUQuota=300% mysqld ... --loose-duckdb_threads=8 --loose-duckdb_executor_threads=8` | the plugin loads (`INFORMATION_SCHEMA.PLUGINS` ACTIVE); `@@GLOBAL.duckdb_threads` and `@@GLOBAL.duckdb_executor_threads` are 3; the error log has five warnings per variable starting with `duckdb_threads LOWERED` / `duckdb_executor_threads LOWERED` (from 8 to 3, value in use differs from the configuration, why, why not an error, how to fix); `SET GLOBAL duckdb_threads = 4;` gives ERROR 1231 |
+| 6 | in a container (`docker run --cpus=4 ...` on a larger host), if one is at hand | `4 CPUs available (CPU affinity <host CPUs>, cgroup CPU quota 4)` |
 
 ## Results log
 

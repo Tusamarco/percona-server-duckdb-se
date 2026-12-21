@@ -191,7 +191,7 @@ repository: file=/var/lib/mysql/duckdb_data/repository.duckdb, created=yes
 - **Rebuilds**: the source is copied in one layer (`COPY . /src`), so any
   change in the tree invalidates it and the next build compiles everything
   again. The package layer before it stays cached. For quick iterations on
-  the plugin, build on the host (`project_duckdb/HOWTO.md`, section 1) and
+  the plugin, build on the host (manual, [Building](https://tusamarco.github.io/percona-server-duckdb-se/install/building/)) and
   use the image for releases.
 - **Tags**: tag by version and commit, for example
   `-t percona-server-duckdb:9.7.4-$(git rev-parse --short=12 HEAD)` and
@@ -319,7 +319,7 @@ Notes:
 - At the first start, `--initialize` does not load the plugin: its log
   lists the `loose-duckdb_*` options as unknown variables, which is
   expected.
-- The variables: `project_duckdb/HOWTO.md`, section 11.
+- The variables: manual, [System variables](https://tusamarco.github.io/percona-server-duckdb-se/reference/variables/).
 
 ## 10. What was tested, known gaps
 

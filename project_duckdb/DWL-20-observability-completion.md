@@ -35,6 +35,20 @@ reasons (only `duckdb_offload_last_refusal`), repository size.
 5. The PMM dashboard checked on a live PMM; alert rules shipped.
 6. Offloaded query statistics per digest (time in DuckDB) next to
    `events_statements_summary_by_digest`.
+7. Optional, low priority (Marco, 2026-12-19, from DWL#12): a progress
+   figure for running queries, in the stage `running query in DuckDB`
+   (`PSI_FLAG_STAGE_PROGRESS`, `WORK_COMPLETED` / `WORK_ESTIMATED`, and the
+   processlist text), heavy lane only. Measured 2026-12-19 (DuckDB
+   v2.0.1, C API, release library): `duckdb_query_progress()` needs
+   `enable_progress_bar = true` and `enable_progress_bar_print = false`,
+   both per connection only (refused as global settings); the two SETs
+   cost 0.6-1.4 ms per statement (a trivial query costs about 2.5 ms;
+   reusing the connection saves only 0.1 ms); tracking costs nothing
+   measurable (40 s query, 39.0 / 40.0 s off, 40.4 / 39.4 s on); reading
+   from another thread is safe (atomic fields), from the session thread's
+   100 ms wait loop in `Executor::run`. DuckDB's figure is an estimate
+   (per pipeline, not exact with streaming results), so worth it only for
+   reports that run for minutes.
 
 ## Dependent Tasks
 

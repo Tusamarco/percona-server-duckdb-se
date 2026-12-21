@@ -1,0 +1,85 @@
+call mtr.add_suppression("binlog applier: DuckDB out of memory committing a batch");
+CREATE TABLE om (id INT PRIMARY KEY, g INT, s VARCHAR(100)) SECONDARY_ENGINE = duckdb;
+INSERT INTO om SELECT a.n * 1000 + b.n, b.n % 50, CONCAT(REPEAT('x', 60), a.n * 1000 + b.n) FROM n a JOIN n b WHERE a.n < 100;
+ALTER TABLE om SECONDARY_LOAD;
+SET @old_mem = @@GLOBAL.duckdb_memory_limit;
+SET SESSION debug = '+d,duckdb_small_memory_limit';
+# Below 256 MB only with the debug keyword
+SET SESSION debug = '-d,duckdb_small_memory_limit';
+SET GLOBAL duckdb_memory_limit = 8 * 1024 * 1024;
+ERROR 42000: Variable 'duckdb_memory_limit' can't be set to the value of '8388608'
+SET SESSION debug = '+d,duckdb_small_memory_limit';
+# 8 MB: COUNT(DISTINCT) runs out of memory, MAX fits
+SET GLOBAL duckdb_memory_limit = 8 * 1024 * 1024;
+SELECT VARIABLE_VALUE INTO @oom0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_out_of_memory';
+SELECT VARIABLE_VALUE INTO @ref0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_refused';
+# ON: InnoDB answers
+SET SESSION use_secondary_engine = ON, secondary_engine_cost_threshold = 0;
+SELECT g, COUNT(DISTINCT s) FROM om GROUP BY g ORDER BY g LIMIT 3;
+g	COUNT(DISTINCT s)
+0	2000
+1	2000
+2	2000
+SELECT VARIABLE_VALUE - @oom0 AS out_of_memory FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_out_of_memory';
+out_of_memory
+1
+SELECT VARIABLE_VALUE - @ref0 AS refused FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_refused';
+refused
+1
+SELECT SUBSTRING_INDEX(VARIABLE_VALUE, '. ', 1) AS last_refusal FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_last_refusal';
+last_refusal
+out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = 8 MB): raise it, or run fewer heavy queries at once (duckdb_max_concurrent_queries, duckdb_short_queries_reserved)
+# FORCED: the error with the reason
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ g, COUNT(DISTINCT s) FROM om GROUP BY g ORDER BY g LIMIT 3;
+ERROR HY000: the DuckDB secondary engine cannot run this query: out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = 8 MB): raise it, or run fewer heavy queries at once (duckdb_max_concurrent_queries, duckdb_short_queries_reserved). <DuckDB error>
+SELECT VARIABLE_VALUE - @oom0 AS out_of_memory FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_out_of_memory';
+out_of_memory
+2
+# A query that fits still runs in DuckDB
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(id) FROM om;
+MAX(id)
+99999
+SET SESSION use_secondary_engine = DEFAULT, secondary_engine_cost_threshold = DEFAULT;
+# 2 MB, then duckdb_enable = OFF while the applier waits for memory:
+# it stops at once; at ON it reads the batch again from the applied
+# position
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+INSERT INTO om SELECT 2000000 + a.n * 10 + b.n, 2, REPEAT('z', 80) FROM n a JOIN n b WHERE b.n < 10;
+SET GLOBAL duckdb_enable = OFF;
+SELECT VARIABLE_VALUE AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+state
+stopped
+SET GLOBAL duckdb_memory_limit = @old_mem;
+SET GLOBAL duckdb_enable = ON;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM om;
+COUNT(*)	SUM(id)
+110000	25049945000
+SELECT /*+ SET_VAR(use_secondary_engine = OFF) */ COUNT(*), SUM(id) FROM om;
+COUNT(*)	SUM(id)
+110000	25049945000
+# 2 MB: the applier cannot commit a batch; it waits and retries
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+SELECT VARIABLE_VALUE INTO @retry0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_out_of_memory_retries';
+INSERT INTO om SELECT 1000000 + a.n * 10 + b.n, 1, REPEAT('y', 80) FROM n a JOIN n b WHERE b.n < 10;
+SELECT SUBSTRING_INDEX(VARIABLE_VALUE, ' (', 1) AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+state
+waiting for DuckDB memory
+SELECT VARIABLE_VALUE AS state_code FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state_code';
+state_code
+7
+SELECT VARIABLE_VALUE - @retry0 > 0 AS retried FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_out_of_memory_retries';
+retried
+1
+# Memory back: the batch commits, nothing lost or doubled
+SET GLOBAL duckdb_memory_limit = @old_mem;
+SELECT VARIABLE_VALUE AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+state
+idle
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM om;
+COUNT(*)	SUM(id)
+120000	35099940000
+SELECT /*+ SET_VAR(use_secondary_engine = OFF) */ COUNT(*), SUM(id) FROM om;
+COUNT(*)	SUM(id)
+120000	35099940000
+SET SESSION debug = '-d,duckdb_small_memory_limit';
+DROP TABLE om;

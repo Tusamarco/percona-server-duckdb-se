@@ -35,6 +35,7 @@ MYSQL_ADD_PLUGIN(duckdb
   duckdb_changes.cc
   duckdb_check.cc
   duckdb_collation.cc
+  duckdb_cpus.cc
   duckdb_ddl.cc
   duckdb_executor.cc
   duckdb_guard.cc
@@ -50,6 +51,7 @@ MYSQL_ADD_PLUGIN(duckdb
   duckdb_offload_literals.cc
   duckdb_offload_strings.cc
   duckdb_progress.cc
+  duckdb_lanes.cc
   duckdb_registry.cc
   duckdb_row_decoder.cc
   duckdb_session.cc
@@ -57,7 +59,10 @@ MYSQL_ADD_PLUGIN(duckdb
   STORAGE_ENGINE
   MODULE_ONLY
   VISIBILITY_HIDDEN
+  # library_mysys: my_num_vcpus() (DWL#12 step 7); mysqld does not export
+  # it, so we link our own copy, as the thread_pool plugin does.
   LINK_LIBRARIES ext::duckdb extra::rapidjson ext::zlib extra::unordered_dense
+                 library_mysys
 )
 # The plugin uses server-internal headers (binlog reader, replication, GTID
 # state), which declare their server-only parts under MYSQL_SERVER, as the
@@ -100,6 +105,7 @@ IF(WITH_UNIT_TESTS)
     duckdb_collation.cc
     duckdb_changes.cc
     duckdb_ddl.cc
+    duckdb_cpus.cc
     ADD_TEST duckdb_apply
     LINK_LIBRARIES gunit_small
   )

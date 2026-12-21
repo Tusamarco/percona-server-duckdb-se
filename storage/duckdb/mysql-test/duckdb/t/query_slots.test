@@ -14,9 +14,11 @@
 # Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 #
 # duckdb_max_concurrent_queries (2026-11-27): at most N offloaded queries
-# compute in DuckDB at once; the others wait for a slot, visibly; KILL ends
+# compute in DuckDB at once; the others wait, visibly; KILL ends
 # the wait (with ON as with FORCED: the query is interrupted, it does not
 # run on InnoDB). A debug sync point holds the first query in its slot.
+# With one query at a time no place is kept for short queries (DWL#12):
+# both lanes wait the same way (these first runs are in the heavy lane).
 --source include/have_debug_sync.inc
 --source include/count_sessions.inc
 --source ../include/have_duckdb.inc
@@ -25,7 +27,7 @@ INSERT INTO qs VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30), (4, 2, 40);
 ALTER TABLE qs SECONDARY_LOAD;
 SET @old_max = @@GLOBAL.duckdb_max_concurrent_queries;
 SET GLOBAL duckdb_max_concurrent_queries = 1;
-SELECT VARIABLE_VALUE INTO @waits0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_slot_waits';
+SELECT VARIABLE_VALUE INTO @waits0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits';
 
 --connect (c1, localhost, root,,)
 --connect (c2, localhost, root,,)
@@ -40,7 +42,7 @@ SET SESSION use_secondary_engine = FORCED;
 --connection default
 SET DEBUG_SYNC = 'now WAIT_FOR held';
 
---echo # c2 (use_secondary_engine = ON) waits for a slot ...
+--echo # c2 (use_secondary_engine = ON) waits ...
 --connection c2
 let $c2_id= `SELECT CONNECTION_ID()`;
 SET SESSION use_secondary_engine = ON;
@@ -48,7 +50,7 @@ SET SESSION secondary_engine_cost_threshold = 0;
 --send SELECT g, SUM(v) FROM qs GROUP BY g ORDER BY g
 
 --connection default
-let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHERE ID = $c2_id AND STATE = 'waiting for query slot';
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHERE ID = $c2_id AND STATE LIKE 'waiting to run in DuckDB%';
 --source include/wait_condition.inc
 --echo # SHOW PROCESSLIST (and I_S) show the text, Performance Schema the stage
 --replace_result $c2_id C2_ID
@@ -70,7 +72,7 @@ let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHE
 SET SESSION use_secondary_engine = FORCED;
 --send SELECT g, SUM(v) FROM qs GROUP BY g ORDER BY g
 --connection default
-let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHERE STATE = 'waiting for query slot';
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHERE STATE LIKE 'waiting to run in DuckDB%';
 --source include/wait_condition.inc
 SET DEBUG_SYNC = 'now SIGNAL release';
 --connection c1
@@ -80,9 +82,9 @@ SET DEBUG_SYNC = 'now SIGNAL release';
 
 --connection default
 SET DEBUG_SYNC = 'RESET';
-SELECT VARIABLE_VALUE - @waits0 AS waits_counted FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_slot_waits';
+SELECT VARIABLE_VALUE - @waits0 AS waits_counted FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_query_waits';
 SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_queries_running';
-SELECT NAME FROM performance_schema.setup_instruments WHERE NAME = 'stage/duckdb/waiting for query slot';
+SELECT NAME FROM performance_schema.setup_instruments WHERE NAME = 'stage/duckdb/waiting to run in DuckDB (heavy lane)';
 --disconnect c1
 --disconnect c2
 --disconnect c3

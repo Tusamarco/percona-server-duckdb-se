@@ -1,0 +1,46 @@
+call mtr.add_suppression("binlog applier: DuckDB out of memory applying the large transaction");
+call mtr.add_suppression("binlog applier: DuckDB transaction of the large transaction .* rolled back");
+call mtr.add_suppression("binlog applier: DuckDB out of memory committing a batch");
+CREATE TABLE lo (id INT PRIMARY KEY, s VARCHAR(100)) SECONDARY_ENGINE = duckdb;
+INSERT INTO lo VALUES (0, 'start');
+ALTER TABLE lo SECONDARY_LOAD;
+SET @old_mem = @@GLOBAL.duckdb_memory_limit;
+SET @old_rows = @@GLOBAL.duckdb_apply_batch_max_rows;
+SET GLOBAL duckdb_apply_batch_max_rows = 1000;
+SET SESSION debug = '+d,duckdb_small_memory_limit';
+# 2 MB, one transaction of 20,000 rows: pieces, DuckDB out of memory
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+INSERT INTO lo SELECT 1 + a.n * 1000 + b.n, CONCAT(REPEAT('y', 80), a.n * 1000 + b.n) FROM n a JOIN n b WHERE a.n < 20;
+SELECT VARIABLE_VALUE AS state_code FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state_code';
+state_code
+7
+retried
+1
+# The limit raised: the transaction is read again and commits once
+SET GLOBAL duckdb_memory_limit = @old_mem;
+SELECT VARIABLE_VALUE AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+state
+idle
+pieces
+1
+SELECT COUNT(*), SUM(id), SUM(s LIKE 'y%') FROM lo;
+COUNT(*)	SUM(id)	SUM(s LIKE 'y%')
+20001	200010000	20000
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id), SUM(s LIKE 'y%') FROM lo;
+COUNT(*)	SUM(id)	SUM(s LIKE 'y%')
+20001	200010000	20000
+# Again, and duckdb_enable = OFF during the wait: ON reads it again
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+DELETE FROM lo WHERE id > 0;
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_memory_limit = @old_mem;
+SET GLOBAL duckdb_enable = ON;
+SELECT COUNT(*), SUM(id) FROM lo;
+COUNT(*)	SUM(id)
+1	0
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM lo;
+COUNT(*)	SUM(id)
+1	0
+SET SESSION debug = '-d,duckdb_small_memory_limit';
+SET GLOBAL duckdb_apply_batch_max_rows = @old_rows;
+DROP TABLE lo, n;

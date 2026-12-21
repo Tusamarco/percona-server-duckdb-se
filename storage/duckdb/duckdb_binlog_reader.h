@@ -106,6 +106,7 @@ class BinlogReader {
     /** DWL#11 11b: the factor of the batch size limits now (1 caught up, up
         to kMaxBatchScale while behind). */
     unsigned batch_scale{1};
+    unsigned long long batch_byte_closes{0};
     /** DWL#11 11c-2: refreshes after DDL queued or running on the refresh
         worker, the one running ("db.table", empty when none), and the
         worker's time in microseconds. */
@@ -118,6 +119,9 @@ class BinlogReader {
         decoded values and their strings, map entries). */
     unsigned long long time_wait_commit_us{0};
     unsigned long long batch_memory_max{0};
+    /** DWL#12 step 3: batch commits retried after DuckDB ran out of
+        memory. */
+    unsigned long long out_of_memory_retries{0};
   };
 
   /** DWL#11 11b: behind, the batch size limits double after each batch up
@@ -186,6 +190,8 @@ class BinlogReader {
   */
   void set_batch_max_trx(unsigned long long n) { m_batch_max_trx = n; }
   void set_batch_max_rows(unsigned long long n) { m_batch_max_rows = n; }
+  /** duckdb_apply_batch_max_bytes (DWL#12 step 6); 0: no cap. */
+  void set_batch_max_bytes(unsigned long long n) { m_batch_max_bytes = n; }
   void set_batch_max_delay_ms(unsigned long long ms) {
     m_batch_max_delay_ms = ms;
     m_cv.notify_all();
@@ -251,6 +257,13 @@ class BinlogReader {
     TableBatches changes;
     /** Rows of loaded tables decoded in `changes`. */
     unsigned long long rows{0};
+    /** Estimated bytes of `changes` (DWL#12 step 6): added at decode,
+        not reduced when changes collapse (an overestimate), recounted
+        exactly when it reaches duckdb_apply_batch_max_bytes. */
+    unsigned long long bytes{0};
+    /** Its first piece opened the DuckDB transaction (DWL#12 step 6b).
+        Kept after an error, which closes that transaction. */
+    bool in_pieces{false};
     /** Replicated history requests (DWL#8 phase 4): rows written to
         __duckdb.history_requests. */
     std::vector<ReplicatedRequest> requests;
@@ -377,6 +390,8 @@ class BinlogReader {
   bool drain(std::string *err);
   /** Estimated bytes of a batch in memory (status batch_memory_max). */
   static unsigned long long batch_memory(const Batch &batch);
+  /** The same for a set of changes (a batch's or a transaction's). */
+  static unsigned long long changes_memory(const TableBatches &tables);
   /** Adds the reading time of the pass since m_read_mark (m_mutex held). */
   void fold_read_time_locked();
   /** When the pending batch must be committed at the latest. */
@@ -397,6 +412,10 @@ class BinlogReader {
   std::atomic<bool> m_debug_log{false};
   std::atomic<unsigned long long> m_batch_max_trx{1000};
   std::atomic<unsigned long long> m_batch_max_rows{100000};
+  std::atomic<unsigned long long> m_batch_max_bytes{0};
+  /** Batches and pieces closed by duckdb_apply_batch_max_bytes (under
+      m_mutex). */
+  unsigned long long m_batch_byte_closes{0};
   std::atomic<unsigned long long> m_batch_max_delay_ms{1000};
   std::atomic<bool> m_gap_first_available{false};
   size_t m_stack_size{0};
@@ -442,6 +461,10 @@ class BinlogReader {
   unsigned long long m_reader_busy_us{0};
   unsigned long long m_time_wait_commit_us{0};
   unsigned long long m_batch_memory_max{0};
+  unsigned long long m_out_of_memory_retries{0};  // under m_mutex
+  /** Retries of the current large transaction after DuckDB ran out of
+      memory (DWL#12 step 6b); reader thread only, 0 once it commits. */
+  unsigned m_large_oom_attempt{0};
   std::string m_last_batch;
   // DWL#11 11b: factor of the batch size limits (reader thread; atomic for
   // the status).

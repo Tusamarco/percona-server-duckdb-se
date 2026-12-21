@@ -1,0 +1,97 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# duckdb_apply_batch_max_bytes (DWL#12 step 6, 2026-12-19): a memory bound
+# on an applier batch. A batch is handed over before a transaction would
+# take it past the cap, a transaction above the cap is written in pieces of
+# about the cap (one DuckDB transaction), and the cap does not grow while
+# the applier is behind. Counted in duckdb_apply_batches_closed_by_bytes.
+# Rows of 20,000 bytes make the cap, not the transaction or row limits,
+# close the batches.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--source ../include/tables_n.inc
+CREATE TABLE wb (id INT PRIMARY KEY, t TEXT CHARACTER SET latin1 COLLATE latin1_bin) SECONDARY_ENGINE = duckdb;
+INSERT INTO wb VALUES (0, 'start');
+ALTER TABLE wb SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $max_bytes= `SELECT @@GLOBAL.duckdb_apply_batch_max_bytes`
+
+--echo # Default 1 GiB, global only, 0 allowed (no cap)
+SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;
+--error ER_GLOBAL_VARIABLE
+SET SESSION duckdb_apply_batch_max_bytes = 1024;
+SET GLOBAL duckdb_apply_batch_max_bytes = 0;
+SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;
+
+--echo # A backlog of 100 transactions of 20 KB with a 512 KB cap: batches of
+--echo # about 25 transactions, closed by the cap
+SET GLOBAL duckdb_apply_batch_max_bytes = 512 * 1024;
+--let $closes_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches_closed_by_bytes', Value, 1)
+--let $batches_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+--disable_query_log
+--let $i= 1
+while ($i <= 100)
+{
+  --eval INSERT INTO wb VALUES ($i, REPEAT('a', 20000))
+  --inc $i
+}
+--enable_query_log
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--source ../include/wait_applier.inc
+--let $closes_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches_closed_by_bytes', Value, 1)
+--let $batches_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches', Value, 1)
+--disable_query_log
+--eval SELECT $closes_after - $closes_before >= 3 AS closed_by_bytes, $batches_after - $batches_before >= 4 AS batches
+--enable_query_log
+SELECT VARIABLE_VALUE BETWEEN 1 AND 512 * 1024 + 64 * 1024 AS batch_memory_within_cap FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_batch_memory_max';
+
+--echo # One transaction of 100 rows of 20 KB (about 2 MB): pieces of about
+--echo # the cap, one DuckDB transaction
+--let $pieces_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_pieces', Value, 1)
+INSERT INTO wb SELECT 1000 + n, REPEAT('b', 20000) FROM n WHERE n < 100;
+--source ../include/wait_applier.inc
+--let $pieces_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_pieces', Value, 1)
+--disable_query_log
+--eval SELECT $pieces_after - $pieces_before >= 3 AS pieces
+--enable_query_log
+
+--echo # No cap: the same backlog is not closed by bytes
+SET GLOBAL duckdb_apply_batch_max_bytes = 0;
+--let $closes_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches_closed_by_bytes', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+--disable_query_log
+--let $i= 2001
+while ($i <= 2100)
+{
+  --eval INSERT INTO wb VALUES ($i, REPEAT('c', 20000))
+  --inc $i
+}
+--enable_query_log
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--source ../include/wait_applier.inc
+--let $closes_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_batches_closed_by_bytes', Value, 1)
+--disable_query_log
+--eval SELECT $closes_after - $closes_before AS closed_by_bytes_without_cap
+--enable_query_log
+
+--echo # DuckDB and InnoDB equal
+SELECT COUNT(*), SUM(id), SUM(t LIKE 'a%'), SUM(t LIKE 'b%'), SUM(t LIKE 'c%') FROM wb;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id), SUM(t LIKE 'a%'), SUM(t LIKE 'b%'), SUM(t LIKE 'c%') FROM wb;
+
+--eval SET GLOBAL duckdb_apply_batch_max_bytes = $max_bytes
+DROP TABLE wb, n;
+--source ../include/cleanup.inc

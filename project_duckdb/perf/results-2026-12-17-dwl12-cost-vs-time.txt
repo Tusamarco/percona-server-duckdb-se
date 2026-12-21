@@ -1,0 +1,165 @@
+DWL-12 step 1 (2026-12-17): MySQL's cost estimate against DuckDB's time,
+TPC-H SF10 (DuckDB dbgen, HammerDB schema), bench instance, release build
+9.7.4-4, duckdb_threads=4, duckdb_memory_limit=4G. Cost: Last_query_cost
+after EXPLAIN with use_secondary_engine=OFF (thd->m_current_query_cost).
+Time: best of 3, each query alone, FORCED. Scripts in perf/dwl12.
+
+query  MySQL cost   DuckDB s
+Q19     1,061,433    0.175
+Q2      1,384,296    0.214
+Q16     1,615,970    0.338
+Q11     1,933,420    0.058
+Q22     2,192,099    0.232
+Q3      2,299,601    0.262
+Q5      4,463,279    0.250
+Q10     5,016,523    1.123
+Q4      5,491,246    0.246
+Q8      5,742,012    0.244
+Q6      6,461,584    0.093
+Q21     6,478,188    0.693
+Q12     6,659,463    0.238
+Q20     8,269,910    0.553
+Q14     8,770,773    0.241
+Q7     10,824,854    0.263
+Q13    12,216,980    1.221
+Q9     12,265,791    1.038
+Q15    15,525,579    0.146
+Q17    20,036,899    0.217
+Q1     26,254,433    1.187
+Q18    39,003,531    1.063
+Spearman rank correlation 0.4
+
+Step 1b (2026-12-18), same instance: DuckDB's estimate (sum of the
+estimated rows of every operator, EXPLAIN notes) and EXPLAIN times through
+the plugin (FORCED: MySQL, translation, DuckDB planning; OFF: MySQL only),
+best of 5, including the mysql client start. perf/dwl12/duckdb_estimate.sh.
+Q1   duckdb_estimate       35991655  explain_duckdb_ms    69.7  explain_innodb_ms    15.3
+Q2   duckdb_estimate       20918697  explain_duckdb_ms    53.1  explain_innodb_ms    18.1
+Q3   duckdb_estimate       19275425  explain_duckdb_ms    38.3  explain_innodb_ms    19.0
+Q4   duckdb_estimate      103777707  explain_duckdb_ms    37.1  explain_innodb_ms    19.8
+Q5   duckdb_estimate       70942144  explain_duckdb_ms    44.1  explain_innodb_ms    19.0
+Q6   duckdb_estimate       23994422  explain_duckdb_ms    28.4  explain_innodb_ms    16.3
+Q7   duckdb_estimate       52562278  explain_duckdb_ms    53.3  explain_innodb_ms    16.0
+Q8   duckdb_estimate       65271444  explain_duckdb_ms    88.5  explain_innodb_ms    20.2
+Q9   duckdb_estimate      126438356  explain_duckdb_ms    46.9  explain_innodb_ms    18.2
+Q10  duckdb_estimate       72429489  explain_duckdb_ms    38.1  explain_innodb_ms    15.9
+Q11  duckdb_estimate       11423893  explain_duckdb_ms    38.6  explain_innodb_ms    19.3
+Q12  duckdb_estimate       54752627  explain_duckdb_ms    42.3  explain_innodb_ms    16.5
+Q13  duckdb_estimate       19500000  explain_duckdb_ms    27.4  explain_innodb_ms    16.9
+Q14  duckdb_estimate       49988844  explain_duckdb_ms    74.9  explain_innodb_ms    15.6
+Q15  duckdb_estimate       25462669  explain_duckdb_ms    39.1  explain_innodb_ms    17.6
+Q16  duckdb_estimate       12518685  explain_duckdb_ms    47.3  explain_innodb_ms    17.0
+Q17  duckdb_estimate      223623693  explain_duckdb_ms    59.2  explain_innodb_ms    16.8
+Q18  duckdb_estimate      461781374  explain_duckdb_ms    37.6  explain_innodb_ms    16.1
+Q19  duckdb_estimate       21523107  explain_duckdb_ms    48.9  explain_innodb_ms    16.7
+Q20  duckdb_estimate       56717817  explain_duckdb_ms    56.1  explain_innodb_ms    17.9
+Q21  duckdb_estimate      249885251  explain_duckdb_ms    52.7  explain_innodb_ms    17.4
+Q22  duckdb_estimate       36720016  explain_duckdb_ms    57.0  explain_innodb_ms    15.9
+Spearman rank correlation, estimate against time: 0.35
+
+DuckDB planning alone (EXPLAIN in DuckDB 2.0.1, Python, SF1, 4 threads,
+best of 5): 3.7 to 15.9 ms per query, 230 ms for the 22 queries against
+2048 ms to run them (11.2%).
+
+Cost MySQL gives the plan made for DuckDB (Last_query_cost after a FORCED
+run): from 5,938,449 (Q6) to about 3.9e27 (Q9); Q2 about 1.0e22: no
+relation to the time.
+
+== Step 2: lanes under load (2026-12-18) ==
+
+Bench instance (clio_bench, SSD, release build of duckdb-beta-dwl12),
+TPC-H SF10, duckdb_threads=4, 8 cores, tpch_spill_check.sh with 16
+streams (352 queries, FORCED), duckdb_max_concurrent_queries=4,
+duckdb_short_query_time=500 ms, duckdb_short_query_cost=0.
+  C: duckdb_short_queries_reserved=0 (half: 2 kept for short queries),
+     after a solo pass that filled the lane history
+  B: duckdb_short_queries_reserved=1
+  A: duckdb_query_lane=SHORT (lanes off)
+All 352 queries ok in every run; no spill, peak DuckDB memory 2.4 GB.
+
+Total time of the 16 streams: C 261 s, B 121 s, A 113 s.
+
+Per query, mean / max seconds over 16 streams, solo time from run C:
+        solo | C (half)        | B (1 kept)      | A (lanes off)  
+Q1      3.91 | 11.19/26.00     | 7.15/23.30      | 5.20/23.18     
+Q2      0.60 | 1.13/11.89      | 0.33/0.66       | 5.41/17.42     
+Q3      1.23 | 10.79/38.96     | 5.12/18.60      | 5.84/14.47     
+Q4      1.86 | 10.70/34.90     | 4.71/16.18      | 3.13/11.78     
+Q5      1.09 | 9.87/26.08      | 4.45/11.35      | 3.29/7.72      
+Q6      0.25 | 0.41/0.62       | 0.36/0.64       | 4.56/15.16     
+Q7      0.69 | 12.33/53.80     | 7.32/22.43      | 2.46/6.18      
+Q8      1.66 | 18.07/49.86     | 4.41/17.00      | 3.39/9.90      
+Q9      2.94 | 14.81/63.86     | 8.37/25.79      | 6.10/11.25     
+Q10     3.58 | 13.92/52.45     | 4.38/9.82       | 7.13/20.14     
+Q11     0.33 | 0.37/0.57       | 0.26/0.84       | 2.60/7.54      
+Q12     1.35 | 15.43/57.32     | 3.95/7.99       | 5.04/13.91     
+Q13     4.18 | 15.03/47.94     | 6.58/18.42      | 5.78/19.95     
+Q14     0.52 | 9.02/37.30      | 3.17/9.98       | 4.09/9.10      
+Q15     0.41 | 11.71/29.40     | 4.44/18.59      | 2.96/7.26      
+Q16     0.78 | 11.46/46.13     | 5.40/13.78      | 3.72/10.70     
+Q17     0.72 | 11.16/33.19     | 4.90/12.48      | 4.48/16.02     
+Q18     2.84 | 14.83/47.83     | 9.12/16.06      | 5.89/11.88     
+Q19     0.42 | 9.81/29.74      | 3.63/15.31      | 6.66/21.48     
+Q20     1.39 | 10.03/28.17     | 4.19/13.75      | 6.32/28.93     
+Q21     1.74 | 14.16/36.11     | 6.13/16.11      | 5.13/11.28     
+Q22     0.59 | 10.27/33.69     | 8.86/28.96      | 4.30/18.81     
+
+Status counters (difference after - before):
+                        C          B          A
+queries short           52         59         353
+queries heavy           323        294        0
+waits short             3          10         342
+wait time short (s)     5.1        1.9        1201
+waits heavy             297        285        0
+wait time heavy (s)     3214       1328       0
+lane history hits       352        353        0 (not used)
+lane history misses     23         0          0
+(C counts include the 22 solo queries and one more query; B and A 353:
+one query of the script besides the 352.)
+
+Reading:
+- Short queries (Q2, Q6, Q11) keep their solo time with lanes: in B
+  the worst case is 0.66 / 0.64 / 0.84 s, against 17.4 / 15.2 / 7.5 s
+  with lanes off (A).
+- Keeping one place costs 7% of total time (121 s against 113 s);
+  keeping half costs 2.3x (261 s): places kept for short queries stay
+  idle while heavy queries wait, and with 4 DuckDB threads per query
+  4 heavy queries at a time still finish more work than 2.
+- Q15 and Q19 (0.41 and 0.42 s solo) and Q2 (0.60 s solo, under 500 ms
+  in later runs) are near the limit: under load their time held grows
+  and their average can cross 500 ms, moving them to the heavy lane
+  when the server is busy (C: Q15 x28, Q19 x24 slower than solo). To
+  confirm per query (optimizer trace) before changing the rule.
+
+== Step 2b: fair-share time in the lane history, tried and rejected (2026-12-18) ==
+
+Idea: record each run's fair share of the time it held its place (a
+global clock advancing at 1 / queries running) instead of the wall time,
+so that queries near duckdb_short_query_time do not drift to the heavy
+lane under load (Q14, Q15, Q19 above).
+
+Run D: same setup, release build with the clock, plugin restarted (empty
+history), duckdb_short_queries_reserved=1 (default), SOLO=1, 16 streams.
+Total 111 s, 352 ok, no spill, peak DuckDB memory 3.1 GB.
+
+                          B (wall time)   D (fair share)
+queries short             59              235
+queries heavy             294             140
+waits short               10              225
+wait time short (s)       1.9             669
+waits heavy               285             114
+wait time heavy (s)       1328            493
+Q2 / Q6 / Q11 worst (s)   0.66/0.64/0.84  11.47/9.63/11.00
+
+History average after run D (trace): every query under 500 ms except Q9
+589, Q10 557, Q13 596, Q18 764, Q21 652; Q1 312 ms while Q1 alone takes
+about 1.3 s warm (three solo runs recorded about 1.5 s each: alone the
+clock equals the wall time).
+
+Reading: 4 queries at once are only 1.5-2x slower each, not 4x (the
+session threads also work inside DuckDB, besides duckdb_threads=4, on 8
+cores), so dividing by the number running made heavy queries 2-3x
+lighter; the short lane filled with them and the real short queries
+waited. Rejected (Marco, 2026-12-18): wall time stays; a query near the
+limit drifting to the heavy lane under load is the safe direction.
+(Run D's solo pass ran right after the restart, cold: Q1 3.88 s.)

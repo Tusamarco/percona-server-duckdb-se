@@ -45,6 +45,7 @@
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_json.h"  // set_json_thd
 #include "storage/duckdb/duckdb_load.h"  // refresh and rename after DDL
+#include "storage/duckdb/duckdb_offload.h"  // memory_limit_bytes
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_session.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_literal
@@ -472,6 +473,7 @@ void BinlogReader::stop() {
     m_stop = true;
     m_cv.notify_all();
     m_refresh_cv.notify_all();
+    m_commit_cv.notify_all();  // a committer waiting for DuckDB memory
   }
   my_thread_join(&m_thread, nullptr);
   std::lock_guard<std::mutex> lk(m_mutex);
@@ -641,8 +643,10 @@ BinlogReader::Status BinlogReader::status() {
   s.time_refresh_us = m_time_refresh_us;
   s.last_batch = m_last_batch;
   s.batch_scale = m_batch_scale;
+  s.batch_byte_closes = m_batch_byte_closes;
   s.time_wait_commit_us = m_time_wait_commit_us;
   s.batch_memory_max = m_batch_memory_max;
+  s.out_of_memory_retries = m_out_of_memory_retries;
   s.refresh_queue =
       m_refresh_queue.size() + (m_refresh_active.table.empty() ? 0 : 1);
   if (!m_refresh_active.table.empty())
@@ -658,6 +662,7 @@ BinlogReader::Status BinlogReader::status() {
                  : starts("committing")        ? 3
                  : starts("refreshing")        ? 4
                  : starts("error")             ? 5
+                 : starts("waiting for DuckDB memory") ? 7  // DWL#12
                                                : 6;
   s.memory_used = m_memory_used;
   s.temp_storage = m_temp_storage;
@@ -893,11 +898,44 @@ void BinlogReader::loop() {
                             resume, &err);
       }
     }
+    // DWL#12 step 6b: a large transaction that ran DuckDB out of memory is
+    // read again instead of stopping the applier, as a batch commit is
+    // retried (step 3). A failed piece or COMMIT has already closed the
+    // DuckDB transaction: we test the transaction, not m_large.open().
+    const bool large_oom =
+        failed && m_trx.in_pieces && is_out_of_memory_error(err);
+    const std::string large_gtid = m_trx.gtid;
     // A large transaction cut by an error or a gap is never complete: we roll
     // back what it wrote (outside m_mutex: it runs DuckDB).
     if (failed || gap) abandon_large(failed ? "reader error" : "binlog gap");
 
     lk.lock();
+    if (large_oom && !m_stop) {
+      // Its pieces are rolled back and the batch before it was committed
+      // first: the applied position is its start, so nothing is applied
+      // twice. We wait (1, 2, 4, 8, 16, then every 30 s) and read it again.
+      const unsigned attempt = ++m_large_oom_attempt;
+      const unsigned wait_s = attempt <= 5 ? 1U << (attempt - 1) : 30;
+      const std::string first = err.substr(0, err.find('\n'));
+      m_out_of_memory_retries++;
+      m_state = "waiting for DuckDB memory (retry " + std::to_string(attempt) +
+                " in " + std::to_string(wait_s) + " s): large transaction " +
+                large_gtid + ": " + first;
+      DUCKDB_LOG_WARNING(
+          "binlog applier: DuckDB out of memory applying the large transaction "
+          "%s (duckdb_memory_limit %llu MB): retry %u in %u s: %s",
+          large_gtid.c_str(), memory_limit_bytes() >> 20, attempt, wait_s,
+          first.c_str());
+      m_cv.wait_for(lk, std::chrono::seconds(wait_s),
+                    [this] { return m_stop.load(); });
+      m_trx = Trx();
+      m_table_map.clear();
+      m_table_info.clear();
+      m_position = m_applied;
+      m_batch = Batch();
+      m_batch.end = m_applied;
+      continue;
+    }
     if (failed) {
       m_state = "error: " + err;
       DUCKDB_LOG_ERROR("binlog reader stopped: %s", err.c_str());
@@ -1339,19 +1377,30 @@ bool BinlogReader::handle_rows(const char *buf,
   while (pos < end) {
     bool failed = false;
     switch (ev.type()) {
+      // DWL#12 step 6: each row's size counted before it is moved.
       case bev::WRITE_ROWS_EVENT:
-        failed = decode_row(info, ev.after_columns(), &pos, end, &after, err) ||
-                 changes.insert(std::move(after), err);
+        failed = decode_row(info, ev.after_columns(), &pos, end, &after, err);
+        if (!failed) {
+          m_trx.bytes += kChangeMemory + row_memory(after);
+          failed = changes.insert(std::move(after), err);
+        }
         break;
       case bev::DELETE_ROWS_EVENT:
         failed = decode_row(info, ev.before_columns(), &pos, end, &before, err);
-        if (!failed) changes.remove(before, m_trx.purge, m_trx.commit_time);
+        if (!failed) {
+          m_trx.bytes += kChangeMemory + row_memory(before);
+          changes.remove(before, m_trx.purge, m_trx.commit_time);
+        }
         break;
       case bev::UPDATE_ROWS_EVENT:
         failed =
             decode_row(info, ev.before_columns(), &pos, end, &before, err) ||
-            decode_row(info, ev.after_columns(), &pos, end, &after, err) ||
-            changes.update(before, std::move(after), err);
+            decode_row(info, ev.after_columns(), &pos, end, &after, err);
+        if (!failed) {
+          m_trx.bytes +=
+              kChangeMemory + row_memory(before) + row_memory(after);
+          failed = changes.update(before, std::move(after), err);
+        }
         break;
       default:
         *err = "unexpected rows event type";
@@ -1372,8 +1421,24 @@ bool BinlogReader::handle_rows(const char *buf,
     m_rows_decoded += decoded;
   }
   // A transaction larger than a batch is written in pieces of that size, so
-  // memory stays bounded (4c-2). We check after whole rows events.
+  // memory stays bounded (4c-2). We check after whole rows events. Since
+  // DWL#12 step 6 a piece also closes at duckdb_apply_batch_max_bytes.
+  const unsigned long long max_bytes = m_batch_max_bytes;
   if (m_trx.rows >= m_batch_max_rows) return write_piece(err);
+  // The count at decode never subtracts rows a later change of the same key
+  // replaced: past the cap we count again exactly (walking the changes) and
+  // write a piece within 10% of the cap, so the walk runs a few times per
+  // piece, not after every rows event.
+  if (max_bytes != 0 && m_trx.bytes >= max_bytes) {
+    m_trx.bytes = changes_memory(m_trx.changes);
+    if (m_trx.bytes >= max_bytes - max_bytes / 10) {
+      {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        m_batch_byte_closes++;
+      }
+      return write_piece(err);
+    }
+  }
   return false;
 }
 
@@ -1988,6 +2053,7 @@ bool BinlogReader::write_piece(std::string *err) {
     // Batches end at transaction boundaries: the batch before this
     // transaction is committed on its own first.
     if (commit_pending(err) || m_large.begin(*m_con, err)) return true;
+    m_trx.in_pieces = true;
     {
       std::lock_guard<std::mutex> lk(m_mutex);
       m_large_transactions++;
@@ -2017,6 +2083,7 @@ bool BinlogReader::write_piece(std::string *err) {
   // far in the DuckDB transaction.
   m_trx.changes.clear();
   m_trx.rows = 0;
+  m_trx.bytes = 0;
   std::lock_guard<std::mutex> lk(m_mutex);
   m_pieces++;
   m_changes += changes;
@@ -2057,6 +2124,7 @@ bool BinlogReader::commit_large(const BinlogPos &at, std::string *err) {
     m_applied = at;
     m_applied_gtid = gtid;
     m_applied_time = m_trx.local_time;
+    m_large_oom_attempt = 0;
     // Drained before the first piece: nothing else is pending.
     m_pending_since = 0;
     m_filling_since = 0;
@@ -2212,7 +2280,28 @@ bool BinlogReader::end_transaction(bool commit, const BinlogPos &at,
     // A table loaded again since its changes in the batch: those changes
     // belong to the old copy, so we commit (and skip) them first.
     if (m_batch.reloaded(m_trx.changes) && commit_pending(err)) return true;
+    // DWL#12 step 6: the batch is handed over before this transaction would
+    // take it past duckdb_apply_batch_max_bytes, so a batch stays within the
+    // cap (a transaction above it came in pieces).
+    const unsigned long long max_bytes = m_batch_max_bytes;
+    // The counts only grow (collapsed changes are not subtracted): past the
+    // cap we count both again exactly, so a batch of repeatedly changed rows
+    // is not closed early, and close it within 10% of the cap, so the walk
+    // runs a few times per batch, not at every transaction.
+    if (max_bytes != 0 && m_batch.transactions > 0 &&
+        m_batch.bytes + m_trx.bytes > max_bytes) {
+      m_batch.bytes = changes_memory(m_batch.tables);
+      m_trx.bytes = changes_memory(m_trx.changes);
+      if (m_batch.bytes + m_trx.bytes > max_bytes - max_bytes / 10) {
+        {
+          std::lock_guard<std::mutex> lk(m_mutex);
+          m_batch_byte_closes++;
+        }
+        if (hand_over(err)) return true;
+      }
+    }
     if (m_batch.add(std::move(m_trx.changes), err, &added)) return true;
+    m_batch.bytes += m_trx.bytes;
   }
   // Every committed transaction moves the position, relevant or not.
   m_batch.end = at;
@@ -2417,7 +2506,34 @@ void BinlogReader::committer_loop() {
       err = "the committer has no DuckDB connection: " + err;
     } else {
       crash_point("duckdb_crash_batch_read");
-      failed = commit_batch(*con, m_inflight, m_debug_log, &stats, &err);
+      // DWL#12 step 3: DuckDB out of memory (queries hold it) is not the
+      // batch's fault. The transaction was rolled back and the batch is
+      // unchanged, so we wait and commit it again: 1, 2, 4, 8, 16, then
+      // every 30 seconds, until it fits or the applier stops. Other errors
+      // stop the applier.
+      for (unsigned attempt = 1;; attempt++) {
+        stats = CommitStats();
+        failed = commit_batch(*con, m_inflight, m_debug_log, &stats, &err);
+        if (!failed || !is_out_of_memory_error(err)) break;
+        const unsigned wait_s = attempt <= 5 ? 1u << (attempt - 1) : 30u;
+        const std::string first = err.substr(0, err.find('\n'));
+        DUCKDB_LOG_WARNING(
+            "binlog applier: DuckDB out of memory committing a batch of %llu "
+            "transactions (duckdb_memory_limit %llu MB): retry %u in %u s: "
+            "%s",
+            static_cast<unsigned long long>(m_inflight.transactions),
+            memory_limit_bytes() >> 20, attempt, wait_s, first.c_str());
+        std::unique_lock<std::mutex> wl(m_mutex);
+        m_out_of_memory_retries++;
+        m_state = "waiting for DuckDB memory (retry " +
+                  std::to_string(attempt) + " in " + std::to_string(wait_s) +
+                  " s): " + first.substr(0, 200);
+        if (m_commit_cv.wait_for(wl, std::chrono::seconds(wait_s), [this] {
+              return m_stop.load() || m_stop_committer;
+            }))
+          break;  // stopping: the batch is read again at the next start
+        // The reader sets its own state again once the batch is committed.
+      }
       if (!failed) crash_point("duckdb_crash_batch_committed");
     }
     if (!failed) protect_binlog(m_inflight.end.file);
@@ -2468,6 +2584,10 @@ void BinlogReader::committer_loop() {
 }
 
 unsigned long long BinlogReader::batch_memory(const Batch &batch) {
+  return changes_memory(batch.tables);
+}
+
+unsigned long long BinlogReader::changes_memory(const TableBatches &tables) {
   // libstdc++ keeps strings of up to 15 bytes inside the object.
   auto value_bytes = [](const Value &v) {
     unsigned long long b = sizeof(Value);
@@ -2481,7 +2601,7 @@ unsigned long long BinlogReader::batch_memory(const Batch &batch) {
     return b;
   };
   unsigned long long bytes = 0;
-  for (const auto &[key, bt] : batch.tables) {
+  for (const auto &[key, bt] : tables) {
     for (const auto &[k, kc] : bt.changes.changes()) {
       // Map node and bucket: about two pointers and the hash besides.
       bytes += sizeof(KeyChange) + 32 + (k.capacity() > 15 ? k.capacity() : 0);

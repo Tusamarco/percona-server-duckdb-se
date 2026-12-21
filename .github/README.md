@@ -105,7 +105,7 @@ flowchart LR
     OPT -->|expensive, loaded tables| TR[Plugin: translate to DuckDB SQL<br/>exactly, or refuse with a reason]
     TR -->|refused| INNO
     TR --> FR[Wait for the session's<br/>last commit]
-    FR --> SL[Wait for a query slot<br/>duckdb_max_concurrent_queries]
+    FR --> SL[Wait for its turn, short or heavy lane<br/>duckdb_max_concurrent_queries]
     SL -->|killed| KL[Interrupted error,<br/>never retried on InnoDB]
     SL --> ST[Start in DuckDB,<br/>fetch the first chunk]
     ST -->|DuckDB error| INNO
@@ -131,7 +131,9 @@ The function-by-function version of both paths is in the
 | Crash safety and consistency check (DWL-10): crash points and `crash_*` tests, lag and gap tests, `duckdb_check_copy()`, `crash_loop.sh` | done (merged 2026-12-13) |
 | Apply throughput and refresh after DDL (DWL-11): committer thread beside the reader, growing batches, rebuilds on a refresh worker, column changes in place, lag and rows applied per table, binary logs kept from PURGE | done (merged 2026-12-17) |
 | Storage: one native DuckDB file (`repository.duckdb`); DuckLake and CRoaring removed 2026-12-17. A DuckLake lake from before 2026-11-25 that was never migrated refuses the start and names the tag `duckdb-ducklake-migration`, which migrates it | done |
-| Resource governance, storage space, backup, CI, target release; then history completion, types, security, observability, packaging, upgrades, operations guide, data layout and indexes, vector search (DWL-12 … DWL-25) | planned or proposed — [worklog index](/project_duckdb/worklog-index.md) |
+| Resource governance ([DWL-12](/project_duckdb/DWL-12-resource-governance.md)): short and heavy query lanes, out of memory refused with a reason and retried by the applier, checkpoint threshold 256 MiB, batch byte cap 1 GiB, CPUs counted from the affinity and the cgroup quota | done (merged 2026-12-21) |
+| Reference manual: [tusamarco.github.io/percona-server-duckdb-se](https://tusamarco.github.io/percona-server-duckdb-se/) | done (2026-12-21) |
+| Storage space, backup, CI, target release; then history completion, types, security, observability, packaging, upgrades, operations guide, data layout and indexes, vector search (DWL-13 … DWL-25) | planned or proposed — [worklog index](/project_duckdb/worklog-index.md) |
 | JSON and spatial columns (loaded; the column itself, IS NULL and COUNT offloaded) | done |
 | DuckDB errors at the start of execution (out of memory, temporary disk full): the query runs on InnoDB | done |
 | Performance work against AliSQL and MariaDB: native DuckDB storage (`repository.duckdb`), correlated subqueries as LATERAL, NOT EXISTS / EXISTS inside OR as anti / semi joins, fewer casts, CHAR compared without rtrim | done (2026-11-25/26) — see [Performance](#performance) |
@@ -211,7 +213,7 @@ SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM orders;
 ```
 
 The [tutorial](/project_duckdb/TUTORIAL.md) walks through all of this step by
-step. Read the replica section of the [HOWTO](/project_duckdb/HOWTO.md) before
+step. Read the [replica page of the manual](https://tusamarco.github.io/percona-server-duckdb-se/config/replicas/) before
 loading tables on a replica.
 
 ## Performance
@@ -406,8 +408,8 @@ earlier measurements in [`project_duckdb/perf`](/project_duckdb/perf).
 | [Roadmap](/project_duckdb/ROADMAP.md) | Where the project is and where it is going, stage by stage |
 | [POC summary](/project_duckdb/POC-summary.md) | What the proof of concept built and proves, its limits, the plan to beta and GA (historical, 2026-11-29) |
 | [Design](/project_duckdb/duckdb-secondary-engine-design.md) | Goals, architecture, decisions and risks |
+| [Reference manual](https://tusamarco.github.io/percona-server-duckdb-se/) | Installation, configuration, use, architecture piece by piece, variables, status, refusal codes, limitations ([source](/project_duckdb/manual)) |
 | [Tutorial](/project_duckdb/TUTORIAL.md) | A first session, step by step |
-| [HOWTO](/project_duckdb/HOWTO.md) | Reference: configuration, variables, status, limitations |
 | [Worklogs](/project_duckdb/worklog-index.md) | DWL-01 … DWL-08 (POC), DWL-09 … DWL-25 (beta, GA and beyond), the work item by item |
 | [Manual test plan](/project_duckdb/manual-test-plan.md) | Scenarios run by hand, with results |
 | [MTR suite](/storage/duckdb/mysql-test/duckdb) | Automated tests |

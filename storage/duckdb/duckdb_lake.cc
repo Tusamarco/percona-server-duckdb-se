@@ -216,6 +216,19 @@ Lake &Lake::instance() {
   return lake;
 }
 
+bool is_out_of_memory_error(const std::string &err) {
+  // Also wrapped in another error: at COMMIT DuckDB reports it as
+  // "TransactionContext Error: Failed to commit: could not allocate ...".
+  // The buffer manager's messages (EvictBlocksOrThrow in DuckDB v2.0.1).
+  static const char *const kBufferManager[] = {
+      "could not allocate block of size", "failed to allocate data of size",
+      "failed to pin block of size", "failed to reserve memory data of size"};
+  if (err.find("Out of Memory Error") != std::string::npos) return true;
+  for (const char *m : kBufferManager)
+    if (err.find(m) != std::string::npos) return true;
+  return false;
+}
+
 bool run_sql(duckdb_connection con, const std::string &sql, std::string *err) {
   duckdb_result res;
   const bool failed = duckdb_query(con, sql.c_str(), &res) == DuckDBError;
@@ -367,6 +380,10 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
   }
 
   m_path = lake.string();
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    m_wal_path = (lake / kLakeFile).string() + ".wal";
+  }
   DUCKDB_LOG_INFO(
       "DuckDB repository: file=%s, created=%s, executor threads=%u",
       (lake / kLakeFile).c_str(),
@@ -386,13 +403,16 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
   }
   const std::string mem = std::to_string(s.memory_limit) + " bytes";
   const std::string thr = std::to_string(s.threads);
+  const std::string ckpt = std::to_string(s.checkpoint_threshold) + " bytes";
   const bool cfg_failed =
       duckdb_set_config(cfg, "autoload_known_extensions", "false") ==
           DuckDBError ||
       duckdb_set_config(cfg, "autoinstall_known_extensions", "false") ==
           DuckDBError ||
       duckdb_set_config(cfg, "memory_limit", mem.c_str()) == DuckDBError ||
-      duckdb_set_config(cfg, "threads", thr.c_str()) == DuckDBError;
+      duckdb_set_config(cfg, "threads", thr.c_str()) == DuckDBError ||
+      duckdb_set_config(cfg, "checkpoint_threshold", ckpt.c_str()) ==
+          DuckDBError;
   char *open_error = nullptr;
   bool open_failed = cfg_failed;
   if (!cfg_failed)
@@ -498,6 +518,10 @@ void Lake::close() {
   if (m_db != nullptr) Executor::instance().run([this] { close_duckdb(); });
   Executor::instance().stop();
   m_path.clear();
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    m_wal_path.clear();
+  }
 }
 
 void Lake::close_duckdb() {
@@ -593,6 +617,30 @@ bool Lake::set_memory_limit(unsigned long long bytes, std::string *err) {
       }))
     *err = "the DuckDB executor is not running";
   return failed;
+}
+
+bool Lake::set_checkpoint_threshold(unsigned long long bytes,
+                                    std::string *err) {
+  bool failed = true;
+  if (Executor::instance().run([&] {
+        failed = run("SET checkpoint_threshold = '" + std::to_string(bytes) +
+                         " bytes'",
+                     err);
+      }))
+    *err = "the DuckDB executor is not running";
+  return failed;
+}
+
+unsigned long long Lake::wal_bytes() {
+  std::string wal;
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    wal = m_wal_path;
+  }
+  if (wal.empty()) return 0;
+  struct stat st;
+  if (stat(wal.c_str(), &st) != 0) return 0;  // no WAL: nothing to replay
+  return static_cast<unsigned long long>(st.st_size);
 }
 
 bool Lake::set_threads(unsigned int threads, std::string *err) {

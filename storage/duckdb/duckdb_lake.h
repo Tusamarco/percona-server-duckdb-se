@@ -34,10 +34,20 @@ bool run_sql(duckdb_connection con, const std::string &sql, std::string *err);
 bool query_value_sql(duckdb_connection con, const std::string &sql,
                      std::string *value, std::string *err);
 
+/** DuckDB ran out of memory (duckdb_memory_limit; DWL#12 step 3). Errors
+    reach us as text from the executor thread: DuckDB writes the type of an
+    OutOfMemoryException as "Out of Memory Error", and its buffer manager's
+    messages ("could not allocate block", "failed to pin block", ...) also
+    appear wrapped in other errors (at COMMIT). */
+bool is_out_of_memory_error(const std::string &err);
+
 /** Settings used when the lake opens (from the duckdb_* variables). */
 struct LakeSettings {
   const char *data_path;
   unsigned long long memory_limit;
+  /** duckdb_checkpoint_threshold: WAL size that makes DuckDB checkpoint
+      at the next commit (DWL#12 step 5). */
+  unsigned long long checkpoint_threshold;
   unsigned int threads;
   unsigned int executor_threads;
   unsigned long long executor_stack_size;
@@ -127,6 +137,11 @@ class Lake {
 
   bool set_memory_limit(unsigned long long bytes, std::string *err);
   bool set_threads(unsigned int threads, std::string *err);
+  bool set_checkpoint_threshold(unsigned long long bytes, std::string *err);
+  /** Size of the DuckDB WAL (repository.duckdb.wal) in bytes; 0 when the
+      lake is closed or there is no WAL. Never waits for mutex(), held
+      by a long open or close: SHOW STATUS stays responsive. */
+  unsigned long long wal_bytes();
 
  private:
   Lake() = default;
@@ -152,6 +167,9 @@ class Lake {
   /** Internal connection for setup and settings; operations get their own. */
   duckdb_connection m_admin{nullptr};
   std::string m_path;
+  /** The WAL file while the lake is open, for wal_bytes(). */
+  std::mutex m_wal_mutex;
+  std::string m_wal_path;
 };
 
 }  // namespace duckdb_se

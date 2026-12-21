@@ -54,7 +54,7 @@ mysql_duckdb_stages:
   metrics:
     - stage:
         usage: "LABEL"
-        description: "copy load, waiting for copy refresh, waiting for applier"
+        description: "copy load, waiting for copy refresh, waiting for applier, waiting to run in DuckDB (short lane / heavy lane), running query in DuckDB"
     - running:
         usage: "GAUGE"
         description: "Connections in this stage"
@@ -69,11 +69,12 @@ mysql_duckdb_stages:
 # (always filled: no stage consumer needed; no server-wide lock): one series
 # per state, with how many sessions are in it and how long the oldest has
 # been there. States: running query in DuckDB (until its first rows),
-# waiting for query slot (duckdb_max_concurrent_queries), waiting for
-# applier (read your own writes), waiting for copy refresh (DDL), copy load
+# waiting to run in DuckDB (short lane) / (heavy lane)
+# (duckdb_max_concurrent_queries, lanes since DWL#12), waiting for applier
+# (read your own writes), waiting for copy refresh (DDL), copy load
 # (SECONDARY_LOAD). No rows when no session is in one (2026-11-28).
 mysql_duckdb_sessions:
-  query: "SELECT STATE AS state, COUNT(*) AS sessions, MAX(TIME) AS oldest_seconds FROM performance_schema.processlist WHERE STATE IN ('running query in DuckDB', 'waiting for query slot', 'waiting for applier', 'waiting for copy refresh', 'copy load') GROUP BY STATE"
+  query: "SELECT STATE AS state, COUNT(*) AS sessions, MAX(TIME) AS oldest_seconds FROM performance_schema.processlist WHERE STATE IN ('running query in DuckDB', 'waiting to run in DuckDB (short lane)', 'waiting to run in DuckDB (heavy lane)', 'waiting for applier', 'waiting for copy refresh', 'copy load') GROUP BY STATE"
   metrics:
     - state:
         usage: "LABEL"

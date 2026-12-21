@@ -34,6 +34,8 @@
 #include "sql/handler.h"
 #include "mysql/components/my_service.h"
 #include "mysql/components/services/dynamic_privilege.h"
+#include "mysql/components/library_mysys/my_system.h"  // my_num_vcpus
+#include "mysql/components/services/mysql_system_variable.h"
 #include "sql/auth/sql_security_ctx.h"
 #include "sql/sql_class.h"
 #include "sql/sql_error.h"
@@ -42,11 +44,13 @@
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_check.h"
+#include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_executor.h"
 #include "storage/duckdb/duckdb_guard.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_i_s.h"
 #include "storage/duckdb/duckdb_lake.h"
+#include "storage/duckdb/duckdb_lanes.h"
 #include "storage/duckdb/duckdb_load.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_offload.h"
@@ -76,15 +80,31 @@ char *srv_data_path = nullptr;
 char *srv_tmp_path = nullptr;
 unsigned long long srv_memory_limit = 0;  // 0: not set
 unsigned int srv_threads = 0;             // 0: not set
+// 256 MiB, not DuckDB's 16 MiB (DWL#12 step 5, measured 2026-12-19): a
+// checkpoint costs seconds almost whatever the WAL size, and at 16 MiB the
+// applier paid one every few seconds inside its commits.
+constexpr unsigned long long kDefaultCheckpointThreshold = 256ULL << 20;
+unsigned long long srv_checkpoint_threshold = kDefaultCheckpointThreshold;
 bool srv_encryption = false;
-unsigned int srv_executor_threads = 0;  // 0: one per core
-unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, cores / 4)
+unsigned int srv_executor_threads = 0;  // 0: one per CPU
+unsigned int srv_max_concurrent_queries = 0;  // 0: max(2, CPUs / 4)
+// Lanes (DWL#12, 2026-12-18).
+unsigned int srv_short_query_time = 500;          // ms
+unsigned long long srv_short_query_cost = 0;      // 0: not used
+unsigned int srv_short_queries_reserved = 1;
+unsigned long long srv_lane_history_size = 1ULL << 20;  // bytes, 0: none
+const char *query_lane_names[] = {"AUTO", "SHORT", "HEAVY", nullptr};
+TYPELIB query_lane_typelib = {3, "", query_lane_names, nullptr};
 unsigned int srv_history_undo_max_retention_days = 1;  // DWL#8 undo
 unsigned long long srv_executor_stack_size = 8ULL << 20;
 bool srv_apply_debug_log = false;
 unsigned long long srv_apply_batch_max_trx = 1000;
 unsigned long long srv_apply_batch_max_rows = 100000;
 unsigned long long srv_apply_batch_max_delay_ms = 1000;
+// DWL#12 step 6: a memory bound on a batch. 1 GiB: on the tpcc catch-up
+// bench no batch reached it (they top out near 950 MB), so it costs nothing
+// there and still bounds batches of wide rows.
+unsigned long long srv_apply_batch_max_bytes = 1ULL << 30;
 char *srv_apply_start_position = nullptr;
 char *srv_discard_stale_copy = nullptr;
 const char *history_scope_names[] = {"LIVE", "FULL", nullptr};
@@ -116,18 +136,61 @@ char status_lake_path[FN_REFLEN + 1] = "";
 
 // Below 256 MiB DuckDB cannot run meaningful analytical queries.
 constexpr unsigned long long kMinMemoryLimit = 256ULL << 20;
+constexpr unsigned long long kMinCheckpointThreshold = 1ULL << 20;
+constexpr unsigned long long kMaxCheckpointThreshold = 64ULL << 30;
 
 // Limits of duckdb_executor_stack_size.
 constexpr unsigned long long kMinStack = 2ULL << 20;
 constexpr unsigned long long kMaxStack = 64ULL << 20;
 
-// Upper limit of duckdb_threads and duckdb_executor_threads: the number of
-// cores.
-unsigned int max_threads() {
-  return std::max(1U, std::thread::hardware_concurrency());
+// CPUs available to the plugin (DWL#12 step 7), set at plugin init: the
+// smaller of the CPU affinity (the server's my_num_vcpus(): cpusets,
+// taskset) and the cgroup CPU quota (docker --cpus, Kubernetes limits),
+// which my_num_vcpus() does not read; DuckDB reads the quota for its own
+// defaults. We apply the quota whatever container_aware says: the count
+// sizes only our defaults and upper limits.
+struct CpuCount {
+  unsigned affinity{0};
+  unsigned quota{0};  // 0: no quota
+  unsigned available{0};
+};
+CpuCount cpu_count;
+
+// The server's container_aware, which my_num_vcpus() needs initialized in
+// our copy of library_mysys (as the thread_pool plugin does).
+bool server_container_aware() {
+  my_service<SERVICE_TYPE(mysql_system_variable_reader)> reader(
+      "mysql_system_variable_reader", reg_srv);
+  if (!reader.is_valid()) return false;
+  char buffer[8] = {0};
+  char *value = buffer;
+  size_t length = sizeof(buffer) - 1;
+  if (reader->get(nullptr, "GLOBAL", "mysql_server", "container_aware",
+                  reinterpret_cast<void **>(&value), &length) != 0)
+    return false;
+  return std::string(value, length) == "ON";
 }
 
-// duckdb_executor_threads = 0 (the default since 2026-11-26): one per core.
+void init_cpu_count() {
+  init_container_aware(server_container_aware());
+  CpuCount c;
+  c.affinity = my_num_vcpus();
+  if (c.affinity == 0) c.affinity = std::thread::hardware_concurrency();
+  c.affinity = std::max(1U, c.affinity);
+  c.quota = cgroup_cpu_quota();
+  c.available = c.quota != 0 ? std::min(c.affinity, c.quota) : c.affinity;
+  cpu_count = c;
+}
+
+// Upper limit of duckdb_threads and duckdb_executor_threads: the CPUs
+// available.
+unsigned int max_threads() {
+  return cpu_count.available != 0
+             ? cpu_count.available
+             : std::max(1U, std::thread::hardware_concurrency());
+}
+
+// duckdb_executor_threads = 0 (the default since 2026-11-26): one per CPU.
 // The pool runs every DuckDB call, an offloaded query holds a thread while
 // DuckDB computes its first rows: with 4 (the old default) a fifth
 // concurrent query waited.
@@ -135,9 +198,65 @@ unsigned int executor_threads_value(unsigned int v) {
   return v == 0 ? max_threads() : v;
 }
 
+// A configured thread count above the CPUs available is lowered at
+// startup, with a full explanation in the error log (Marco, 2026-12-20): a
+// configuration file kept after a move to a smaller machine or container
+// must not leave the server without the plugin. SET GLOBAL still refuses
+// such a value: there the user sees the error at once.
+void lower_to_cpus(const char *var, const char *what, unsigned int *value) {
+  const unsigned int cpus = max_threads();
+  if (*value <= cpus) return;
+  const unsigned int configured = *value;
+  *value = cpus;
+  const CpuCount &c = cpu_count;
+  const std::string quota =
+      c.quota != 0 ? "cgroup CPU quota " + std::to_string(c.quota) + " CPUs"
+                   : std::string("no cgroup CPU quota");
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED from %u to %u at startup: the value in use does not match "
+      "the configured value.",
+      var, configured, cpus);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: configured %u (configuration file or command line), in "
+      "use now %u (SELECT @@GLOBAL.%s shows %u).",
+      var, configured, cpus, var, cpus);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: why: only %u CPUs are available to this server (CPU "
+      "affinity %u CPUs, %s). More %s than CPUs do not make the work "
+      "faster: the extra threads wait for a CPU, and under a cgroup quota "
+      "the kernel pauses the whole server each time the quota is used up.",
+      var, cpus, c.affinity, quota.c_str(), what);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: why not an error: refusing would start the server "
+      "without the DuckDB plugin (no queries offloaded, copies no longer "
+      "kept current from the binary log), typically after a move to a "
+      "smaller machine or container with the old configuration file. "
+      "SET GLOBAL %s above %u is still refused.",
+      var, var, cpus);
+  DUCKDB_LOG_WARNING(
+      "%s LOWERED: to remove this warning, set %s to at most %u in the "
+      "configuration file, or give the server more CPUs (they are counted "
+      "again at the next start).",
+      var, var, cpus);
+}
+
+// Logged once the configured values are checked: what the CPU count sized.
+void log_cpu_count() {
+  const CpuCount &c = cpu_count;
+  const std::string quota =
+      c.quota != 0 ? "cgroup CPU quota " + std::to_string(c.quota)
+                   : std::string("no cgroup CPU quota");
+  DUCKDB_LOG_INFO(
+      "%u CPUs available (CPU affinity %u, %s): %u executor threads, %u "
+      "offloaded queries at once",
+      c.available, c.affinity, quota.c_str(),
+      executor_threads_value(srv_executor_threads), max_concurrent_queries());
+}
+
 LakeSettings lake_settings() {
   return {srv_data_path,
           srv_memory_limit,
+          srv_checkpoint_threshold,
           srv_threads,
           executor_threads_value(srv_executor_threads),
           srv_executor_stack_size,
@@ -195,6 +314,7 @@ bool open_engine(std::string *err) {
   BinlogReader::instance().set_batch_max_trx(srv_apply_batch_max_trx);
   BinlogReader::instance().set_batch_max_rows(srv_apply_batch_max_rows);
   BinlogReader::instance().set_batch_max_delay_ms(srv_apply_batch_max_delay_ms);
+  BinlogReader::instance().set_batch_max_bytes(srv_apply_batch_max_bytes);
   BinlogReader::instance().set_gap_first_available(srv_apply_gap_action == 1);
   if (BinlogReader::instance().start(
           static_cast<size_t>(srv_executor_stack_size), err)) {
@@ -268,7 +388,10 @@ int check_memory_limit_impl(MYSQL_THD, SYS_VAR *, void *save,
   if (value->val_int(value, &v) != 0) return 1;
   if (!value->is_unsigned(value) && v < 0) return 1;
   const unsigned long long bytes = static_cast<unsigned long long>(v);
-  if (bytes < kMinMemoryLimit) {
+  // MTR (DWL#12 step 3): a limit small enough to run out of memory with
+  // test-sized tables.
+  if (bytes < kMinMemoryLimit &&
+      !DBUG_EVALUATE_IF("duckdb_small_memory_limit", true, false)) {
     my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "duckdb_memory_limit",
              std::to_string(bytes).c_str());
     return 1;
@@ -277,6 +400,30 @@ int check_memory_limit_impl(MYSQL_THD, SYS_VAR *, void *save,
   std::lock_guard<std::mutex> guard(lake.mutex());
   std::string err;
   if (lake.is_open() && lake.set_memory_limit(bytes, &err)) {
+    my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0), err.c_str());
+    return 1;
+  }
+  *static_cast<unsigned long long *>(save) = bytes;
+  return 0;
+}
+
+int check_checkpoint_threshold_impl(MYSQL_THD, SYS_VAR *, void *save,
+                                    st_mysql_value *value) {
+  long long v;
+  if (value->val_int(value, &v) != 0) return 1;
+  const unsigned long long bytes = static_cast<unsigned long long>(v);
+  if ((!value->is_unsigned(value) && v < 0) ||
+      bytes < kMinCheckpointThreshold || bytes > kMaxCheckpointThreshold) {
+    my_error(ER_WRONG_VALUE_FOR_VAR, MYF(0), "duckdb_checkpoint_threshold",
+             value->is_unsigned(value) || v >= 0
+                 ? std::to_string(bytes).c_str()
+                 : std::to_string(v).c_str());
+    return 1;
+  }
+  Lake &lake = Lake::instance();
+  std::lock_guard<std::mutex> guard(lake.mutex());
+  std::string err;
+  if (lake.is_open() && lake.set_checkpoint_threshold(bytes, &err)) {
     my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0), err.c_str());
     return 1;
   }
@@ -458,6 +605,13 @@ int check_memory_limit(MYSQL_THD thd, SYS_VAR *var, void *save, st_mysql_value *
   return guarded(1, [&] { return check_memory_limit_impl(thd, var, save, value); });
 }
 
+int check_checkpoint_threshold(MYSQL_THD thd, SYS_VAR *var, void *save,
+                               st_mysql_value *value) {
+  return guarded(1, [&] {
+    return check_checkpoint_threshold_impl(thd, var, save, value);
+  });
+}
+
 int check_threads(MYSQL_THD thd, SYS_VAR *var, void *save, st_mysql_value *value) {
   return guarded(1, [&] { return check_threads_impl(thd, var, save, value); });
 }
@@ -495,9 +649,22 @@ MYSQL_SYSVAR_ULONGLONG(memory_limit, srv_memory_limit, PLUGIN_VAR_RQCMDARG,
                        "Mandatory: the plugin does not load without it.",
                        check_memory_limit, nullptr, 0, 0, ULLONG_MAX, 0);
 
+MYSQL_SYSVAR_ULONGLONG(
+    checkpoint_threshold, srv_checkpoint_threshold, PLUGIN_VAR_RQCMDARG,
+    "Size in bytes the DuckDB WAL may reach before DuckDB checkpoints (writes "
+    "the changed data into repository.duckdb and empties the WAL), from 1 MiB "
+    "to 64 GiB. The checkpoint runs inside the commit that crosses it, "
+    "usually an applier batch: a larger value means fewer, longer "
+    "checkpoints, a larger WAL, more DuckDB memory held by changes not yet "
+    "checkpointed and a longer restart after a crash. Default 256 MiB "
+    "(DuckDB's own default is 16 MiB).",
+    check_checkpoint_threshold, nullptr, kDefaultCheckpointThreshold,
+    kMinCheckpointThreshold,
+    kMaxCheckpointThreshold, 0);
+
 MYSQL_SYSVAR_UINT(threads, srv_threads, PLUGIN_VAR_RQCMDARG,
-                  "Number of DuckDB worker threads, from 1 to the number of "
-                  "cores. Mandatory: the plugin does not load without it.",
+                  "Number of DuckDB worker threads, from 1 to the CPUs "
+                  "available (CPU affinity and cgroup CPU quota). Mandatory: the plugin does not load without it.",
                   check_threads, nullptr, 0, 0, 65536, 0);
 
 MYSQL_SYSVAR_BOOL(encryption, srv_encryption,
@@ -533,6 +700,13 @@ void update_apply_batch_max_rows(MYSQL_THD, SYS_VAR *, void *var_ptr,
   BinlogReader::instance().set_batch_max_rows(n);
 }
 
+void update_apply_batch_max_bytes(MYSQL_THD, SYS_VAR *, void *var_ptr,
+                                  const void *save) {
+  const unsigned long long n = *static_cast<const unsigned long long *>(save);
+  *static_cast<unsigned long long *>(var_ptr) = n;
+  BinlogReader::instance().set_batch_max_bytes(n);
+}
+
 void update_apply_batch_max_delay_ms(MYSQL_THD, SYS_VAR *, void *var_ptr,
                                      const void *save) {
   const unsigned long long n = *static_cast<const unsigned long long *>(save);
@@ -564,6 +738,16 @@ MYSQL_SYSVAR_ULONGLONG(apply_batch_max_delay_ms, srv_apply_batch_max_delay_ms,
                        nullptr, update_apply_batch_max_delay_ms, 1000, 10,
                        60000, 0);
 
+MYSQL_SYSVAR_ULONGLONG(
+    apply_batch_max_bytes, srv_apply_batch_max_bytes, PLUGIN_VAR_RQCMDARG,
+    "Estimated memory of a binlog applier batch, in bytes: a batch is "
+    "committed before a transaction would take it past this size, and a "
+    "larger source transaction is written in pieces of about this size, in "
+    "one DuckDB transaction. Unlike the transaction and row limits it does "
+    "not grow while the applier is behind. With reading beside committing, "
+    "two batches can be in memory. 0: no cap.",
+    nullptr, update_apply_batch_max_bytes, 1ULL << 30, 0, 64ULL << 30, 0);
+
 MYSQL_SYSVAR_STR(apply_start_position, srv_apply_start_position,
                  PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_MEMALLOC |
                      PLUGIN_VAR_NOPERSIST,
@@ -587,6 +771,12 @@ MYSQL_THDVAR_ENUM(history_scope,
                   "the archived rows). FULL requires the "
                   "DUCKDB_HISTORY_READER privilege. Also a SET_VAR hint.",
                   check_history_scope, nullptr, 0, &history_scope_typelib);
+
+MYSQL_THDVAR_ENUM(query_lane, PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
+                  "Lane of the session's offloaded queries (DWL#12): AUTO "
+                  "(chosen from earlier runs, the InnoDB cost or heavy), "
+                  "SHORT or HEAVY. Also a SET_VAR hint.",
+                  nullptr, nullptr, 0, &query_lane_typelib);
 
 MYSQL_THDVAR_ENUM(decimal_overflow,
                   PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
@@ -729,16 +919,63 @@ MYSQL_SYSVAR_ENUM(apply_gap_action, srv_apply_gap_action, PLUGIN_VAR_RQCMDARG,
 MYSQL_SYSVAR_UINT(max_concurrent_queries, srv_max_concurrent_queries,
                   PLUGIN_VAR_RQCMDARG,
                   "Offloaded queries that compute in DuckDB at the same time; "
-                  "the others wait for a slot (SHOW PROCESSLIST \"Waiting "
-                  "for a DuckDB query slot\"; KILL QUERY and "
-                  "max_execution_time stop the wait). Too many memory-heavy "
-                  "queries at once exceed duckdb_memory_limit and make "
-                  "DuckDB spill. 0 (default): max(2, cores / 4).",
+                  "the others wait (SHOW PROCESSLIST \"Waiting to run in "
+                  "DuckDB\"; KILL QUERY and max_execution_time stop the "
+                  "wait). duckdb_short_queries_reserved of them are kept for "
+                  "short queries (lanes). Too many memory-heavy queries at "
+                  "once exceed duckdb_memory_limit and make DuckDB spill. 0 "
+                  "(default): max(2, CPUs available / 4).",
                   nullptr, nullptr, 0, 0, 65536, 0);
 
+MYSQL_SYSVAR_UINT(short_query_time, srv_short_query_time, PLUGIN_VAR_RQCMDARG,
+                  "Lanes (DWL#12): a statement whose earlier runs in DuckDB "
+                  "took less than this on average, in milliseconds, runs in "
+                  "the short lane; the others in the heavy lane. The "
+                  "statement's shape is MySQL's statement digest (values "
+                  "replaced) and the current database. 0: earlier runs are "
+                  "not used.",
+                  nullptr, nullptr, 500, 0, 86400000, 0);
+
+MYSQL_SYSVAR_ULONGLONG(short_query_cost, srv_short_query_cost,
+                       PLUGIN_VAR_RQCMDARG,
+                       "Lanes (DWL#12): a statement seen for the first time "
+                       "with use_secondary_engine = ON runs in the short lane "
+                       "when the cost of its InnoDB plan (Last_query_cost) is "
+                       "below this. The cost grows with the data: choose it "
+                       "from the costs of known short and heavy queries. 0 "
+                       "(default): not used, first runs go to the heavy lane.",
+                       nullptr, nullptr, 0, 0, ULLONG_MAX, 0);
+
+MYSQL_SYSVAR_UINT(short_queries_reserved, srv_short_queries_reserved,
+                  PLUGIN_VAR_RQCMDARG,
+                  "Lanes (DWL#12): how many of duckdb_max_concurrent_queries "
+                  "are kept for short queries; heavy queries run in the "
+                  "others, short queries in any. At most "
+                  "duckdb_max_concurrent_queries - 1 (none when that is 1).",
+                  nullptr, nullptr, 1, 1, 65536, 0);
+
+// A lower limit takes effect at once (trimming cannot fail).
+void update_lane_history_size(MYSQL_THD, SYS_VAR *, void *var_ptr,
+                              const void *save) {
+  *static_cast<unsigned long long *>(var_ptr) =
+      *static_cast<const unsigned long long *>(save);
+  lane_history_resize();
+}
+
+MYSQL_SYSVAR_ULONGLONG(lane_history_size, srv_lane_history_size,
+                       PLUGIN_VAR_RQCMDARG,
+                       "Lanes (DWL#12): memory, in bytes, for the statement "
+                       "shapes whose average time in DuckDB is kept (about "
+                       "120 bytes each, plus malloc's overhead); the least "
+                       "recently used are dropped first. 0: none kept (lanes "
+                       "from duckdb_query_lane and duckdb_short_query_cost "
+                       "only).",
+                       nullptr, update_lane_history_size, 1ULL << 20, 0,
+                       1ULL << 30, 0);
+
 MYSQL_SYSVAR_UINT(executor_threads, srv_executor_threads, PLUGIN_VAR_RQCMDARG,
-                  "Threads that run DuckDB calls, from 1 to the number of "
-                  "cores; 0 (default) is one per core. An offloaded query "
+                  "Threads that run DuckDB calls, from 1 to the CPUs "
+                  "available; 0 (default) is one per CPU. An offloaded query "
                   "holds one while DuckDB computes its first rows. DuckDB "
                   "never runs on MySQL connection threads.",
                   check_executor_threads, nullptr, 0, 0, 65536, 0);
@@ -752,10 +989,16 @@ MYSQL_SYSVAR_ULONGLONG(executor_stack_size, srv_executor_stack_size,
 SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(data_path),
                                       MYSQL_SYSVAR(memory_limit),
+                                      MYSQL_SYSVAR(checkpoint_threshold),
                                       MYSQL_SYSVAR(threads),
                                       MYSQL_SYSVAR(encryption),
                                       MYSQL_SYSVAR(executor_threads),
                                       MYSQL_SYSVAR(max_concurrent_queries),
+                                      MYSQL_SYSVAR(short_query_time),
+                                      MYSQL_SYSVAR(short_query_cost),
+                                      MYSQL_SYSVAR(short_queries_reserved),
+                                      MYSQL_SYSVAR(lane_history_size),
+                                      MYSQL_SYSVAR(query_lane),
                                       MYSQL_SYSVAR(history_undo_max_retention_days),
                                       MYSQL_SYSVAR(history_undo),
                                       MYSQL_SYSVAR(history_request_wait_timeout),
@@ -764,6 +1007,7 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(apply_debug_log),
                                       MYSQL_SYSVAR(apply_batch_max_trx),
                                       MYSQL_SYSVAR(apply_batch_max_rows),
+                                      MYSQL_SYSVAR(apply_batch_max_bytes),
                                       MYSQL_SYSVAR(apply_batch_max_delay_ms),
                                       MYSQL_SYSVAR(apply_start_position),
                                       MYSQL_SYSVAR(apply_gap_action),
@@ -858,6 +1102,10 @@ int show_last_batch(THD *, SHOW_VAR *var, char *buff) {
   return show_text(var, buff, safe_status().last_batch.c_str());
 }
 
+int show_batch_byte_closes(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().batch_byte_closes);
+}
+
 int show_batch_scale(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().batch_scale);
 }
@@ -868,6 +1116,10 @@ int show_time_wait_commit(THD *, SHOW_VAR *var, char *buff) {
 }
 int show_batch_memory_max(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().batch_memory_max);
+}
+
+int show_apply_out_of_memory_retries(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().out_of_memory_retries);
 }
 
 int show_refresh_queue(THD *, SHOW_VAR *var, char *buff) {
@@ -889,6 +1141,15 @@ int show_lag_bytes(THD *, SHOW_VAR *var, char *buff) {
 
 int show_memory_used(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().memory_used);
+}
+
+int show_wal_bytes(THD *, SHOW_VAR *var, char *buff) {
+  unsigned long long bytes = 0;
+  try {
+    bytes = Lake::instance().wal_bytes();
+  } catch (...) {
+  }
+  return show_number(var, buff, bytes);
 }
 
 int show_temp_spill(THD *, SHOW_VAR *var, char *buff) {
@@ -995,6 +1256,10 @@ int show_offload_decimal_reruns(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, offload_status().decimal_reruns);
 }
 
+int show_offload_out_of_memory(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, offload_status().out_of_memory);
+}
+
 int show_offload_refused(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, offload_status().refused);
 }
@@ -1045,6 +1310,16 @@ int show_counter(THD *, SHOW_VAR *var, char *buff) {
   *reinterpret_cast<longlong *>(buff) = static_cast<longlong>(F());
   return 0;
 }
+
+// Lanes (DWL#12), for show_counter<>.
+unsigned long long running_short() { return QuerySlot::running(Lane::SHORT); }
+unsigned long long running_heavy() { return QuerySlot::running(Lane::HEAVY); }
+unsigned long long admitted_short() { return QuerySlot::admitted(Lane::SHORT); }
+unsigned long long admitted_heavy() { return QuerySlot::admitted(Lane::HEAVY); }
+unsigned long long waits_short() { return QuerySlot::waits(Lane::SHORT); }
+unsigned long long waits_heavy() { return QuerySlot::waits(Lane::HEAVY); }
+unsigned long long wait_us_short() { return QuerySlot::wait_us(Lane::SHORT); }
+unsigned long long wait_us_heavy() { return QuerySlot::wait_us(Lane::HEAVY); }
 
 int show_query_slot_wait_us(THD *, SHOW_VAR *var, char *buff) {
   var->type = SHOW_LONGLONG;
@@ -1098,11 +1373,46 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_queries_running", reinterpret_cast<char *>(&show_queries_running),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
-    {"duckdb_query_slot_waits",
-     reinterpret_cast<char *>(&show_query_slot_waits), SHOW_FUNC,
+    {"duckdb_queries_running_short",
+     reinterpret_cast<char *>(&show_counter<running_short>), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
-    {"duckdb_query_slot_wait_us",
+    {"duckdb_queries_running_heavy",
+     reinterpret_cast<char *>(&show_counter<running_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_queries_short",
+     reinterpret_cast<char *>(&show_counter<admitted_short>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_queries_heavy",
+     reinterpret_cast<char *>(&show_counter<admitted_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_waits", reinterpret_cast<char *>(&show_query_slot_waits),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_wait_us",
      reinterpret_cast<char *>(&show_query_slot_wait_us), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_waits_short",
+     reinterpret_cast<char *>(&show_counter<waits_short>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_wait_us_short",
+     reinterpret_cast<char *>(&show_counter<wait_us_short>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_waits_heavy",
+     reinterpret_cast<char *>(&show_counter<waits_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_query_wait_us_heavy",
+     reinterpret_cast<char *>(&show_counter<wait_us_heavy>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_hits",
+     reinterpret_cast<char *>(&show_counter<lane_history_hits>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_misses",
+     reinterpret_cast<char *>(&show_counter<lane_history_misses>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_entries",
+     reinterpret_cast<char *>(&show_counter<lane_history_entries>), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lane_history_bytes",
+     reinterpret_cast<char *>(&show_counter<lane_history_bytes>), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
     {"duckdb_history_requests",
      reinterpret_cast<char *>(&show_counter<history_requests_done>), SHOW_FUNC,
@@ -1186,6 +1496,9 @@ SHOW_VAR duckdb_status_variables[] = {
     {"duckdb_offload_decimal_reruns",
      reinterpret_cast<char *>(&show_offload_decimal_reruns), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
+    {"duckdb_offload_out_of_memory",
+     reinterpret_cast<char *>(&show_offload_out_of_memory), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_offload_time_us", reinterpret_cast<char *>(&show_offload_time),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_reader_state_code",
@@ -1209,8 +1522,14 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_batch_scale", reinterpret_cast<char *>(&show_batch_scale),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_batches_closed_by_bytes",
+     reinterpret_cast<char *>(&show_batch_byte_closes), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_time_wait_commit_us",
      reinterpret_cast<char *>(&show_time_wait_commit), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_out_of_memory_retries",
+     reinterpret_cast<char *>(&show_apply_out_of_memory_retries), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_batch_memory_max",
      reinterpret_cast<char *>(&show_batch_memory_max), SHOW_FUNC,
@@ -1225,6 +1544,8 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_temp_spill_bytes", reinterpret_cast<char *>(&show_temp_spill),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_wal_bytes", reinterpret_cast<char *>(&show_wal_bytes), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_archived_rows",
      reinterpret_cast<char *>(&show_archived_rows), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
@@ -1291,11 +1612,13 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
   BinlogReader::register_psi();
   register_progress_stages();
   install_json_decoder();
+  init_cpu_count();
   auto fail = [] {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
     release_privilege();
     unregister_offload_observer(plugin_handle);
+    deinit_container_aware();
     deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
     return 1;
   };
@@ -1318,21 +1641,11 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
         "the loose- prefix). Plugin not loaded.");
     return fail();
   }
-  if (srv_threads > max_threads()) {
-    DUCKDB_LOG_ERROR(
-        "duckdb_threads must be between 1 and %u (the number of cores). "
-        "Plugin not loaded.",
-        max_threads());
-    return fail();
-  }
-  if (srv_executor_threads > max_threads()) {
-    // A configured value can exceed the cores of a smaller machine: we
-    // lower it instead of refusing to load.
-    DUCKDB_LOG_WARNING(
-        "duckdb_executor_threads=%u is above the number of cores; using %u",
-        srv_executor_threads, max_threads());
-    srv_executor_threads = max_threads();
-  }
+  lower_to_cpus("duckdb_threads", "DuckDB worker threads", &srv_threads);
+  lower_to_cpus("duckdb_executor_threads",
+                "executor threads (the threads that run DuckDB calls)",
+                &srv_executor_threads);
+  log_cpu_count();
   {
     my_h_service handle = nullptr;
     if (reg_srv->acquire("dynamic_privilege_register", &handle) != 0) {
@@ -1422,6 +1735,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_history_functions(reg_srv);
   unregister_check_function(reg_srv);
   release_privilege();
+  deinit_container_aware();
   deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
   return 0;
 }
@@ -1440,6 +1754,7 @@ void cleanup_failed_init() {
     unregister_check_function(reg_srv);
   }
   release_privilege();
+  deinit_container_aware();
   if (log_bi != nullptr)
     deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
 }
@@ -1484,6 +1799,8 @@ bool ddl_wait_refresh(THD *thd) {
   return thd != nullptr && THDVAR(thd, ddl_wait_refresh);
 }
 
+unsigned long long memory_limit_bytes() { return srv_memory_limit; }
+
 unsigned int max_concurrent_queries() {
   return srv_max_concurrent_queries != 0 ? srv_max_concurrent_queries
                                          : std::max(2U, max_threads() / 4);
@@ -1519,6 +1836,15 @@ bool offload_wait_applied(THD *thd) {
 
 bool history_scope_full(THD *thd) {
   return thd != nullptr && THDVAR(thd, history_scope) == 1;
+}
+
+unsigned int short_query_time_ms() { return srv_short_query_time; }
+unsigned long long short_query_cost() { return srv_short_query_cost; }
+unsigned int short_queries_reserved() { return srv_short_queries_reserved; }
+unsigned long long lane_history_size() { return srv_lane_history_size; }
+unsigned int query_lane(THD *thd) {
+  return thd != nullptr ? static_cast<unsigned int>(THDVAR(thd, query_lane))
+                        : 0;
 }
 
 unsigned history_undo_max_days() {

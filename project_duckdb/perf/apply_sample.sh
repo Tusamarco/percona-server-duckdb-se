@@ -19,7 +19,7 @@
 # reached, or Ctrl-C) prints a summary: lag (max, p50, p95, p99), applied
 # transactions and rows per second, batches, and where the applier's time
 # went (reading and decoding, writing in DuckDB, COMMIT, refresh after DDL),
-# and the waits of the queries offloaded meanwhile: for a query slot, for
+# and the waits of the queries offloaded meanwhile: to run in DuckDB, for
 # an executor thread, for the applier (read your writes).
 #
 # usage: MYSQL="mysql -h host -P 3306 -u dba -pSECRET" \
@@ -37,17 +37,20 @@ VARS="duckdb_apply_lag_seconds duckdb_apply_lag_bytes duckdb_apply_transactions_
 duckdb_apply_rows_written duckdb_apply_batches duckdb_apply_time_read_us
 duckdb_apply_time_write_us duckdb_apply_time_commit_us duckdb_apply_time_refresh_us
 duckdb_apply_reader_state_code duckdb_memory_used_bytes duckdb_apply_last_batch
-duckdb_offload_queries duckdb_offload_waits duckdb_query_slot_waits
-duckdb_query_slot_wait_us duckdb_executor_queue_waits duckdb_executor_queue_wait_us
+duckdb_offload_queries duckdb_offload_waits duckdb_query_waits
+duckdb_query_wait_us duckdb_executor_queue_waits duckdb_executor_queue_wait_us
 duckdb_apply_time_wait_commit_us duckdb_apply_batch_memory_max"
 IN=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
 # One query per sample, the values in the order of VARS.
 ORDER=$(for v in $VARS; do printf "'%s'," "$v"; done | sed 's/,$//')
 # duckdb_apply_last_batch is empty until the first batch: three empty
 # columns, so that every CSV row has the same columns.
+# Builds before DWL-12 (2026-12-18) name the query waits
+# duckdb_query_slot_waits / _wait_us: same columns.
 QUERY="SELECT GROUP_CONCAT(IF(VARIABLE_NAME = 'duckdb_apply_last_batch' AND VARIABLE_VALUE = '', ',,', VARIABLE_VALUE)
-         ORDER BY FIELD(VARIABLE_NAME, $ORDER) SEPARATOR '|')
-       FROM performance_schema.global_status WHERE VARIABLE_NAME IN ($IN)"
+         ORDER BY FIELD(REPLACE(VARIABLE_NAME, 'duckdb_query_slot_wait', 'duckdb_query_wait'), $ORDER) SEPARATOR '|')
+       FROM performance_schema.global_status
+       WHERE VARIABLE_NAME IN ($IN, 'duckdb_query_slot_waits', 'duckdb_query_slot_wait_us')"
 
 
 summary() {
