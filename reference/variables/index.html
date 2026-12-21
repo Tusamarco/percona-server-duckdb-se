@@ -3824,7 +3824,7 @@
 </tr>
 </tbody>
 </table>
-<p>Setting it restarts the applier at the start of that binary log, which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, <a href="../../operations/troubleshooting/">Troubleshooting</a>). A command: the variable stays empty afterwards. Not persisted.</p>
+<p>Setting it restarts the applier at the start of that binary log (<code>FIRST</code>: the oldest one; <code>CURRENT</code>: the current end of the current binary log), which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, <a href="../../operations/troubleshooting/">Troubleshooting</a>). A command: the variable stays empty afterwards. Not persisted.</p>
 <h3 id="duckdb_checkpoint_threshold"><code>duckdb_checkpoint_threshold</code><a class="headerlink" href="#duckdb_checkpoint_threshold" title="Permanent link">&para;</a></h3>
 <table>
 <thead>

@@ -2554,7 +2554,7 @@ with an error that gives the reason (see
 <tr>
 <td><code>TINYINT</code>, <code>SMALLINT</code>, <code>MEDIUMINT</code>, <code>INT</code>, <code>BIGINT</code></td>
 <td><code>TINYINT</code>, <code>SMALLINT</code>, <code>INTEGER</code>, <code>INTEGER</code>, <code>BIGINT</code>; <code>UTINYINT</code> ... <code>UBIGINT</code> when <code>UNSIGNED</code></td>
-<td>Unsigned <code>+</code> and <code>*</code> run in DuckDB only when the result cannot leave 0..2^64-1. Unsigned <code>-</code> is refused (MySQL raises error 1690 for a negative result).</td>
+<td>Unsigned <code>+</code> and <code>*</code> run in DuckDB only when the result cannot leave 0..2^64-1. Unsigned <code>-</code> runs in DuckDB: we compute the exact difference, and a row out of range stops the run, so the statement runs on InnoDB and gets MySQL's own answer (in FULL scope, error 1690).</td>
 </tr>
 <tr>
 <td><code>DECIMAL(p,s)</code>, p ≤ 38</td>
