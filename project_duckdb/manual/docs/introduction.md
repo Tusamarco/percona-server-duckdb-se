@@ -109,3 +109,10 @@ runs with `use_secondary_engine` OFF and FORCED and the results are compared.
 
 The [Limitations](operations/limitations.md) page lists what this version
 does not do.
+
+## Other implementations
+
+Other projects bring DuckDB to MySQL-family servers in different ways: a
+service beside the server, a forked analytic replica, a storage engine.
+[Comparison with other implementations](about/comparison.md) compares them
+and says which fits best when.

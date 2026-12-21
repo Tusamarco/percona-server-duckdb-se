@@ -107,6 +107,7 @@ nav:
       - Troubleshooting: operations/troubleshooting.md
       - Limitations: operations/limitations.md
   - About:
+      - Comparison with other implementations: about/comparison.md
       - Credits: about/credits.md
 
 validation:
