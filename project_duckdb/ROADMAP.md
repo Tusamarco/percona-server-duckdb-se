@@ -11,14 +11,14 @@ stage usable on its own.
 
 ```
   🛼 Skate ───── 🛹 Skateboard ───── 🚲 Bicycle ───── 🏍️ Motorcycle ───── 🚗 Car ───── 🏎️ Formula One
-   done            done             ◀ we are here       next              GA          beyond GA
+   done            done               done           ◀ we are here         GA         beyond GA
 ```
 
-Status on 2026-12-17. "Done" refers to the `duckdb-beta` branch, where work
-is integrated after its tests; `9.7-duckdb`, the main line, holds the proof
-of concept on Percona Server 9.7.4 and receives the beta when it is
-consolidated. Each line below names the worklog (DWL) that holds the
-details, in `project_duckdb/`.
+Status on 2026-12-21. "Done" refers to the `duckdb-beta` branch, where work
+is integrated after its tests; since 2026-12-21 the main line `9.7-duckdb`
+is aligned with it (the proof of concept stays as the tag `duckdb-poc`).
+Each line below names the worklog (DWL) that holds the details, in
+`project_duckdb/`.
 
 ## 🛼 Skate: it moves (done, November 2026)
 
@@ -44,7 +44,7 @@ reports: the proof of concept.
 - History maintenance: correct or erase archived rows, with undo (DWL#8)
 - TPC-H: all 22 queries in DuckDB with identical results
 
-## 🚲 Bicycle: it takes you somewhere real (in progress, Beta)
+## 🚲 Bicycle: it takes you somewhere real (done, 21 December 2026)
 
 Real-world SQL, real workloads, and the confidence that nothing is lost.
 
@@ -66,9 +66,11 @@ Real-world SQL, real workloads, and the confidence that nothing is lost.
 - Done: a reference manual in the style of the MySQL manual, with the
   architecture explained piece by piece:
   https://tusamarco.github.io/percona-server-duckdb-se/
-- Next: the motorcycle below; resource governance (DWL#12) is done
+- Done: a fair comparison with the other DuckDB projects for MySQL and
+  MariaDB (DBTrail, AliSQL, MariaDB's engine), in the manual; what we
+  learned from it became actions in the worklogs below
 
-## 🏍️ Motorcycle: fast and safe in traffic (planned, Beta complete)
+## 🏍️ Motorcycle: fast and safe in traffic (in progress, Beta complete)
 
 Ready for production trials: governed, measured, backed up.
 
@@ -79,7 +81,9 @@ Ready for production trials: governed, measured, backed up.
   archived rows apart (DWL#13)
 - Backup, restore and replica provisioning; import of history from
   Parquet, CSV and JSON, export to Parquet (DWL#14)
-- Continuous integration and quality gates (DWL#15)
+- Continuous integration and quality gates: CI on every supported
+  server, a randomized copy checker, replication crash tests, a benchmark
+  others can repeat (DWL#15)
 - Runs on upstream MySQL 9.7 too, not only Percona Server (DWL#16)
 - Faster selective access: data clustered for the common filters
   (DWL#24)
