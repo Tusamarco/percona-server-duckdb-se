@@ -427,7 +427,7 @@ with the reason).
 
 | MySQL type | DuckDB type in the lake | Notes |
 |---|---|---|
-| `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT`, `BIGINT` | `TINYINT`, `SMALLINT`, `INTEGER`, `INTEGER`, `BIGINT`; `UTINYINT` ... `UBIGINT` when `UNSIGNED` | Unsigned `+` and `*` run in DuckDB only when they cannot leave 0..2^64-1; unsigned `-` is refused (MySQL error 1690). |
+| `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT`, `BIGINT` | `TINYINT`, `SMALLINT`, `INTEGER`, `INTEGER`, `BIGINT`; `UTINYINT` ... `UBIGINT` when `UNSIGNED` | Unsigned `+` and `*` run in DuckDB only when they cannot leave 0..2^64-1. Unsigned `-` runs in DuckDB: we compute the exact difference, and a row out of range stops the run, so the statement runs on InnoDB and gets MySQL's own answer (FULL scope: error 1690). |
 | `DECIMAL(p,s)`, p ≤ 38 | `DECIMAL(p,s)` | Exact. Results MySQL declares above 38 digits: `duckdb_decimal_overflow` (section 6). |
 | `DECIMAL(p,s)`, p > 38 | not supported | The table cannot be loaded. |
 | `FLOAT`, `DOUBLE` | `FLOAT`, `DOUBLE` | FLOAT values are sent as FLOAT (MySQL's shortest digits). SUM / AVG: last digits can differ (`duckdb_offload_float_aggregates`). |
@@ -1518,6 +1518,9 @@ functions, available as soon as the plugin is loaded (delete and count
 since 2026-11-28, update since 2026-11-29), change them with MySQL's
 semantics:
 
+Errors of these functions (and of `duckdb_check_copy`) come back as
+`ER_UDF_ERROR`: `<function> UDF failed; <reason>`.
+
 ```sql
 -- how many rows a DELETE or UPDATE would change; nothing changes
 SELECT duckdb_history_count('DELETE FROM shop.orders_h WHERE created_at < ''2020-01-01''', FALSE);
@@ -1859,7 +1862,8 @@ this server (section 8), from `lake.__mysql.history_requests`: `MODE`
 (`local`, `replicated`), `KIND` (`DELETE`, `UPDATE`), the table, `FORCE_LIVE`, `ROWS_CHANGED` and
 `LIVE_ROWS_CHANGED` (live rows changed with force: the copy became
 `DIVERGED`), `STATE` (`done`, `undone`, `final`, `final (purge)`,
-`final (DDL)`, ...), `UNDO_MODE` (`table`, `skipped (session)`, `none`,
+`final (DDL)`, `final (reload)`, `final (unload)`, `final (undo removed)`,
+`failed: <reason>`), `UNDO_MODE` (`table`, `skipped (session)`, `none`,
 `none (live rows)`), `UNDO_UNTIL` (end of the undo window; NULL without
 undo), `REQUESTED_BY` (user@host), `REQUESTED_AT`,
 `STATEMENT` (as written), `GTID` and `REQUEST_KEY` (replicated requests:
@@ -2007,7 +2011,10 @@ Before 2026-11-20 `FIRST` was refused here ("before the applied position").
 A query that should run in DuckDB but does not: `SHOW GLOBAL STATUS LIKE
 'duckdb_offload_last_refusal'` gives the reason of the last refusal; run it
 with `use_secondary_engine = FORCED` to get the reason as an error, or look
-at the optimizer trace (section 7). Common reasons:
+at the optimizer trace (section 7). The full list of refusal codes, with
+what each means and what to do, is in the manual:
+https://tusamarco.github.io/percona-server-duckdb-se/reference/refusals/.
+Common reasons:
 `unsupported_function:<name>`, `not_loaded:<table>`, `table_refreshing:<table>`
 (its refresh after a DDL is queued or running), `in_subquery_collation`
 (the two sides of an IN subquery have different collations),
@@ -2152,7 +2159,7 @@ Test helpers (progress you can watch, clean stop): `duckdb_test_helpers.sql`.
 | `duckdb_apply_batch_max_bytes` | global | yes | 1 GiB | 0 .. 64 GiB | Estimated memory of a batch (the estimate of `duckdb_apply_batch_memory_max`): a batch is committed before a transaction would take it past this size, and a larger transaction is applied in pieces of about this size inside one DuckDB transaction. Unlike the two limits above it does not grow while the applier is behind. 0: no cap. Since 2026-12-20 (DWL#12). |
 | `duckdb_apply_batch_max_delay_ms` | global | yes | 1000 | 10 .. 60000 | A batch is committed at most this long after its first change (bounds the lag under light load). While the applier is behind, batches close on size and stay open up to 16 times this delay. |
 | `duckdb_apply_gap_action` | global | yes | STOP | STOP, FIRST_AVAILABLE | When binary logs the applier needs were purged and loaded tables miss changes: stop in error state, or warn and continue at the first available binary log. |
-| `duckdb_apply_start_position` | global | yes (command) | `""` | binary log name, FIRST, CURRENT | Setting it restarts the applier at the start of that binary log, which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, section 10). A command: the variable stays empty afterwards. Not persisted. |
+| `duckdb_apply_start_position` | global | yes (command) | `""` | binary log name, FIRST, CURRENT | Setting it restarts the applier at the start of that binary log (`FIRST`: the oldest one; `CURRENT`: the current end of the current binary log), which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, section 10). A command: the variable stays empty afterwards. Not persisted. |
 | `duckdb_discard_stale_copy` | global | yes (command) | `""` | `'db.table'` | Setting it drops a stale copy (after DROP TABLE or SECONDARY_ENGINE = NULL of a history table, or a failed refresh), whether the MySQL table exists or not. History copies need `duckdb_unload_history_confirm=ON`. A command: the variable stays empty afterwards. Not persisted. |
 | `duckdb_history_scope` | session, global, `SET_VAR` | yes | LIVE | LIVE, FULL | What queries see in history tables: live rows only, or also archived rows. FULL requires `DUCKDB_HISTORY_READER` and the `duckdb_guard` plugin, and always runs in DuckDB (or fails with the reason). |
 | `duckdb_apply_debug_log` | global | yes | OFF | ON, OFF | Testing aid: one error log line per change and per table of each batch, with DuckDB row counts (needs `log_error_verbosity=3`). |
