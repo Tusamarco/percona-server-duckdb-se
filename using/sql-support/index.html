@@ -1,0 +1,3984 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../queries/">
+      
+      
+        <link rel="next" href="../explain/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>SQL support - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#sql-support" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              SQL support
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../architecture/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/variables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../operations/monitoring/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/credits/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Summary">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#query-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query structure
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#predicates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Predicates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#expressions-and-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Expressions and functions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#aggregates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#data-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data types
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tables-and-consistency" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tables and consistency
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#strings-and-collations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Strings and collations
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Strings and collations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#grouped-strings-and-duckdb_grouped_spelling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Grouped strings and duckdb_grouped_spelling
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#like-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LIKE on any collation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#string-expressions-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        String expressions on any collation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#distinct-and-set-operations-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DISTINCT and set operations on any collation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#instr-locate-position-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        INSTR, LOCATE, POSITION on any collation
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="INSTR, LOCATE, POSITION on any collation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#collate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        COLLATE
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#window-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Window functions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Window functions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#ranking-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ranking functions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#aggregates-over-a-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates over a window
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lead-lag-first_value-last_value-nth_value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LEAD, LAG, FIRST_VALUE, LAST_VALUE, NTH_VALUE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#range-frames-with-an-interval" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        RANGE frames with an INTERVAL
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#date-and-time-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Date and time functions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Date and time functions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#timestampdiff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TIMESTAMPDIFF
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#intervals-of-any-unit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Intervals of any unit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#str_to_date" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        STR_TO_DATE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#date_format-dayname-monthname" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DATE_FORMAT, DAYNAME, MONTHNAME
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cast-and-convert" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CAST and CONVERT
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aggregates_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Aggregates">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bit_and-bit_or-bit_xor-std-and-variance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BIT_AND, BIT_OR, BIT_XOR, STD and VARIANCE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#with-rollup-cube-grouping-sets-and-grouping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WITH ROLLUP, CUBE, GROUPING SETS and GROUPING()
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#group_concat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GROUP_CONCAT
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-translated" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not translated
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../architecture/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/applier/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/offload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/refusals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Summary">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#query-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query structure
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#predicates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Predicates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#expressions-and-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Expressions and functions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#aggregates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#data-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data types
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tables-and-consistency" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tables and consistency
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#strings-and-collations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Strings and collations
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Strings and collations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#grouped-strings-and-duckdb_grouped_spelling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Grouped strings and duckdb_grouped_spelling
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#like-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LIKE on any collation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#string-expressions-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        String expressions on any collation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#distinct-and-set-operations-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DISTINCT and set operations on any collation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#instr-locate-position-on-any-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        INSTR, LOCATE, POSITION on any collation
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="INSTR, LOCATE, POSITION on any collation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#collate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        COLLATE
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#window-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Window functions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Window functions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#ranking-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ranking functions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#aggregates-over-a-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates over a window
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lead-lag-first_value-last_value-nth_value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LEAD, LAG, FIRST_VALUE, LAST_VALUE, NTH_VALUE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#range-frames-with-an-interval" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        RANGE frames with an INTERVAL
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#date-and-time-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Date and time functions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Date and time functions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#timestampdiff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TIMESTAMPDIFF
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#intervals-of-any-unit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Intervals of any unit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#str_to_date" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        STR_TO_DATE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#date_format-dayname-monthname" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DATE_FORMAT, DAYNAME, MONTHNAME
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cast-and-convert" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CAST and CONVERT
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aggregates_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Aggregates">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bit_and-bit_or-bit_xor-std-and-variance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BIT_AND, BIT_OR, BIT_XOR, STD and VARIANCE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#with-rollup-cube-grouping-sets-and-grouping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WITH ROLLUP, CUBE, GROUPING SETS and GROUPING()
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#group_concat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GROUP_CONCAT
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-translated" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not translated
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="sql-support">SQL support<a class="headerlink" href="#sql-support" title="Permanent link">&para;</a></h1>
+<p>This page lists what an offloaded query can contain and what is refused. It
+starts with summary tables, construct by construct, then describes the
+constructs with rules of their own: collations, grouped strings, LIKE,
+string expressions, DISTINCT and set operations, INSTR / LOCATE, window
+functions, date functions, aggregates, ROLLUP and GROUP_CONCAT.</p>
+<p>Only reads are offloaded: writes, DDL and transactions stay on InnoDB by
+design. Anything not covered is not an error: with <code>use_secondary_engine =
+ON</code> the query runs on InnoDB, and with <code>FORCED</code> it fails with the reason
+(the reason codes are listed in <a href="../../reference/refusals/">Refusal reasons</a>).
+The rule for every item is the same: <strong>a query is offloaded only when the
+result is exactly InnoDB's.</strong> How a query is chosen for DuckDB is described
+in <a href="../queries/">Queries in DuckDB</a>.</p>
+<p>The TPC-H benchmark runs all of its 22 queries in DuckDB.</p>
+<h2 id="summary">Summary<a class="headerlink" href="#summary" title="Permanent link">&para;</a></h2>
+<p>Status values: <strong>Supported</strong>; <strong>Partial</strong> (what is missing is in the
+notes); <strong>Not supported</strong> (the query runs on InnoDB); <strong>Not applicable</strong>
+(not part of MySQL, or not a read).</p>
+<h3 id="query-structure">Query structure<a class="headerlink" href="#query-structure" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Construct</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SELECT, FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT / OFFSET</td>
+<td>Supported</td>
+<td>LIMIT and OFFSET must be constants or parameters.</td>
+</tr>
+<tr>
+<td>DISTINCT, COUNT(DISTINCT)</td>
+<td>Supported</td>
+<td>On <code>_ci</code> and PAD SPACE strings, compared on the collation keys (see <a href="#distinct-and-set-operations-on-any-collation">DISTINCT and set operations</a>).</td>
+</tr>
+<tr>
+<td>Inner, CROSS, LEFT, RIGHT joins</td>
+<td>Supported</td>
+<td></td>
+</tr>
+<tr>
+<td>NATURAL and USING joins</td>
+<td>Supported</td>
+<td>MySQL resolves them into equalities.</td>
+</tr>
+<tr>
+<td>FULL OUTER JOIN</td>
+<td>Not applicable</td>
+<td>Not in MySQL.</td>
+</tr>
+<tr>
+<td>Derived tables, views, non-recursive CTEs (<code>WITH</code>)</td>
+<td>Supported</td>
+<td></td>
+</tr>
+<tr>
+<td>LATERAL derived tables</td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>Recursive CTEs</td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>UNION, INTERSECT, EXCEPT (DISTINCT and ALL, nested, with ORDER BY / LIMIT)</td>
+<td>Supported</td>
+<td>The columns of a set operation must not mix kinds (a number with a string, TIMESTAMP with DATETIME). On <code>_ci</code> and PAD SPACE strings the rows compare on the collation keys.</td>
+</tr>
+<tr>
+<td>Subqueries: scalar, IN, NOT IN, EXISTS, NOT EXISTS, ANY / ALL, correlated or not</td>
+<td>Partial</td>
+<td>IN, NOT IN (with NULLs), EXISTS, NOT EXISTS, scalar subqueries in any clause, ANY / ALL. Refused: an IN subquery whose two sides have different collations (the same collation, <code>_bin</code> or <code>_ci</code>, is offloaded); a correlated scalar subquery without an aggregate.</td>
+</tr>
+<tr>
+<td>EXISTS / IN / NOT EXISTS inside OR</td>
+<td>Supported</td>
+<td></td>
+</tr>
+<tr>
+<td>Row value constructors: <code>(a, b) IN (...)</code>, <code>(a, b) = (...)</code></td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>Prepared statement parameters, stored program variables and parameters, user variables (<code>@x</code>)</td>
+<td>Supported</td>
+<td>Their value is used as a constant at every execution. A statement that assigns a user variable (<code>@x := ...</code>) is refused.</td>
+</tr>
+<tr>
+<td>GROUP BY ... WITH ROLLUP, ROLLUP(), CUBE(), GROUPING SETS, GROUPING()</td>
+<td>Supported</td>
+<td>See <a href="#with-rollup-cube-grouping-sets-and-grouping">WITH ROLLUP, CUBE, GROUPING SETS</a>.</td>
+</tr>
+<tr>
+<td>Window functions</td>
+<td>Supported</td>
+<td>ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE, LEAD, LAG, FIRST_VALUE, LAST_VALUE, NTH_VALUE, aggregates over a window, ROWS and RANGE frames. See <a href="#window-functions">Window functions</a>.</td>
+</tr>
+<tr>
+<td>A column that depends on the GROUP BY columns, shown without an aggregate (<code>GROUP BY w_id</code> showing <code>w_ytd</code>)</td>
+<td>Supported</td>
+<td>Under <code>ONLY_FULL_GROUP_BY</code> (the default). Without that mode: refused (<code>ungrouped_column</code>).</td>
+</tr>
+<tr>
+<td>A grouped string shown in a join; GROUP BY a string expression</td>
+<td>Supported</td>
+<td>Follows <a href="#grouped-strings-and-duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code></a>.</td>
+</tr>
+<tr>
+<td>SQL_CALC_FOUND_ROWS</td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>TABLESAMPLE</td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>VALUES and TABLE statements, JSON_TABLE</td>
+<td>Not supported</td>
+<td>Table functions are refused.</td>
+</tr>
+<tr>
+<td>Statements other than SELECT</td>
+<td>Not applicable</td>
+<td>INSERT ... SELECT, CREATE ... SELECT, UPDATE and DELETE run on InnoDB.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="predicates">Predicates<a class="headerlink" href="#predicates" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Construct</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>=</code>, <code>&lt;&gt;</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code>; BETWEEN; IN (list); IS [NOT] NULL; AND, OR, NOT</td>
+<td>Supported</td>
+<td>Every collation. The values of an IN list must be constants.</td>
+</tr>
+<tr>
+<td>IS [NOT] TRUE / FALSE / UNKNOWN</td>
+<td>Supported</td>
+<td></td>
+</tr>
+<tr>
+<td>NULL-safe equality <code>&lt;=&gt;</code></td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>LIKE, NOT LIKE, ESCAPE</td>
+<td>Supported</td>
+<td>Every collation; see <a href="#like-on-any-collation">LIKE</a>. Patterns with more than 256 <code>%</code> are refused.</td>
+</tr>
+<tr>
+<td>REGEXP, RLIKE</td>
+<td>Not supported</td>
+<td>SIMILAR TO is not in MySQL.</td>
+</tr>
+<tr>
+<td>A string compared with a number</td>
+<td>Not supported</td>
+<td>MySQL converts both to DOUBLE.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="expressions-and-functions">Expressions and functions<a class="headerlink" href="#expressions-and-functions" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Construct</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>+</code>, <code>-</code>, <code>*</code> on signed numbers, <code>/</code> on DOUBLE, exact division of integers and DECIMAL, DIV, MOD, unary minus</td>
+<td>Supported</td>
+<td>Exact division as MySQL, with <code>div_precision_increment</code>.</td>
+</tr>
+<tr>
+<td>Unsigned arithmetic</td>
+<td>Supported</td>
+<td><code>+</code> and <code>*</code> only when they cannot overflow; subtraction checked in DuckDB. See <a href="../queries/#unsigned-arithmetic">Queries in DuckDB</a>.</td>
+</tr>
+<tr>
+<td>DECIMAL results declared above 38 digits</td>
+<td>Supported</td>
+<td>Computed as DECIMAL(38, scale); see <a href="../queries/#decimal-results-above-38-digits"><code>duckdb_decimal_overflow</code></a>.</td>
+</tr>
+<tr>
+<td>CASE, IF, IFNULL, COALESCE, NULLIF</td>
+<td>Supported</td>
+<td>Simple CASE on an ENUM / SET column compares the text under the collation, or the index with integer WHEN values. Refused: mixed WHEN types, an ENUM / SET as a CASE result.</td>
+</tr>
+<tr>
+<td>CAST, CONVERT</td>
+<td>Partial</td>
+<td>See <a href="#cast-and-convert">CAST and CONVERT</a>.</td>
+</tr>
+<tr>
+<td>Numeric functions</td>
+<td>Partial</td>
+<td>ABS, ROUND (a DOUBLE with MySQL's half-to-even rounding), FLOOR, CEILING, SIGN, TRUNCATE (exact numbers), SQRT, LN, LOG, LOG2, LOG10, GREATEST / LEAST of numbers. Refused: EXP, POW (overflow errors differ), RAND.</td>
+</tr>
+<tr>
+<td>String functions</td>
+<td>Partial</td>
+<td>CHAR_LENGTH, LENGTH (UTF-8 character sets and ascii), SUBSTRING, LEFT, RIGHT, CONCAT, CONCAT_WS, TRIM (spaces or one character), REPLACE, REVERSE, LPAD, RPAD, INSTR, LOCATE, POSITION, <code>x COLLATE c</code>. Refused: UPPER, LOWER (case mapping differs), ASCII. Not reviewed (refused): REGEXP functions, SOUNDEX, FORMAT and the other string functions.</td>
+</tr>
+<tr>
+<td>Date parts: YEAR, MONTH, DAYOFMONTH, DAYOFYEAR, QUARTER, DAYOFWEEK, WEEKDAY, HOUR, MINUTE, SECOND, DATE</td>
+<td>Supported</td>
+<td>Of DATE, DATETIME and TIMESTAMP values.</td>
+</tr>
+<tr>
+<td>EXTRACT(unit FROM ...)</td>
+<td>Supported</td>
+<td>Every unit except WEEK (it depends on <code>default_week_format</code>).</td>
+</tr>
+<tr>
+<td>Date arithmetic</td>
+<td>Supported</td>
+<td><code>d +/- INTERVAL</code>, DATE_ADD, DATE_SUB, ADDDATE, SUBDATE, TIMESTAMPADD, DATEDIFF, TO_DAYS, LAST_DAY, DAYNAME, MONTHNAME (English names), TIMESTAMPDIFF. See <a href="#timestampdiff">TIMESTAMPDIFF</a> and <a href="#intervals-of-any-unit">Intervals</a>.</td>
+</tr>
+<tr>
+<td>NOW() / CURRENT_TIMESTAMP, CURDATE() / CURRENT_DATE, CURTIME(), UTC_TIMESTAMP, UTC_DATE, UTC_TIME, UNIX_TIMESTAMP()</td>
+<td>Supported</td>
+<td>The value MySQL fixed at the start of the statement, so <code>SET TIMESTAMP</code> and the session time zone apply. A DATE column compared with NOW() compares as DATETIME, as in MySQL. SYSDATE() is refused (it changes during the statement).</td>
+</tr>
+<tr>
+<td>DATE_FORMAT</td>
+<td>Partial</td>
+<td>English names (<code>lc_time_names = en_US</code>). Refused: the week codes <code>%U %u %V %v %X %x</code>, comparisons of the result with constants. GROUP BY and DISTINCT on any translated format; ORDER BY on fixed-width numeric formats (<code>'%Y-%m-%d'</code>, <code>'%Y-%m'</code>).</td>
+</tr>
+<tr>
+<td>STR_TO_DATE</td>
+<td>Supported</td>
+<td>MySQL's own parser, every format code, MySQL's warnings. See <a href="#str_to_date">STR_TO_DATE</a>.</td>
+</tr>
+<tr>
+<td>Date functions on TIMESTAMP columns</td>
+<td>Supported</td>
+<td>In the session time zone, any zone. See <a href="../queries/#timestamp-columns-and-time-zones">TIMESTAMP columns and time zones</a>.</td>
+</tr>
+<tr>
+<td>Bit operators (<code>&amp;</code>, <code>|</code>, <code>^</code>, <code>~</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code>)</td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>JSON functions</td>
+<td>Not supported</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h3 id="aggregates">Aggregates<a class="headerlink" href="#aggregates" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Construct</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>COUNT, SUM, AVG, MIN, MAX, also with DISTINCT</td>
+<td>Supported</td>
+<td>Exact SUM and AVG of integers and DECIMAL. SUM and AVG of FLOAT and DOUBLE follow <a href="../../reference/variables/#duckdb_offload_float_aggregates"><code>duckdb_offload_float_aggregates</code></a>: the last digits can differ (DuckDB adds in parallel, in no fixed order).</td>
+</tr>
+<tr>
+<td>STD, STDDEV, STDDEV_POP, STDDEV_SAMP, VARIANCE, VAR_POP, VAR_SAMP</td>
+<td>Supported</td>
+<td>See <a href="#bit_and-bit_or-bit_xor-std-and-variance">BIT_AND, BIT_OR, BIT_XOR, STD and VARIANCE</a>.</td>
+</tr>
+<tr>
+<td>BIT_AND, BIT_OR, BIT_XOR</td>
+<td>Supported</td>
+<td>64 bits as MySQL. DOUBLE and string arguments are refused.</td>
+</tr>
+<tr>
+<td>GROUP_CONCAT</td>
+<td>Supported</td>
+<td>See <a href="#group_concat">GROUP_CONCAT</a>.</td>
+</tr>
+<tr>
+<td>JSON_ARRAYAGG, JSON_OBJECTAGG</td>
+<td>Not supported</td>
+<td></td>
+</tr>
+<tr>
+<td>FILTER (WHERE ...), ordered-set aggregates</td>
+<td>Not applicable</td>
+<td>Not in MySQL.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="data-types">Data types<a class="headerlink" href="#data-types" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Integers (signed and unsigned), DECIMAL up to 38 digits, FLOAT, DOUBLE</td>
+<td>Supported</td>
+<td></td>
+</tr>
+<tr>
+<td>CHAR, VARCHAR, TEXT, BINARY, VARBINARY, BLOB, every character set and collation</td>
+<td>Supported</td>
+<td>Non-binary collations compare through hidden weight columns.</td>
+</tr>
+<tr>
+<td>DATE, DATETIME, TIMESTAMP, YEAR, TIME</td>
+<td>Supported</td>
+<td>YEAR and TIME have rules of their own: see <a href="../queries/#year-bit-time-enum-and-set-in-queries">Queries in DuckDB</a>.</td>
+</tr>
+<tr>
+<td>BIT, ENUM, SET</td>
+<td>Supported</td>
+<td>Rules in <a href="../queries/#year-bit-time-enum-and-set-in-queries">Queries in DuckDB</a>.</td>
+</tr>
+<tr>
+<td>DECIMAL above 38 digits</td>
+<td>Not supported</td>
+<td>A table with such a column cannot be loaded.</td>
+</tr>
+<tr>
+<td>JSON, spatial types</td>
+<td>Partial</td>
+<td>Loadable: the column can be selected, tested with IS NULL and counted. JSON and spatial functions, comparisons, GROUP BY, ORDER BY, DISTINCT and windows on them are refused.</td>
+</tr>
+<tr>
+<td>VECTOR</td>
+<td>Not supported</td>
+<td>A table with such a column cannot be loaded.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="tables-and-consistency">Tables and consistency<a class="headerlink" href="#tables-and-consistency" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tables with a primary key</td>
+<td>Supported</td>
+<td></td>
+</tr>
+<tr>
+<td>Tables without a primary key</td>
+<td>Not supported</td>
+<td>They cannot be loaded.</td>
+</tr>
+<tr>
+<td>Tables with foreign keys</td>
+<td>Supported</td>
+<td>Also with cascading keys while <code>innodb_native_foreign_keys = OFF</code> (the default); with ON a cascading child is refused at load.</td>
+</tr>
+<tr>
+<td>Partitioned tables</td>
+<td>Supported</td>
+<td>DROP PARTITION as a way to archive rows is not supported (purge the rows first).</td>
+</tr>
+<tr>
+<td>Read your own writes</td>
+<td>Supported</td>
+<td><a href="../queries/#read-your-own-writes"><code>duckdb_offload_wait_applied</code></a>.</td>
+</tr>
+<tr>
+<td>Queries in multi-statement transactions</td>
+<td>Not applicable</td>
+<td>MySQL never uses a secondary engine there; InnoDB answers.</td>
+</tr>
+<tr>
+<td>Isolation</td>
+<td>Supported</td>
+<td>Each offloaded statement reads the last applied state, which includes every commit of the session.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="strings-and-collations">Strings and collations<a class="headerlink" href="#strings-and-collations" title="Permanent link">&para;</a></h2>
+<p>String comparisons, joins, GROUP BY, ORDER BY, COUNT(DISTINCT) and MIN /
+MAX follow the column's collation for every collation: binary collations
+(<code>_bin</code>) directly, the others (<code>_ci</code>, <code>_as_cs</code>, <code>general_ci</code>, latin1 ...)
+through the hidden weight columns of the copy, which hold MySQL's sort key.
+Trailing spaces are ignored under PAD SPACE collations, as in MySQL. The
+mechanism is described in
+<a href="../../architecture/collations/">Collations and MySQL functions</a>.</p>
+<p>Not offloaded on non-<code>_bin</code> strings: IN subqueries mixing two collations,
+and UPPER / LOWER (not translated). A copy loaded before weight columns
+existed refuses such comparisons (<code>collation:&lt;column&gt; (... copy without
+weights: reload it)</code>): reload it.</p>
+<h3 id="grouped-strings-and-duckdb_grouped_spelling">Grouped strings and duckdb_grouped_spelling<a class="headerlink" href="#grouped-strings-and-duckdb_grouped_spelling" title="Permanent link">&para;</a></h3>
+<p>Under a <code>_ci</code> or PAD SPACE collation a group can hold values that are equal
+under the collation but spelled differently (<code>'Done'</code>, <code>'done'</code>, <code>'done '</code>).
+MySQL shows the first one it meets, which depends on its join order. This
+matters for a grouped string column shown in a join, a grouped string
+expression, a column that depends on the GROUP BY columns, and MIN / MAX of
+such strings in a join or over a window.
+<a href="../../reference/variables/#duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code></a>
+decides:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ANY</code> (default)</td>
+<td>Offloaded; one of the spellings is shown (the same value for the collation, maybe not byte for byte InnoDB's).</td>
+</tr>
+<tr>
+<td><code>STRICT</code></td>
+<td>Offloaded only when each group of the result holds a single stored value, checked in the query (the statement runs first, before its first row is sent); otherwise InnoDB answers (<code>grouped_string_value_in_join</code>). Under FULL scope the query fails instead.</td>
+</tr>
+</tbody>
+</table>
+<p>Always exact, in both modes: the table's primary key in GROUP BY (<code>GROUP BY
+s.id, s.name</code>), a CHAR column under a binary collation (its equal values are
+identical), MIN / MAX on one table (the tie is broken on the primary key, as
+InnoDB's scan meets the rows). SELECT DISTINCT of <code>utf8mb4_bin</code> /
+<code>utf8mb3_bin</code> (PAD SPACE) columns runs on the padded key.</p>
+<h2 id="like-on-any-collation">LIKE on any collation<a class="headerlink" href="#like-on-any-collation" title="Permanent link">&para;</a></h2>
+<p>LIKE and NOT LIKE run in DuckDB under every collation with exactly MySQL's
+result (the <a href="../../tutorial/">tutorial</a> walks through an example):</p>
+<ul>
+<li><strong>Binary collations</strong> (<code>utf8mb4_bin</code>, <code>utf8mb4_0900_bin</code>, <code>latin1_bin</code>,
+  <code>ascii_bin</code> ...): DuckDB's own LIKE, which matches character for character
+  there as MySQL does.</li>
+<li><strong>Every other collation</strong> (<code>utf8mb4_0900_ai_ci</code>, <code>_as_cs</code>,
+  <code>utf8mb4_general_ci</code>, <code>utf8mb4_unicode_ci</code>, <code>latin1_swedish_ci</code>,
+  <code>cp1251_general_ci</code> ...): the plugin registers a function in DuckDB,
+  <code>mysql_like()</code>, that calls the collation's own LIKE code (the <code>wildcmp</code> of
+  MySQL's character set library) on each value. The rules are therefore
+  MySQL's, including the ones that surprise:<ul>
+<li>LIKE compares <strong>character by character</strong>: under <code>utf8mb4_0900_ai_ci</code>
+  <code>'a' LIKE 'á'</code> and <code>'A' LIKE 'a'</code> are true, but <code>'ß' LIKE 'ss'</code> is
+  false although <code>'ß' = 'ss'</code> is true (<code>ß</code> is one character, <code>ss</code> two;
+  <code>'ß' LIKE '_'</code> is true);</li>
+<li>trailing spaces count: <code>'a ' LIKE 'a'</code> is false, also under PAD SPACE
+  collations where <code>'a ' = 'a'</code>;</li>
+<li>the escape is <code>\</code> (none under <code>NO_BACKSLASH_ESCAPES</code>), or the ESCAPE
+  character, which may be any character (<code>ESCAPE 'é'</code>);</li>
+<li>the LIKE's collation decides, not the column's: <code>name LIKE 'José%'
+  COLLATE utf8mb4_0900_as_cs</code> is accent- and case-sensitive on a <code>_ci</code>
+  column, and <code>bin_col LIKE 'jose%' COLLATE utf8mb4_0900_ai_ci</code> is
+  case-insensitive on a binary column.</li>
+</ul>
+</li>
+</ul>
+<p>To check what DuckDB runs, use <code>EXPLAIN FORMAT=TREE</code> (with <code>FORCED</code>, or a
+query that goes to DuckDB), then <code>SHOW WARNINGS</code> (see <a href="../explain/">EXPLAIN</a>).
+The note <code>DuckDB SQL</code> shows <code>mysql_like(&lt;column&gt;, '&lt;pattern bytes&gt;'::BLOB,
+&lt;escape&gt;, &lt;collation&gt;)</code>: the pattern in the collation's character set, the
+escape as a number (92 is <code>\</code>), and the collation number (<code>SELECT
+COLLATION_NAME FROM information_schema.COLLATIONS WHERE ID = 255</code> gives
+<code>utf8mb4_0900_ai_ci</code>).</p>
+<p>Stays on InnoDB (with <code>FORCED</code>, an error with the reason):</p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>like_pattern_not_constant</code></td>
+<td>The pattern is a column or an expression of the row (<code>name LIKE city</code>).</td>
+</tr>
+<tr>
+<td><code>like_pattern_wildcards</code></td>
+<td>The pattern has more than 256 <code>%</code>: MySQL's LIKE recurses once per <code>%</code>, and its stack check does not run in DuckDB's threads, so the depth is bounded.</td>
+</tr>
+<tr>
+<td><code>like_on_binary_string</code></td>
+<td>The value is a binary string (<code>VARBINARY</code>, <code>BLOB</code>).</td>
+</tr>
+<tr>
+<td><code>like_padded_char</code></td>
+<td>A CHAR column while <code>sql_mode</code> has <code>PAD_CHAR_TO_FULL_LENGTH</code> (deprecated).</td>
+</tr>
+<tr>
+<td><code>like_pattern_charset</code></td>
+<td>The pattern has characters the collation's character set cannot hold.</td>
+</tr>
+<tr>
+<td><code>like_argument</code></td>
+<td>LIKE on a constant or on a value that is not a string.</td>
+</tr>
+</tbody>
+</table>
+<p>Cost: the function is called once per row and DuckDB cannot use it to skip
+data, but it runs on DuckDB's threads over columnar data. Measured on 10
+million rows under <code>utf8mb4_0900_ai_ci</code> (release build): 0.18 to 0.58 s in
+DuckDB against 2.0 to 3.9 s on InnoDB, results identical. Other conditions
+of the same WHERE still prune data as usual.</p>
+<h2 id="string-expressions-on-any-collation">String expressions on any collation<a class="headerlink" href="#string-expressions-on-any-collation" title="Permanent link">&para;</a></h2>
+<p>A column under a non-binary collation compares, groups and sorts in DuckDB
+through its hidden weight column. A string <strong>expression</strong> has no stored
+weight; the plugin registers a second function in DuckDB, <code>mysql_weight()</code>,
+which computes MySQL's weight of each value with the collation's own code
+(<code>strnxfrm</code>, the same bytes a weight column holds). So these run in DuckDB
+with InnoDB's result:</p>
+<ul>
+<li>comparisons with constants or columns, IN (list), BETWEEN:
+  <code>SUBSTRING(name, 1, 3) = 'abc'</code>, <code>LEFT(a.name, 2) = b.code</code>;</li>
+<li>ORDER BY an expression, MIN / MAX of an expression (one table: ties
+  between equal values are broken by the primary key, as InnoDB's scan meets
+  them);</li>
+<li>GROUP BY an expression; the grouped value shown follows
+  <a href="#grouped-strings-and-duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code></a>;</li>
+<li>simple CASE (<code>CASE city WHEN 'malaga' THEN ...</code>), compared as <code>=</code>;</li>
+<li><code>x IN (SELECT y ...)</code> and NOT IN, with x and y under the same collation
+  (NULLs as MySQL).</li>
+</ul>
+<p>The expression itself must be one the plugin translates (SUBSTRING, LEFT,
+RIGHT, CONCAT, CONCAT_WS, TRIM, REPLACE, REVERSE, LPAD, RPAD ...; not UPPER
+/ LOWER). In the DuckDB SQL (<code>EXPLAIN</code>, then <code>SHOW WARNINGS</code>) it appears as
+<code>mysql_weight(&lt;expression&gt;, &lt;collation number&gt;)</code>, compared with the
+constant's weight, which MySQL computes when the query is planned.</p>
+<p>Stays on InnoDB (with <code>FORCED</code>, an error with the reason):</p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>grouped_string_value_in_join</code></td>
+<td>With <code>duckdb_grouped_spelling = STRICT</code>: a grouped value shown (a column in a join, or an expression) whose group holds several spellings equal under the collation (<code>'Mál'</code>, <code>'Mal'</code>, <code>'MÁL'</code>).</td>
+</tr>
+<tr>
+<td><code>in_subquery_collation</code></td>
+<td><code>x IN (SELECT y ...)</code> with x and y under different collations.</td>
+</tr>
+<tr>
+<td><code>weight_expression_charset</code></td>
+<td>An expression compared under a collation of another character set that cannot hold every character (not utf8mb4).</td>
+</tr>
+<tr>
+<td><code>padded_min_max_in_join</code></td>
+<td>With <code>duckdb_grouped_spelling = STRICT</code>: MIN / MAX of a <code>_ci</code> or PAD SPACE string in a join (which equal value comes first depends on the join order).</td>
+</tr>
+</tbody>
+</table>
+<p>Cost: computing the weight row by row costs more than reading a stored
+weight column, but stays well ahead of InnoDB. Measured on 10 million rows
+under <code>utf8mb4_0900_ai_ci</code> (release build): 0.43 to 0.68 s in DuckDB against
+2.3 to 5.5 s on InnoDB for comparisons, IN, GROUP BY, ORDER BY and MIN / MAX
+of expressions, against 0.085 s for a plain column compared through its
+stored weight. Results identical.</p>
+<h2 id="distinct-and-set-operations-on-any-collation">DISTINCT and set operations on any collation<a class="headerlink" href="#distinct-and-set-operations-on-any-collation" title="Permanent link">&para;</a></h2>
+<p><code>SELECT DISTINCT</code> and UNION, INTERSECT, EXCEPT compare rows; a <code>_ci</code> or PAD
+SPACE string compares by its collation (<code>'Rome' = 'ROME'</code>, <code>'a' = 'a '</code>
+under PAD SPACE). They run in DuckDB on the collation keys of the columns
+(the weight columns, <code>mysql_weight()</code>, the PAD SPACE key), with MySQL's
+results:</p>
+<ul>
+<li><code>SELECT DISTINCT</code>, also after GROUP BY, HAVING and aggregates, with ORDER
+  BY and LIMIT: DuckDB's <code>DISTINCT ON</code> the keys of the select list;</li>
+<li>UNION DISTINCT and UNION ALL in any mix: the rows chained, then one row
+  per key up to the last DISTINCT, as MySQL evaluates them;</li>
+<li>INTERSECT and EXCEPT, DISTINCT and ALL, chains of several: the left rows
+  with (without) a right row of the same keys, NULLs matching NULLs; the ALL
+  forms keep the multiplicities (the smaller of the two counts, the
+  difference); the values come from the left query, as in MySQL;</li>
+<li>the spelling a group shows follows <code>duckdb_grouped_spelling</code>: <code>ANY</code> (the
+  default) one of the group's; with <code>STRICT</code> the query runs on InnoDB when a
+  group holds several spellings (<code>grouped_string_value_in_join</code>).</li>
+</ul>
+<p>In the DuckDB SQL (<code>EXPLAIN</code>, then <code>SHOW WARNINGS</code>) a DISTINCT appears as
+<code>SELECT DISTINCT ON (t0."__w_name") ...</code>, an INTERSECT ALL as a
+<code>row_number() OVER (PARTITION BY ...)</code> filtered against a count of the right
+rows with <code>IS NOT DISTINCT FROM</code>.</p>
+<p>The columns of a set operation must not mix kinds: a number with a string,
+or TIMESTAMP with DATETIME, is refused (<code>set_operation_mixed_types</code>), because
+MySQL's conversions differ.</p>
+<h2 id="instr-locate-position-on-any-collation">INSTR, LOCATE, POSITION on any collation<a class="headerlink" href="#instr-locate-position-on-any-collation" title="Permanent link">&para;</a></h2>
+<p>INSTR, LOCATE (also with its start position) and POSITION run in DuckDB
+under every collation with MySQL's result: on a binary collation DuckDB's
+<code>instr</code>, otherwise a third function the plugin registers, <code>mysql_locate()</code>,
+which runs MySQL's own search (the collation's <code>strstr</code>, as MySQL's LOCATE
+does). The position counts characters (<code>INSTR('Straße 5, Köln', 'koln')</code> is
+11: <code>ß</code> is one character, <code>ö</code> matches <code>o</code> under <code>_ai_ci</code>); a start position
+of 0, a negative one or one beyond the end gives 0, an empty needle gives the
+start position, NULL gives NULL.</p>
+<p>Stays on InnoDB:</p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>integer_argument:locate</code></td>
+<td>A start position that is not an integer: MySQL rounds it, and DuckDB might not round the same way.</td>
+</tr>
+<tr>
+<td><code>locate_charset</code></td>
+<td>A column or expression whose character set the collation's cannot hold.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="collate">COLLATE<a class="headerlink" href="#collate" title="Permanent link">&para;</a></h3>
+<p><code>x COLLATE c</code> is translated: the text of <code>x</code>, with <code>c</code> for what compares it
+(<code>name COLLATE utf8mb4_0900_as_cs = 'José'</code> is compared on MySQL's weights
+under <code>utf8mb4_0900_as_cs</code>).</p>
+<h2 id="window-functions">Window functions<a class="headerlink" href="#window-functions" title="Permanent link">&para;</a></h2>
+<p>Window functions run in DuckDB, each printed with its window inline from
+the window MySQL resolved, so named windows (<code>OVER w</code>) and inheritance
+(<code>OVER (w ORDER BY ...)</code>) need nothing more. They work over a GROUP BY
+result (<code>RANK() OVER (ORDER BY SUM(amount) DESC)</code>), in ORDER BY, and in a
+derived table filtered outside (<code>WHERE rn = 1</code>). Window functions over a
+derived table's or CTE's columns, computed ones included (<code>LAG(tot) OVER
+(...) FROM (SELECT ..., SUM(x) AS tot ...) t</code>), work too.</p>
+<p>The window's keys:</p>
+<ul>
+<li><strong>PARTITION BY</strong>: the collation key of each item (the weight column,
+  MySQL's weight computed in DuckDB, the PAD SPACE key), so <code>'Paris'</code>,
+  <code>'paris'</code> and <code>'Paris  '</code> are one partition under a <code>_ci</code> PAD SPACE
+  collation;</li>
+<li><strong>ORDER BY</strong>: the sort key (weights for <code>_ci</code>, ENUM / SET by index), with
+  MySQL's NULL placement written out (<code>NULLS FIRST</code> ascending, <code>NULLS LAST</code>
+  descending). Peers (the rows RANK, DENSE_RANK, PERCENT_RANK and CUME_DIST
+  count as equal) are the rows equal under the collation.</li>
+</ul>
+<p>A JSON or spatial column in a window's PARTITION BY or ORDER BY is refused
+(<code>json_or_geometry_in_window</code>). JSON_ARRAYAGG and JSON_OBJECTAGG over a
+window are not supported.</p>
+<h3 id="ranking-functions">Ranking functions<a class="headerlink" href="#ranking-functions" title="Permanent link">&para;</a></h3>
+<p>ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST and NTILE(n). A frame
+clause on a ranking function is ignored, by MySQL and DuckDB alike. NTILE
+takes a positive integer constant or parameter, as MySQL requires
+(otherwise <code>ntile_argument</code>).</p>
+<div class="admonition note">
+<p class="admonition-title">Ties</p>
+<p>ROW_NUMBER and NTILE number the rows that tie in the window's ORDER BY
+in an order SQL leaves undefined; MySQL and DuckDB may differ there, as
+two runs of either may. End the window's ORDER BY with a unique column
+when the numbers must be repeatable.</p>
+</div>
+<h3 id="aggregates-over-a-window">Aggregates over a window<a class="headerlink" href="#aggregates-over-a-window" title="Permanent link">&para;</a></h3>
+<p>COUNT, SUM, AVG, MIN and MAX over a window are translated as without one,
+each aggregate call followed by the window: SUM of integers and DECIMAL is
+exact, AVG of integers and DECIMAL uses MySQL's exact division (<code>sum(x) OVER
+w</code> divided by <code>count(x) OVER w</code>), FLOAT / DOUBLE follow
+<code>duckdb_offload_float_aggregates</code> as for GROUP BY. BIT_AND / BIT_OR /
+BIT_XOR and STD / VARIANCE work over a window too.</p>
+<ul>
+<li>The frame is printed as MySQL resolved it: ROWS or RANGE, UNBOUNDED
+  PRECEDING / FOLLOWING, CURRENT ROW, <code>n PRECEDING / FOLLOWING</code> with a
+  constant or a parameter (<code>ROWS BETWEEN ? PRECEDING AND CURRENT ROW</code>).
+  RANGE with an offset needs one numeric ORDER BY item, as in MySQL (a
+  DECIMAL offset too). With no frame written, the standard's default
+  applies, the same in DuckDB (with ORDER BY from the start of the partition
+  to the current row and its peers, without it the whole partition). An
+  empty frame gives NULL (COUNT gives 0).</li>
+<li>After GROUP BY, an aggregate of the groups goes inside the window
+  (<code>SUM(SUM(amount)) OVER (ORDER BY day)</code>, <code>AVG(SUM(x)) OVER ()</code>,
+  <code>MAX(COUNT(*)) OVER (...)</code>), also with joins.</li>
+<li>MIN / MAX of a <code>_ci</code> or PAD SPACE string over a window: equal values
+  spelled differently tie; <code>duckdb_grouped_spelling = ANY</code> shows one of
+  them, <code>STRICT</code> refuses (<code>padded_min_max_in_window</code>).</li>
+</ul>
+<h3 id="lead-lag-first_value-last_value-nth_value">LEAD, LAG, FIRST_VALUE, LAST_VALUE, NTH_VALUE<a class="headerlink" href="#lead-lag-first_value-last_value-nth_value" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>LEAD / LAG(expr [, offset [, default]])</strong>: the offset is a non-negative
+  integer constant or parameter (otherwise <code>lead_lag_offset</code>); the default
+  applies only to rows beyond the partition (a NULL value stays NULL), as in
+  DuckDB's lead / lag; the frame does not apply.</li>
+<li>The result type is MySQL's (the type of <code>IFNULL(expr, default)</code>), and the
+  expression and the default are converted to it as MySQL converts them:
+  numbers to the result's number type (<code>LAG(int_col, 1, 2.5)</code> is a
+  DECIMAL), DATE to DATETIME at midnight, TIMESTAMP to the session time
+  zone, and in a text result numbers and dates as MySQL prints them
+  (integers, DECIMAL with its scale, DATE, DATETIME / TIMESTAMP without
+  fractional seconds), ENUM / SET values as their text. Refused
+  (<code>window_default_type</code>): a text result that would hold the text of a
+  DOUBLE or of fractional seconds (MySQL prints them its own way); TIME,
+  YEAR, BIT mixed with another type.</li>
+<li><strong>FIRST_VALUE / LAST_VALUE / NTH_VALUE(expr, n)</strong> over the frame, as in
+  MySQL: with ORDER BY and no frame written, up to the current row's last
+  peer (LAST_VALUE then gives the last peer, not the partition's last row);
+  n is a positive integer constant or parameter (otherwise
+  <code>nth_value_argument</code>). RESPECT NULLS and FROM FIRST only, as MySQL itself.</li>
+</ul>
+<h3 id="range-frames-with-an-interval">RANGE frames with an INTERVAL<a class="headerlink" href="#range-frames-with-an-interval" title="Permanent link">&para;</a></h3>
+<p><code>RANGE ... INTERVAL n unit PRECEDING / FOLLOWING</code> on a DATE, DATETIME or
+TIMESTAMP ORDER BY: units YEAR, QUARTER, MONTH, WEEK, DAY, HOUR, MINUTE,
+SECOND, MICROSECOND; months clamp to the month's end, as MySQL's date
+arithmetic; a DATE key is compared as a timestamp (an INTERVAL of hours on a
+DATE works as in MySQL); a TIMESTAMP is read in the session time zone (any
+zone). Two-unit intervals (<code>'1:30' HOUR_MINUTE</code>) and non-integer values
+(<code>1.5 DAY</code>) are accepted too, as described in
+<a href="#intervals-of-any-unit">Intervals of any unit</a>. GROUPS frames and EXCLUDE
+are refused (<code>window_frame</code>), as MySQL refuses them itself.</p>
+<h2 id="date-and-time-functions">Date and time functions<a class="headerlink" href="#date-and-time-functions" title="Permanent link">&para;</a></h2>
+<h3 id="timestampdiff">TIMESTAMPDIFF<a class="headerlink" href="#timestampdiff" title="Permanent link">&para;</a></h3>
+<p>TIMESTAMPDIFF(unit, a, b) is computed as MySQL computes it: both values as
+DATETIME (a DATE at midnight, a TIMESTAMP in the session time zone, a string
+constant as MySQL reads it).</p>
+<ul>
+<li>MICROSECOND to WEEK: the difference in microseconds, truncated toward
+  zero.</li>
+<li>MONTH, QUARTER, YEAR: complete calendar months from the earlier value to
+  the later one, minus one when the later day of month is smaller, or the
+  same day at an earlier time; QUARTER and YEAR divide the months; the sign
+  comes at the end. <code>TIMESTAMPDIFF(MONTH, '2024-01-31', '2024-02-29')</code> is 0,
+  <code>'2024-03-31'</code> to <code>'2025-02-28'</code> is 10 (DuckDB's own <code>date_diff</code> /
+  <code>date_sub</code> would give 1 and 11, so they are not used).</li>
+<li>Refused (<code>timestampdiff_argument</code>): TIME arguments (MySQL puts them on the
+  current date), strings that are not constants.</li>
+</ul>
+<p>Across a change of the clocks, TIMESTAMPDIFF counts wall-clock time, as
+MySQL does.</p>
+<h3 id="intervals-of-any-unit">Intervals of any unit<a class="headerlink" href="#intervals-of-any-unit" title="Permanent link">&para;</a></h3>
+<p>DATE_ADD, DATE_SUB, ADDDATE, SUBDATE, TIMESTAMPADD, <code>d + INTERVAL ...</code> and
+RANGE window frames accept a constant interval of any unit, read by MySQL's
+own code (<code>get_interval_value()</code>) and added as MySQL adds it:</p>
+<ul>
+<li>two-unit intervals: <code>'1:30' HOUR_MINUTE</code>, <code>'1 2:3:4' DAY_SECOND</code>, <code>'1-6'
+  YEAR_MONTH</code>, <code>'1:02:03.000004' HOUR_MICROSECOND</code>, negative ones
+  (<code>'-1:30'</code>);</li>
+<li>non-integer and string values with MySQL's rounding: <code>1.5 DAY</code> is 2 days,
+  <code>1.5 SECOND</code> is 1.5 seconds, <code>'2' DAY</code> is 2 days;</li>
+<li>YEAR / QUARTER / MONTH / YEAR_MONTH as months (clamped to the month's
+  end), DAY / WEEK as days, every other unit as an exact number of
+  microseconds; a DATE with a time unit gives a DATETIME, as in MySQL;</li>
+<li>the interval may be a literal, a parameter or a user variable; a NULL
+  interval gives NULL;</li>
+<li>beyond year 9999 the result is NULL with warning 1441, as in MySQL.</li>
+</ul>
+<p>Refused: an interval MySQL reads with a warning (<code>INTERVAL 'x1' DAY</code>: MySQL
+raises it for each row; <code>interval_value_with_warning</code>), parts beyond MySQL's
+limits (<code>interval_out_of_range</code>). A column as the interval keeps the rule
+of one unit with an integer count (<code>date_add_unit</code> otherwise).</p>
+<h3 id="str_to_date">STR_TO_DATE<a class="headerlink" href="#str_to_date" title="Permanent link">&para;</a></h3>
+<p>STR_TO_DATE(str, format) runs MySQL's own parser inside DuckDB
+(<code>mysql_str_to_date()</code> / <code>mysql_str_to_time()</code>, a port of MySQL's
+<code>extract_date_time()</code> calling MySQL's helpers):</p>
+<ul>
+<li>any format, a constant or a column; the result type is the one MySQL
+  chooses from a constant format: DATE with date codes only, TIME with time
+  codes only, DATETIME with both, with microseconds when <code>%f</code> is used;
+  DATETIME(6) for a format that is not a constant;</li>
+<li>MySQL's leniency: one-digit months and days, English month and day names
+  (<code>%M %b %W %a</code>), <code>%D</code> (<code>5th</code>), <code>%r %T %p</code>, <code>%j</code>, the week codes <code>%U %u %V
+  %v</code> with <code>%X %x</code>, <code>%. %@ %#</code>; trailing text ignored with warning 1292;</li>
+<li>NULL with warning 1411 for a value that does not parse or an impossible
+  date, under the session's <code>sql_mode</code> (NO_ZERO_IN_DATE, NO_ZERO_DATE,
+  ALLOW_INVALID_DATES) as in MySQL;</li>
+<li>an integer argument is read as its digits (<code>STR_TO_DATE(20240105,
+  '%Y%m%d')</code>).</li>
+</ul>
+<p>Refused:</p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>str_to_date_zero_dates</code></td>
+<td>A <code>sql_mode</code> without NO_ZERO_DATE or NO_ZERO_IN_DATE for a DATE / DATETIME result: MySQL would return zero dates, which DuckDB cannot hold. The default mode has both.</td>
+</tr>
+<tr>
+<td><code>str_to_date_charset</code></td>
+<td>Strings of character sets other than utf8mb4, utf8mb3, ascii or binary: the parser reads bytes.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="date_format-dayname-monthname">DATE_FORMAT, DAYNAME, MONTHNAME<a class="headerlink" href="#date_format-dayname-monthname" title="Permanent link">&para;</a></h3>
+<p>DATE_FORMAT is built code by code from DuckDB date parts, with English names:
+<code>lc_time_names</code> must be <code>en_US</code> (otherwise <code>lc_time_names</code>). The week codes
+<code>%U %u %V %v %X %x</code> are refused (<code>date_format_code</code>). GROUP BY and DISTINCT
+work on any translated format; ORDER BY on fixed-width numeric formats such
+as <code>'%Y-%m-%d'</code> or <code>'%Y-%m'</code>. Comparing the result with a constant is
+refused. DAYNAME and MONTHNAME follow the same <code>lc_time_names</code> rule.</p>
+<h2 id="cast-and-convert">CAST and CONVERT<a class="headerlink" href="#cast-and-convert" title="Permanent link">&para;</a></h2>
+<p><code>CAST</code> / <code>CONVERT</code> of numbers and dates:</p>
+<ul>
+<li><strong>Sources</strong>: integers, DECIMAL, DATE, DATETIME, TIMESTAMP columns (read in
+  the session time zone), YEAR (a column or YEAR(): a number, and as text a
+  column zero-filled).</li>
+<li><strong>Targets</strong>: SIGNED, UNSIGNED, DECIMAL(M,D), DOUBLE / FLOAT, CHAR[(N)],
+  DATETIME(n), DATE. Rounding is half away from zero, as in MySQL.</li>
+<li><strong>Refused</strong> (<code>cast_source:&lt;cast&gt;</code>, <code>cast_as_binary</code>,
+  <code>cast_decimal_over_38_digits</code>): string, DOUBLE, TIME and TIMESTAMP
+  constant sources; casts MySQL clips with a warning (an integer part that
+  may not fit); BIGINT UNSIGNED to SIGNED; fewer fractional digits;
+  DATETIME(n &gt; 0) to CHAR; BINARY, TIME, YEAR and JSON targets; <code>CONVERT ...
+  USING</code>.</li>
+</ul>
+<h2 id="aggregates_1">Aggregates<a class="headerlink" href="#aggregates_1" title="Permanent link">&para;</a></h2>
+<h3 id="bit_and-bit_or-bit_xor-std-and-variance">BIT_AND, BIT_OR, BIT_XOR, STD and VARIANCE<a class="headerlink" href="#bit_and-bit_or-bit_xor-std-and-variance" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>BIT_AND, BIT_OR, BIT_XOR</strong>: BIGINT UNSIGNED over the 64 bits of each
+  value, as MySQL: a negative integer as its two's complement, a DECIMAL
+  rounded half away from zero first, BIT columns as their value; NULLs
+  skipped; a group with no value gives 18446744073709551615 for BIT_AND and
+  0 for BIT_OR / BIT_XOR (DuckDB alone would give NULL). Refused: DOUBLE
+  arguments, strings (MySQL combines binary strings byte by byte)
+  (<code>bit_aggregate_argument</code>), DECIMAL beyond 18 integer digits
+  (<code>bit_aggregate_decimal_range</code>).</li>
+<li><strong>STD, STDDEV, STDDEV_POP, STDDEV_SAMP, VARIANCE, VAR_POP, VAR_SAMP</strong>:
+  DOUBLE in both engines, each with its own running algorithm. Like SUM /
+  AVG of FLOAT / DOUBLE they follow
+  <a href="../../reference/variables/#duckdb_offload_float_aggregates"><code>duckdb_offload_float_aggregates</code></a>:
+  <code>APPROXIMATE</code> (the default) runs them in DuckDB, where the last digits may
+  differ; <code>REFUSE</code> keeps them on InnoDB. They return NULL for no row, and
+  the sample forms return NULL for one row, as in MySQL.</li>
+<li>Both work grouped and over a window, with frames.</li>
+</ul>
+<h3 id="with-rollup-cube-grouping-sets-and-grouping">WITH ROLLUP, CUBE, GROUPING SETS and GROUPING()<a class="headerlink" href="#with-rollup-cube-grouping-sets-and-grouping" title="Permanent link">&para;</a></h3>
+<p><code>GROUP BY ... WITH ROLLUP</code> and <code>GROUP BY ROLLUP(...)</code> become DuckDB's <code>GROUP
+BY ROLLUP(&lt;keys&gt;)</code>, the keys being those of GROUP BY (weights / PAD SPACE
+keys for text, so <code>'b'</code> and <code>'B'</code>, <code>'x'</code> and <code>'x '</code> roll up together).
+<code>GROUPING(col, ...)</code> becomes <code>grouping()</code> of the same keys (a bitmask, the
+first argument the high bit, as in MySQL), in the select list, HAVING and
+ORDER BY.</p>
+<ul>
+<li>Without ORDER BY, the rows come in MySQL's order: keys sorted under the
+  collation (ENUM by index), real NULL keys first, each subtotal right after
+  its group, the grand total last. With ORDER BY, that order breaks the ties
+  (a real NULL group comes before the grand total).</li>
+<li>ORDER BY a grouped ENUM / SET sorts its string, NULL first in the rollup
+  rows (MySQL sorts the rollup's output, where the column is a string);
+  ORDER BY another ENUM / SET column is refused (<code>enum_order_in_rollup</code>).</li>
+<li>Over a join MySQL may copy the joined rows into a temporary table before
+  rolling them up (STREAM / MATERIALIZE in <code>EXPLAIN FORMAT=TREE</code>); an ENUM /
+  SET key then sorts by its index or by its string depending on the plan.
+  Such a key is refused (<code>enum_key_in_rollup_over_join</code>) unless the query's
+  ORDER BY names it.</li>
+<li>A rolled-up column is NULL in its subtotal rows; a grouped <code>_ci</code> / PAD
+  SPACE column shows one spelling (<code>duckdb_grouped_spelling = ANY</code>); under
+  <code>STRICT</code> a ROLLUP over such a column is refused
+  (<code>grouped_string_value_in_rollup</code>: the per-group spelling check does not
+  reach the subtotal rows).</li>
+<li>Aggregates of every kind, DISTINCT ones included, joins and LIMIT are
+  supported.</li>
+</ul>
+<p><code>CUBE(...)</code> and <code>GROUPING SETS (...)</code>: MySQL 9.7 runs them only in a
+secondary engine (error 6033, <code>ER_CANNOT_EXECUTE_IN_PRIMARY</code>, on InnoDB),
+so DuckDB is where they run; there is no InnoDB fallback (a refusal is an
+error). The grouping sets are MySQL's own (the GROUP BY elements' set bits),
+<code>()</code> included; GROUPING() and the NULLs of rolled-up rows behave as for
+ROLLUP. Without ORDER BY the rows come in ROLLUP's order extended: for each
+key in turn, <code>grouping(key)</code> then the key (collation order, ENUM by index
+whatever the plan, NULLs first). MySQL defines no order of its own here.</p>
+<h3 id="group_concat">GROUP_CONCAT<a class="headerlink" href="#group_concat" title="Permanent link">&para;</a></h3>
+<p>GROUP_CONCAT([DISTINCT] expr, ... [ORDER BY ...] [SEPARATOR s]) is computed
+as MySQL computes it:</p>
+<ul>
+<li>each row's fields are joined as CONCAT's text (integers, DECIMAL with its
+  scale, DATE, DATETIME(0), strings); a row with a NULL field is skipped;
+  the result is NULL when no row is left;</li>
+<li>ORDER BY uses MySQL's keys (collation weights, ENUM by index, NULLs first
+  ascending); ties, and no ORDER BY, follow the primary key's order when the
+  query has one table (InnoDB's reading order in a plain scan); with several
+  tables and no ORDER BY, DuckDB's order under <code>duckdb_grouped_spelling =
+  ANY</code>, refused under <code>STRICT</code> (<code>group_concat_order</code>);</li>
+<li>DISTINCT compares each field by its collation (<code>Paris</code> and <code>paris</code> are one
+  value under <code>_ci</code>) and lists the values in the order of those keys, as
+  MySQL's unique tree does; where equal values have several spellings, one
+  is shown (<code>ANY</code>; <code>STRICT</code> refuses); with ORDER BY on the same fields in
+  one direction too. DISTINCT with ORDER BY on other expressions is refused
+  (<code>group_concat_distinct_order</code>: which row MySQL keeps depends on its
+  reading order);</li>
+<li>the result is cut at <code>group_concat_max_len</code> bytes on a character
+  boundary, with warning 1260 for each cut group
+  (<code>mysql_group_concat_cut()</code>); its "Row N" counts the values of that group,
+  where MySQL counts the rows of the whole statement in its reading order (a
+  documented difference).</li>
+</ul>
+<p>Refused: result character sets other than utf8mb4 / utf8mb3 / ascii (MySQL
+cuts in bytes of that character set; <code>group_concat_charset</code>), values printed
+as a DOUBLE or with fractional seconds (as for CONCAT; <code>concat_argument</code>).
+A self-join where the aggregate reads a column of both copies of the table
+is supported. GROUP_CONCAT is not a window function in MySQL.</p>
+<h2 id="not-translated">Not translated<a class="headerlink" href="#not-translated" title="Permanent link">&para;</a></h2>
+<p>These are answered by InnoDB (with <code>FORCED</code>, an error with the reason):</p>
+<ul>
+<li>unsigned <code>+</code> / <code>*</code> that could leave 0..2^64-1 (unsigned subtraction is
+  checked in DuckDB, see
+  <a href="../queries/#unsigned-arithmetic">Unsigned arithmetic</a>);</li>
+<li>functions outside the lists above (UPPER / LOWER, CAST of a string,
+  REGEXP, JSON functions, bit operators ...; <code>unsupported_function:&lt;name&gt;</code>);</li>
+<li>comparing a string column with a number (<code>string_number_comparison</code>);</li>
+<li>the constructs marked <strong>Not supported</strong> in the summary tables.</li>
+</ul>
+<p>Each refusal has a reason code; the full list, grouped, with what to do
+about each, is in <a href="../../reference/refusals/">Refusal reasons</a>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

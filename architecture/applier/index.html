@@ -1,0 +1,3820 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../executor/">
+      
+      
+        <link rel="next" href="../ddl-refresh/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Binlog applier - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#binlog-applier" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Binlog applier
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/variables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../operations/monitoring/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/credits/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/sql-support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#overview" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overview
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#required-server-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Required server settings
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wake-up-the-after_commit-notification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wake-up: the after_commit notification
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-reader" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The reader
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The reader">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#table-map-and-row-decoding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Table map and row decoding
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#filtering-of-loaded-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Filtering of loaded tables
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#row-image-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Row image checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#purge-detection-archive-marks-instead-of-deletes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Purge detection: archive marks instead of deletes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#collapse-per-primary-key" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Collapse per primary key
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#batches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batches
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Batches">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#adaptive-batch-size-while-behind" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Adaptive batch size while behind
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#byte-cap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Byte cap
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-committer-and-the-readcommit-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The committer and the read/commit overlap
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#large-transactions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Large transactions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-applied-position-exactly-once-after-a-crash" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The applied position: exactly once after a crash
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#out-of-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Out of memory
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#binary-log-retention-and-gaps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Binary log retention and gaps
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_apply_start_position" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_start_position
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#applier-states" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Applier states
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#freshness-for-queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Freshness for queries
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#crash-safety" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Crash safety
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#monitoring-the-applier" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Monitoring the applier
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../offload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/refusals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#overview" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overview
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#required-server-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Required server settings
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wake-up-the-after_commit-notification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wake-up: the after_commit notification
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-reader" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The reader
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The reader">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#table-map-and-row-decoding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Table map and row decoding
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#filtering-of-loaded-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Filtering of loaded tables
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#row-image-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Row image checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#purge-detection-archive-marks-instead-of-deletes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Purge detection: archive marks instead of deletes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#collapse-per-primary-key" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Collapse per primary key
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#batches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batches
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Batches">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#adaptive-batch-size-while-behind" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Adaptive batch size while behind
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#byte-cap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Byte cap
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-committer-and-the-readcommit-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The committer and the read/commit overlap
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#large-transactions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Large transactions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-applied-position-exactly-once-after-a-crash" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The applied position: exactly once after a crash
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#out-of-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Out of memory
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#binary-log-retention-and-gaps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Binary log retention and gaps
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_apply_start_position" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_start_position
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#applier-states" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Applier states
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#freshness-for-queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Freshness for queries
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#crash-safety" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Crash safety
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#monitoring-the-applier" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Monitoring the applier
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="binlog-applier">Binlog applier<a class="headerlink" href="#binlog-applier" title="Permanent link">&para;</a></h1>
+<p>The binlog applier keeps every DuckDB copy current. It runs inside the
+plugin, reads the server's own binary log after each InnoDB commit, and
+applies the changes of loaded tables to the DuckDB repository in batches,
+each committed in one DuckDB transaction together with the binary log
+position it reaches. This page describes how the applier works and what it
+guarantees: the server settings it depends on, how it is woken up, how it
+reads, filters, decodes and collapses changes, how batches are formed and
+committed, how large transactions and out-of-memory conditions are handled,
+how the applied position makes recovery exact, and how queries wait for it.
+DDL statements are covered in <a href="../ddl-refresh/">DDL refresh</a>.</p>
+<h2 id="overview">Overview<a class="headerlink" href="#overview" title="Permanent link">&para;</a></h2>
+<p>The applier uses only public server interfaces: a transaction observer to
+learn about commits, the server's binary log file reader, and the in-tree
+binary log event library (<code>libs/mysql/binlog/event</code>) to parse events. It
+needs no replication channel and no replica.</p>
+<p>Three plugin threads do the work:</p>
+<table>
+<thead>
+<tr>
+<th>Thread</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reader</td>
+<td>Reads the binary log, decodes the row events of loaded tables, detects purges, collapses changes per primary key and fills a batch. Handles DDL statements, large transactions and replicated history requests.</td>
+</tr>
+<tr>
+<td>Committer</td>
+<td>Writes the batch the reader hands over and commits it in one DuckDB transaction, with the applied position. At most one batch is in flight.</td>
+</tr>
+<tr>
+<td>Refresh worker</td>
+<td>Rebuilds copies after DDL, one at a time, while the reader goes on with the other tables (<a href="../ddl-refresh/">DDL refresh</a>).</td>
+</tr>
+</tbody>
+</table>
+<p>Each thread has its own DuckDB connection, and every DuckDB call runs on the
+plugin's executor pool, never on a MySQL session thread
+(<a href="../executor/">Executor pool and sessions</a>). The reader thread is visible in
+<code>performance_schema.threads</code> as <code>thread/duckdb/binlog_reader</code>.</p>
+<pre class="mermaid"><code>flowchart LR
+    S[Client session] --&gt;|COMMIT| M[InnoDB commit&lt;br/&gt;+ binary log]
+    M --&gt;|after_commit| R
+    subgraph Applier
+      R[Reader thread&lt;br/&gt;read, decode, filter,&lt;br/&gt;purge tag, collapse] --&gt;|batch| C[Committer thread&lt;br/&gt;one DuckDB transaction&lt;br/&gt;+ applied position]
+      R --&gt;|rebuild after DDL| W[Refresh worker&lt;br/&gt;internal SECONDARY_LOAD]
+    end
+    B[(Binary log files)] --&gt; R
+    C --&gt; L[(repository.duckdb)]
+    W --&gt; L</code></pre>
+<h2 id="required-server-settings">Required server settings<a class="headerlink" href="#required-server-settings" title="Permanent link">&para;</a></h2>
+<p>The copies follow the binary log only, so the binary log must carry every
+change in full, in commit order, and identify each transaction.
+<code>ALTER TABLE ... SECONDARY_LOAD</code> checks these settings and refuses the load
+if one is missing. They stay required after the load.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Required value</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>log_bin</code></td>
+<td>ON</td>
+<td>The binary log is the only source of changes. Without it the applier stays in the state <code>idle: binary log disabled</code> and loads are refused.</td>
+</tr>
+<tr>
+<td><code>binlog_format</code></td>
+<td>ROW</td>
+<td>A change logged as a statement cannot be applied exactly to a columnar copy.</td>
+</tr>
+<tr>
+<td><code>binlog_row_image</code></td>
+<td>FULL</td>
+<td>A partial row image leaves some columns unknown; applying it would set them to NULL.</td>
+</tr>
+<tr>
+<td><code>binlog_row_metadata</code></td>
+<td>FULL</td>
+<td>The Table_map events must carry column names, signedness, character sets, ENUM and SET elements and the primary key.</td>
+</tr>
+<tr>
+<td><code>gtid_mode</code> (with <code>enforce_gtid_consistency</code>)</td>
+<td>ON</td>
+<td>Each transaction is identified by its GTID; the purge tag is a GTID tag; the applied GTID is stored with the position.</td>
+</tr>
+<tr>
+<td><code>binlog_order_commits</code></td>
+<td>ON</td>
+<td>The observer is then called in binary log order after the InnoDB commit, so the applier never reads past what InnoDB has committed.</td>
+</tr>
+<tr>
+<td><code>sync_binlog</code></td>
+<td>1 for tables with <code>retain_history</code></td>
+<td>After an operating system crash the binary log must not miss transactions InnoDB committed. History copies hold rows that exist nowhere else.</td>
+</tr>
+<tr>
+<td><code>binlog_encryption</code></td>
+<td>OFF</td>
+<td>Encrypted binary logs are not supported in this version.</td>
+</tr>
+</tbody>
+</table>
+<p>Recommended:</p>
+<ul>
+<li><code>innodb_flush_log_at_trx_commit = 1</code> (documented, not checked): with it
+  and <code>sync_binlog = 1</code>, InnoDB never loses a transaction the copy has.</li>
+<li><code>binlog_expire_logs_seconds</code> of at least one day. When automatic purge is
+  on and the value is lower, the plugin logs a warning at startup and
+  <code>SECONDARY_LOAD</code> returns one: binary logs the applier has not read yet
+  could be purged while it is stopped.</li>
+<li><code>binlog_row_value_options</code> left empty. A partial JSON update cannot be
+  applied (see <a href="#row-image-checks">Row image checks</a>).</li>
+</ul>
+<p><code>binlog_transaction_compression = ON</code> is supported: the applier decompresses
+transaction payload events as the replica applier does.</p>
+<div class="highlight"><pre><span></span><code><span class="k">[mysqld]</span>
+<span class="na">log_bin</span><span class="w">                        </span><span class="o">=</span><span class="w"> </span><span class="s">binlog</span>
+<span class="na">binlog_format</span><span class="w">                  </span><span class="o">=</span><span class="w"> </span><span class="s">ROW</span>
+<span class="na">binlog_row_image</span><span class="w">               </span><span class="o">=</span><span class="w"> </span><span class="s">FULL</span>
+<span class="na">binlog_row_metadata</span><span class="w">            </span><span class="o">=</span><span class="w"> </span><span class="s">FULL</span>
+<span class="na">gtid_mode</span><span class="w">                      </span><span class="o">=</span><span class="w"> </span><span class="s">ON</span>
+<span class="na">enforce_gtid_consistency</span><span class="w">       </span><span class="o">=</span><span class="w"> </span><span class="s">ON</span>
+<span class="na">binlog_order_commits</span><span class="w">           </span><span class="o">=</span><span class="w"> </span><span class="s">ON</span>
+<span class="na">sync_binlog</span><span class="w">                    </span><span class="o">=</span><span class="w"> </span><span class="s">1</span>
+<span class="na">innodb_flush_log_at_trx_commit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">1</span>
+<span class="na">binlog_encryption</span><span class="w">              </span><span class="o">=</span><span class="w"> </span><span class="s">OFF</span>
+<span class="na">binlog_expire_logs_seconds</span><span class="w">     </span><span class="o">=</span><span class="w"> </span><span class="s">604800</span>
+</code></pre></div>
+<p>See the MySQL Reference Manual for
+<a href="https://dev.mysql.com/doc/refman/9.7/en/replication-options-binary-log.html">binary logging options</a>
+and <a href="https://dev.mysql.com/doc/refman/9.7/en/replication-options-gtids.html">GTID options</a>,
+and <a href="../../config/server/">Server configuration</a> for the complete setup.</p>
+<p><strong>What happens when a setting changes later.</strong></p>
+<ul>
+<li>A session that writes to a table with a copy with <code>sql_log_bin = 0</code>,
+  <code>binlog_format</code> STATEMENT or MIXED, or <code>binlog_row_image</code> MINIMAL or
+  NOBLOB is refused by the <code>duckdb_guard</code> plugin before anything changes
+  (<a href="../guard/">FULL scope guard</a>). The replication applier and the plugin's
+  own sessions are not checked.</li>
+<li><code>binlog_order_commits</code> set to OFF stops the applier at its next batch,
+  with the reason. Set it back to ON, then <code>SET GLOBAL duckdb_enable = OFF</code>
+  and <code>ON</code>: the applier resumes from its applied position.</li>
+<li><code>sync_binlog</code> other than 1 writes a warning to the error log.</li>
+<li><code>binlog_row_metadata</code> other than FULL stops the applier at the first
+  Table_map of a loaded table it cannot decode ("column names missing from
+  the binary log (binlog_row_metadata=FULL is required)").</li>
+<li>A change that reaches the applier anyway in a form it cannot apply (from
+  a source with other settings, on a replica) makes that copy stale; the
+  applier goes on with the other tables.</li>
+</ul>
+<p><strong>Durability.</strong> A crash of mysqld alone loses nothing whatever the settings.
+After an operating system crash or power loss the copy matches InnoDB only
+if both logs are durable: with <code>sync_binlog</code> other than 1 the copy can keep
+transactions InnoDB rolled back, and with <code>innodb_flush_log_at_trx_commit</code>
+other than 1 InnoDB can lose transactions the copy has. With such settings,
+reload classic copies after an operating system crash. History tables
+require <code>sync_binlog = 1</code>.</p>
+<h2 id="wake-up-the-after_commit-notification">Wake-up: the after_commit notification<a class="headerlink" href="#wake-up-the-after_commit-notification" title="Permanent link">&para;</a></h2>
+<p>The plugin registers a transaction observer (<code>Trans_observer</code>, the interface
+semi-synchronous replication uses). The server calls its <code>after_commit</code>
+hook after the InnoDB commit of each transaction, with the binary log file
+and position of that transaction. With <code>binlog_order_commits = ON</code> the
+server commits a group in InnoDB and then calls <code>after_commit</code> for each
+transaction in binary log order. The hook only records the position as the
+last committed one and wakes the reader; it never affects the commit.</p>
+<p>The reader reads up to the last committed position and no further, so
+<strong>DuckDB never shows a transaction before InnoDB does</strong>.</p>
+<p>The hook also records, for each connection that has sent a query to DuckDB,
+the position of its last commit. Queries use it to read their own writes
+(see <a href="#freshness-for-queries">Freshness for queries</a>).</p>
+<div class="admonition note">
+<p class="admonition-title">Why not after_sync</p>
+<p>The <code>after_sync</code> hook runs after the binary log is synced and before the
+InnoDB commit. A reader woken there could apply a transaction to DuckDB
+before InnoDB makes it visible. With semi-synchronous replication in
+AFTER_SYNC mode that gap lasts until a replica acknowledges, which can
+take seconds. <code>after_commit</code> has no such gap. With semi-synchronous
+replication (AFTER_SYNC) a transaction therefore reaches DuckDB after
+the replica's acknowledgement.</p>
+</div>
+<p><strong>At start.</strong> When the reader starts, it takes the current end of the binary
+log as committed. At server startup this is exact: crash recovery has
+committed every transaction in the binary log before. When the applier is
+started at runtime (<code>duckdb_enable</code> OFF then ON, or
+<code>duckdb_apply_start_position</code>), a transaction that is between its binary
+log sync and its InnoDB commit at that very moment can be read before
+InnoDB shows it. Later reads wait for <code>after_commit</code> again.</p>
+<h2 id="the-reader">The reader<a class="headerlink" href="#the-reader" title="Permanent link">&para;</a></h2>
+<p>The reader reads the binary log files with the server's own
+<code>Binlog_file_reader</code> (checksums verified), from its position up to the last
+committed position, and follows rotations to the next file. It needs no
+replication channel. It handles the events as follows:</p>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>What the reader does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Format description</td>
+<td>Records how the following events are encoded (checksums).</td>
+</tr>
+<tr>
+<td>GTID (tagged or not)</td>
+<td>Starts a new transaction: its GTID, its tag, its original commit timestamp (the archive time of purged rows) and its immediate commit timestamp on this server (for the lag).</td>
+</tr>
+<tr>
+<td>Table_map</td>
+<td>Decodes the table description, for loaded tables only.</td>
+</tr>
+<tr>
+<td>Write, Update, Delete rows</td>
+<td>Decodes the rows and adds them to the transaction's changes.</td>
+</tr>
+<tr>
+<td>Partial update rows (partial JSON)</td>
+<td>Marks the copy stale (see <a href="#row-image-checks">Row image checks</a>).</td>
+</tr>
+<tr>
+<td>Query: <code>BEGIN</code>, <code>SAVEPOINT</code>, <code>ROLLBACK TO</code></td>
+<td>Nothing (they do not end the transaction).</td>
+</tr>
+<tr>
+<td>Query: <code>COMMIT</code> / <code>ROLLBACK</code></td>
+<td>Ends the transaction, keeping or discarding its changes.</td>
+</tr>
+<tr>
+<td>Query: DDL</td>
+<td>Brings the copies in line (<a href="../ddl-refresh/">DDL refresh</a>).</td>
+</tr>
+<tr>
+<td>Query: DML logged as text</td>
+<td>Marks the copies it writes stale; the transaction goes on.</td>
+</tr>
+<tr>
+<td>XID</td>
+<td>Ends the transaction (commit).</td>
+</tr>
+<tr>
+<td>Transaction payload (compressed)</td>
+<td>Decompresses it and handles each inner event.</td>
+</tr>
+<tr>
+<td>XA prepare</td>
+<td>If the XA transaction changes loaded tables, the applier stops: XA transactions are not supported yet.</td>
+</tr>
+</tbody>
+</table>
+<p>Rows written by the plugin to <code>__duckdb.history_requests</code> are replicated
+history requests; the reader applies them when their transaction ends
+(<a href="../history-requests/">History requests</a>).</p>
+<h3 id="table-map-and-row-decoding">Table map and row decoding<a class="headerlink" href="#table-map-and-row-decoding" title="Permanent link">&para;</a></h3>
+<p>With <code>binlog_row_metadata = FULL</code>, each Table_map event carries the column
+names, signedness, character sets, ENUM and SET elements and primary key of
+the table. The reader builds a table description from it and keeps it in a
+cache by table id and the exact bytes it was decoded from, so the same
+Table_map is not decoded again in each transaction. A Table_map without
+column names, ENUM / SET elements or primary key stops the applier with the
+reason.</p>
+<p>The row decoder (<code>duckdb_row_decoder</code>) reads each row image straight from
+the event buffer and produces values in the form the load stores, so a row
+applied from the binary log is identical to the same row loaded from
+InnoDB:</p>
+<ul>
+<li>text converted to UTF-8, plus MySQL's sort weight for collations DuckDB
+  cannot compare (stored in a hidden <code>__w_&lt;column&gt;</code> column,
+  see <a href="../collations/">Collations and MySQL functions</a>);</li>
+<li>ENUM and SET as their string value plus the index or bitmask (hidden
+  <code>__n_&lt;column&gt;</code> column);</li>
+<li>DATE as days, DATETIME and TIMESTAMP as microseconds (TIMESTAMP in UTC),
+  TIME as signed microseconds, DECIMAL exactly, YEAR and BIT as numbers;</li>
+<li>JSON as the text MySQL prints for it, converted with the server's own
+  code;</li>
+<li>spatial types as SRID plus WKB.</li>
+</ul>
+<h3 id="filtering-of-loaded-tables">Filtering of loaded tables<a class="headerlink" href="#filtering-of-loaded-tables" title="Permanent link">&para;</a></h3>
+<p>The reader works only for tables that have a usable copy:</p>
+<ul>
+<li>A Table_map of a table without a copy, or whose copy is stale or waiting
+  for a refresh, is ignored, and so are its row events.</li>
+<li>Row events at or before the copy's load position are skipped: the load
+  already contains them. The load position is recorded in the registry
+  (<code>LOAD_BINLOG_FILE</code>, <code>LOAD_BINLOG_POSITION</code> in
+  <a href="../../reference/information-schema/"><code>INFORMATION_SCHEMA.DUCKDB_TABLES</code></a>).</li>
+<li>When a batch is committed, the changes of a table unloaded, marked stale
+  or loaded again since they were read are skipped (a copy loaded again
+  already contains them).</li>
+<li>A transaction that changes no loaded table only moves the position.</li>
+</ul>
+<h3 id="row-image-checks">Row image checks<a class="headerlink" href="#row-image-checks" title="Permanent link">&para;</a></h3>
+<p>Before applying a row event the reader checks that it can be applied
+exactly. Two cases make the copy stale instead of applying a wrong row;
+the error log says why and <code>duckdb_apply_ddl_failures</code> grows, and the
+applier goes on with the other tables:</p>
+<ul>
+<li>a partial row image (<code>binlog_row_image</code> MINIMAL or NOBLOB in the writing
+  session): some columns are unknown;</li>
+<li>a partial JSON update (<code>binlog_row_value_options = PARTIAL_JSON</code>): only
+  the changed part of the value is logged.</li>
+</ul>
+<p>The same happens to the tables written by a DML statement logged as text
+(<code>binlog_format</code> STATEMENT or MIXED in the writing session). On this server
+the guard refuses such writes; these cases come from a replication source
+with other settings.</p>
+<h2 id="purge-detection-archive-marks-instead-of-deletes">Purge detection: archive marks instead of deletes<a class="headerlink" href="#purge-detection-archive-marks-instead-of-deletes" title="Permanent link">&para;</a></h2>
+<p>History tables (<code>"retain_history": true</code>) keep rows that are purged from
+InnoDB. A purge is a transaction whose GTID carries the fixed tag
+<code>duckdb_avoid_purge</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC:duckdb_avoid_purge'</span><span class="p">;</span>
+<span class="k">DELETE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_h</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">created_at</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="s1">'2025-01-01'</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC'</span><span class="p">;</span>
+</code></pre></div>
+<p>When the reader reads the GTID event it checks the tag. In a tagged
+transaction, a delete on a history table becomes an <strong>archive mark</strong>: the
+row stays in DuckDB with <code>__archived_at</code> set to the original commit time of
+the purge (on a replica, the commit time on the source). Queries in LIVE
+scope skip archived rows; FULL scope reads them
+(<a href="../../using/history/">History, purge and scope</a>).</p>
+<ul>
+<li>The tag belongs to that one transaction: <code>gtid_next</code> is a session
+  variable and each transaction has its own GTID in the binary log, so
+  deletes by other sessions at the same time stay deletes.</li>
+<li>On a classic table a tagged delete is a plain delete.</li>
+<li>A plain delete on a history table removes only the live row; archived
+  rows with the same key stay.</li>
+<li>An UPDATE is applied as an update, also in a tagged transaction.</li>
+<li>A key purged and inserted again gives one archived row and one live row
+  with the same key.</li>
+<li>The tag is not configurable. Setting it needs the server's
+  <code>TRANSACTION_GTID_TAG</code> privilege, and it replicates with the transaction,
+  so every replica archives the same rows.</li>
+</ul>
+<p>Counters: <a href="../../reference/status/#duckdb_apply_purge_transactions"><code>duckdb_apply_purge_transactions</code></a>
+and <a href="../../reference/status/#duckdb_apply_archived_rows"><code>duckdb_apply_archived_rows</code></a>.</p>
+<h2 id="collapse-per-primary-key">Collapse per primary key<a class="headerlink" href="#collapse-per-primary-key" title="Permanent link">&para;</a></h2>
+<p>Within a transaction, and then within a batch, the changes of each table are
+collapsed per primary key (<code>duckdb_changes</code>): only the net effect of the
+change set on each key is written. The key is the exact bytes of the primary
+key columns (a type byte, then the value; strings with their length), so two
+rows have the same key exactly when their key columns hold the same values.
+For DOUBLE keys, -0 and 0 are the same key, as in InnoDB.</p>
+<p>For each key the applier keeps what happens to the row that existed before
+the change set (kept, deleted or archived), the final live row, if any, and
+the rows inserted and then purged within the change set.</p>
+<table>
+<thead>
+<tr>
+<th>Changes to one key in a batch</th>
+<th>Written to DuckDB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>insert, then updates</td>
+<td>one insert of the final row</td>
+</tr>
+<tr>
+<td>insert, then delete</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td>insert, then purge (history table)</td>
+<td>one insert with <code>__archived_at</code> set</td>
+</tr>
+<tr>
+<td>updates of an existing row</td>
+<td>delete of the old row, insert of the final row</td>
+</tr>
+<tr>
+<td>delete of an existing row</td>
+<td>delete of the live row</td>
+</tr>
+<tr>
+<td>purge of an existing row (history table)</td>
+<td>archive mark on the live row</td>
+</tr>
+<tr>
+<td>purge of an existing row, then insert of the same key</td>
+<td>archive mark, then insert of the new live row</td>
+</tr>
+</tbody>
+</table>
+<p>A batch of transactions that change the same rows many times therefore
+writes each row once.
+<a href="../../reference/status/#duckdb_apply_changes"><code>duckdb_apply_changes</code></a>
+counts the net changes after collapsing, against
+<a href="../../reference/status/#duckdb_apply_rows_decoded"><code>duckdb_apply_rows_decoded</code></a>.</p>
+<h2 id="batches">Batches<a class="headerlink" href="#batches" title="Permanent link">&para;</a></h2>
+<p>A DuckDB commit is expensive, so the applier never commits one source
+transaction at a time: it merges many committed transactions into a batch
+and commits the batch in one DuckDB transaction. Batch boundaries are always
+at transaction boundaries, so a source transaction that changes several
+tables stays atomic in DuckDB.</p>
+<p>The reader hands the batch over to the committer at the first of these
+events:</p>
+<ul>
+<li>the batch holds <code>duckdb_apply_batch_max_trx</code> transactions that changed
+  loaded tables (times the current scale, see below);</li>
+<li>the batch holds <code>duckdb_apply_batch_max_rows</code> row changes (times the
+  scale);</li>
+<li><code>duckdb_apply_batch_max_delay_ms</code> have passed since its first change, when
+  the applier is caught up;</li>
+<li>the next transaction would take it past <code>duckdb_apply_batch_max_bytes</code>;</li>
+<li>a session waits for the applier: a query reading its own writes, a resync
+  of a history table, a history request (the batch is handed over at once);</li>
+<li>something must come after it in order: a DDL on a loaded table, a large
+  transaction, a replicated history request, a table loaded again, a stop;</li>
+<li>the batch holds only a new position (transactions on tables without a
+  copy): it is committed within 60 seconds, or at once when a session waits.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../reference/variables/#duckdb_apply_batch_max_trx"><code>duckdb_apply_batch_max_trx</code></a></td>
+<td>1000</td>
+<td>1 to 1,000,000</td>
+</tr>
+<tr>
+<td><a href="../../reference/variables/#duckdb_apply_batch_max_rows"><code>duckdb_apply_batch_max_rows</code></a></td>
+<td>100000</td>
+<td>1000 to 100,000,000</td>
+</tr>
+<tr>
+<td><a href="../../reference/variables/#duckdb_apply_batch_max_delay_ms"><code>duckdb_apply_batch_max_delay_ms</code></a></td>
+<td>1000</td>
+<td>10 to 60000</td>
+</tr>
+<tr>
+<td><a href="../../reference/variables/#duckdb_apply_batch_max_bytes"><code>duckdb_apply_batch_max_bytes</code></a></td>
+<td>1 GiB</td>
+<td>0 (no cap) to 64 GiB</td>
+</tr>
+</tbody>
+</table>
+<p>All four are dynamic and take effect for the next batch.
+<code>duckdb_apply_batch_max_delay_ms</code> sets the lag floor when the applier is
+caught up: about that delay plus one commit.</p>
+<h3 id="adaptive-batch-size-while-behind">Adaptive batch size while behind<a class="headerlink" href="#adaptive-batch-size-while-behind" title="Permanent link">&para;</a></h3>
+<p>The applier is behind when the binary log holds committed transactions it
+has not read yet. Then the delay would close batches long before they reach
+their size, and every batch pays a DuckDB commit. So, while behind:</p>
+<ul>
+<li>a batch closes on size only (or after 16 times the delay, so DuckDB still
+  moves on when the backlog grows slowly);</li>
+<li>after each batch that closed on size, the transaction and row limits
+  double, up to 16 times the configured values.</li>
+</ul>
+<p>As soon as the reader has nothing left to read, the configured limits and
+delay apply again. <a href="../../reference/status/#duckdb_apply_batch_scale"><code>duckdb_apply_batch_scale</code></a>
+shows the current factor: 1 when caught up, up to 16 while behind. The
+defaults can therefore stay small (fresh data when caught up). Raise the
+limits only when
+<a href="../../reference/status/#duckdb_apply_lag_bytes"><code>duckdb_apply_lag_bytes</code></a>
+keeps growing although the scale stays at 16.</p>
+<h3 id="byte-cap">Byte cap<a class="headerlink" href="#byte-cap" title="Permanent link">&para;</a></h3>
+<p>The transaction and row limits count rows, not bytes: 100,000 rows of a few
+columns take a few megabytes, 100,000 rows with large TEXT or JSON values
+can take gigabytes, and while behind the limits grow 16 times.
+<code>duckdb_apply_batch_max_bytes</code> bounds the memory of a batch whatever the
+rows:</p>
+<ol>
+<li>The reader adds an estimate of each change as it decodes it (the row's
+   values and the strings they own, plus the change entry). The estimate
+   is not reduced when a later change of the same key replaces an earlier
+   one, so it only overestimates.</li>
+<li>When the batch plus the next transaction would pass the cap, the reader
+   counts both exactly, walking the collapsed changes.</li>
+<li>If the exact count is above 90% of the cap, the batch is handed over
+   before the transaction is added; otherwise the reader goes on.</li>
+</ol>
+<p>A single transaction larger than the cap is applied in pieces of about that
+size (see <a href="#large-transactions">Large transactions</a>). The cap does not grow
+while the applier is behind; 0 removes it.</p>
+<p>The applier holds at most two batches in memory: one being committed and
+one being read. Plan mysqld's memory as about the InnoDB buffer pool, plus
+<code>duckdb_memory_limit</code>, plus twice the cap.
+<a href="../../reference/status/#duckdb_apply_batch_memory_max"><code>duckdb_apply_batch_memory_max</code></a>
+shows the largest batch so far and
+<a href="../../reference/status/#duckdb_apply_batches_closed_by_bytes"><code>duckdb_apply_batches_closed_by_bytes</code></a>
+how many batches and pieces the cap closed. See also
+<a href="../../config/resources/">Resources</a>.</p>
+<h2 id="the-committer-and-the-readcommit-overlap">The committer and the read/commit overlap<a class="headerlink" href="#the-committer-and-the-readcommit-overlap" title="Permanent link">&para;</a></h2>
+<p>When a batch is ready, the reader waits until the previous batch is
+committed (one batch in flight at most), gives the batch to the committer
+and starts filling a new one. The committer commits while the reader reads
+and decodes the next batch, so reading and committing overlap. Batches are
+committed one at a time, in binary log order.</p>
+<p>The committer writes a batch in one DuckDB transaction:</p>
+<ol>
+<li>It takes the repository's apply lock (unloads, load swaps and registry
+   updates take the same lock, so a table is never written after its
+   unload) and begins a DuckDB transaction.</li>
+<li>For each table of the batch, skipping tables unloaded, stale or loaded
+   again since their changes were read:<ul>
+<li>the keys whose old row is deleted go into a temporary table, and one
+  <code>DELETE</code> removes those rows (on history tables only live rows,
+  <code>__archived_at IS NULL</code>);</li>
+<li>the keys whose old row is archived get one <code>UPDATE</code> that sets
+  <code>__archived_at</code>;</li>
+<li>the new rows (live rows, and rows inserted and purged in the batch)
+  are appended with the DuckDB Appender, with their hidden weight and
+  ENUM / SET index columns.</li>
+</ul>
+</li>
+<li>It writes the applied position (binary log file, position, GTID) in the
+   same transaction and commits.</li>
+<li>It registers the binary log file of the new position with the server
+   (see <a href="#binary-log-retention-and-gaps">Binary log retention</a>), moves the
+   applied position in memory, and wakes the reader and every session
+   waiting for the applier.</li>
+</ol>
+<pre class="mermaid"><code>sequenceDiagram
+    participant R as Reader
+    participant C as Committer
+    participant D as DuckDB
+    R-&gt;&gt;R: read and collapse batch N
+    R-&gt;&gt;C: hand over batch N
+    par
+        C-&gt;&gt;D: BEGIN, deletes, archive marks, appends
+        C-&gt;&gt;D: applied position, COMMIT
+    and
+        R-&gt;&gt;R: read and collapse batch N+1
+    end
+    C--&gt;&gt;R: batch N committed
+    R-&gt;&gt;C: hand over batch N+1</code></pre>
+<p>DuckDB parallelizes the work of each commit with its own threads
+(<code>duckdb_threads</code>). In practice the commit, and above all its checkpoints,
+is the limit of the applier's throughput, not reading:
+<a href="../../reference/status/#duckdb_apply_time_wait_commit_us"><code>duckdb_apply_time_wait_commit_us</code></a>
+growing about as fast as the wall clock during a catch-up says so.
+Checkpoints are tuned with <code>duckdb_checkpoint_threshold</code>
+(<a href="../resources/">Resource governance</a>).</p>
+<p>The time split is visible in
+<a href="../../reference/status/#duckdb_apply_time_read_us"><code>duckdb_apply_time_read_us</code></a>,
+<a href="../../reference/status/#duckdb_apply_time_write_us"><code>duckdb_apply_time_write_us</code></a>
+and <a href="../../reference/status/#duckdb_apply_time_commit_us"><code>duckdb_apply_time_commit_us</code></a>;
+since reading and committing overlap, these times can add up to more than
+the wall clock. <a href="../../reference/status/#duckdb_apply_last_batch"><code>duckdb_apply_last_batch</code></a>
+shows the last batch as <code>transactions,rows,milliseconds</code>.</p>
+<div class="admonition note">
+<p class="admonition-title">Why not parallel workers as in replication</p>
+<p>The replica applier (<code>replica_parallel_workers</code>) gains from many small
+commits in parallel, which suits InnoDB, where a commit is cheap. In
+DuckDB a commit writes the WAL and from time to time a checkpoint, and
+it is the most expensive step of the applier: parallel small commits
+would multiply it. The applier keeps the part that fits, independent
+work beside one ordered commit, in the reader / committer overlap.</p>
+</div>
+<h2 id="large-transactions">Large transactions<a class="headerlink" href="#large-transactions" title="Permanent link">&para;</a></h2>
+<p>A transaction with more row changes than <code>duckdb_apply_batch_max_rows</code> (the
+configured value, not scaled), or whose exact size reaches about
+<code>duckdb_apply_batch_max_bytes</code>, is not held whole in memory. It is applied
+in pieces inside one DuckDB transaction:</p>
+<ol>
+<li>At the first piece, the pending batch is committed on its own (batches
+   end at transaction boundaries), and the reader opens a DuckDB
+   transaction on its own connection. The transaction holds the apply lock
+   until it ends.</li>
+<li>Each piece is collapsed on its own and written, relative to the rows
+   already written in the open DuckDB transaction.</li>
+<li>At the end of the source transaction the reader writes the last piece
+   and the applied position, and commits.</li>
+</ol>
+<p>A <code>ROLLBACK</code> in the binary log rolls the DuckDB transaction back. An error,
+a gap or a stop also rolls it back; the transaction is read again from its
+start the next time, since the applied position is still before it.</p>
+<p>The pieces stay in one DuckDB transaction, which DuckDB holds in memory
+until it commits: the byte cap bounds the applier's own memory, not
+DuckDB's. If DuckDB runs out of memory before the commit, see
+<a href="#out-of-memory">Out of memory</a>.</p>
+<p>Counters: <a href="../../reference/status/#duckdb_apply_large_transactions"><code>duckdb_apply_large_transactions</code></a>
+and <a href="../../reference/status/#duckdb_apply_pieces"><code>duckdb_apply_pieces</code></a>.
+The error log notes each large transaction and how many rows it wrote.</p>
+<h2 id="the-applied-position-exactly-once-after-a-crash">The applied position: exactly once after a crash<a class="headerlink" href="#the-applied-position-exactly-once-after-a-crash" title="Permanent link">&para;</a></h2>
+<p>The applied position is a row of the plugin's table
+<code>lake.__mysql.applied_position</code> (binary log file, position, GTID, time). It
+is written <strong>in the same DuckDB transaction as the data of each batch</strong>, and
+of each large transaction. Therefore:</p>
+<ul>
+<li>a batch is in DuckDB whole or not at all;</li>
+<li>the position stored is exactly the end of the last batch committed;</li>
+<li>after a crash or a stop, the reader resumes from that position: committed
+  transactions are never applied twice, and transactions read but not
+  committed are read again.</li>
+</ul>
+<p>On its first start, without a stored position, the reader starts at the
+earliest load position of the loaded tables, or at the current end of the
+binary log. When transactions change no loaded table, only the position
+moves; it is committed at most once a minute (each commit writes to the
+repository file), or at once when a session waits for it.</p>
+<table>
+<thead>
+<tr>
+<th>Status variable</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../reference/status/#duckdb_applied_file"><code>duckdb_applied_file</code></a>, <a href="../../reference/status/#duckdb_applied_position"><code>duckdb_applied_position</code></a>, <a href="../../reference/status/#duckdb_applied_gtid"><code>duckdb_applied_gtid</code></a></td>
+<td>What DuckDB contains.</td>
+</tr>
+<tr>
+<td><a href="../../reference/status/#duckdb_apply_reader_file"><code>duckdb_apply_reader_file</code></a>, <a href="../../reference/status/#duckdb_apply_reader_position"><code>duckdb_apply_reader_position</code></a></td>
+<td>Where the reader has read to (the end of the last transaction read).</td>
+</tr>
+<tr>
+<td><a href="../../reference/status/#duckdb_apply_last_gtid"><code>duckdb_apply_last_gtid</code></a></td>
+<td>The last transaction read.</td>
+</tr>
+</tbody>
+</table>
+<p>Because the position is inside the repository file, a copy of the lake
+taken with mysqld stopped, or with <code>duckdb_enable = OFF</code>, always carries a
+position that matches its data (<a href="../storage/">Storage</a>).</p>
+<h2 id="out-of-memory">Out of memory<a class="headerlink" href="#out-of-memory" title="Permanent link">&para;</a></h2>
+<p>The applier shares <code>duckdb_memory_limit</code> with the queries. When heavy
+queries hold the memory, a commit can fail because DuckDB cannot allocate.
+That is not the batch's fault, so the applier waits and tries again instead
+of stopping.</p>
+<p><strong>A batch.</strong> DuckDB rolls the transaction back; the batch is unchanged in
+the committer's memory. The committer waits 1, 2, 4, 8 and 16 seconds, then
+every 30 seconds, and commits the same batch again until it fits.</p>
+<p><strong>A large transaction.</strong> DuckDB rolls back all its pieces. The batch before
+it was committed first, so the applied position is the start of the
+transaction. The reader waits with the same steps and reads the whole
+transaction again from its start.</p>
+<p>Meanwhile:</p>
+<ul>
+<li><a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>
+  is <code>waiting for DuckDB memory (retry N in S s): &lt;DuckDB error&gt;</code>, for a
+  large transaction <code>... large transaction &lt;gtid&gt;: &lt;DuckDB error&gt;</code>
+  (<a href="../../reference/status/#duckdb_apply_reader_state_code"><code>duckdb_apply_reader_state_code</code></a> 7);</li>
+<li>each retry writes a warning to the error log and counts in
+  <a href="../../reference/status/#duckdb_apply_out_of_memory_retries"><code>duckdb_apply_out_of_memory_retries</code></a>;</li>
+<li>the copies fall behind (<code>APPLY_LAG_SECONDS</code> in <code>DUCKDB_TABLES</code>).</li>
+</ul>
+<p>Nothing is lost or applied twice: data and applied position commit
+together. <code>SET GLOBAL duckdb_enable = OFF</code> ends the wait; at the next start
+the applier reads the batch again from the applied position. A transaction
+that can never fit keeps the applier waiting: raise <code>duckdb_memory_limit</code>
+(the next retry then succeeds), or lower what the queries take
+(<code>duckdb_max_concurrent_queries</code>). Any other commit error stops the applier
+in <code>error:</code> state. See <a href="../resources/">Resource governance</a>.</p>
+<h2 id="binary-log-retention-and-gaps">Binary log retention and gaps<a class="headerlink" href="#binary-log-retention-and-gaps" title="Permanent link">&para;</a></h2>
+<p><strong>Retention.</strong> After each commit, the applier registers the binary log file
+of its applied position with the server as a file being read, as a
+replica's dump thread is. The server then never purges that file nor any
+later one: <code>PURGE BINARY LOGS</code> stops there with warning 1867 ("file ... was
+not purged because it was being read by 1 thread(s)"), and binary log
+expiry stops there too. The protection moves forward with the applied
+position. It holds while the applier runs, also when it waits in <code>error:</code>
+state, so a lagging or failed applier keeps its binary logs, like a
+connected replica. To free them anyway, <code>SET GLOBAL duckdb_enable = OFF</code>:
+nothing is protected while the applier is stopped, and a purge then makes a
+gap.</p>
+<p><strong>Gaps.</strong> The reader detects binary logs it needed that are gone: the file
+of its position is no longer in the index at start, a file was purged
+while it read it, or the sequence numbers jump between two files. If no
+loaded table needs the missing range (every copy was loaded after it),
+nothing is lost: an information note, and the reader goes on. Otherwise the
+error log names the tables that may miss changes, and
+<a href="../../reference/variables/#duckdb_apply_gap_action"><code>duckdb_apply_gap_action</code></a>
+decides:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>STOP</code> (default)</td>
+<td>The applier stops in <code>error:</code> state with the tables named.</td>
+</tr>
+<tr>
+<td><code>FIRST_AVAILABLE</code></td>
+<td>A warning, and the applier continues at the first available binary log.</td>
+</tr>
+</tbody>
+</table>
+<p>In both cases the named tables must be reloaded:</p>
+<div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="n">SECONDARY_UNLOAD</span><span class="p">;</span><span class="w">     </span><span class="c1">-- each named classic table</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="n">SECONDARY_LOAD</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders_h</span><span class="w"> </span><span class="n">SECONDARY_LOAD</span><span class="p">;</span><span class="w">     </span><span class="c1">-- each named history table: resync, history kept</span>
+<span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_apply_start_position</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'FIRST'</span><span class="p">;</span><span class="w">  </span><span class="c1">-- after STOP: restart the applier</span>
+</code></pre></div>
+<p><strong>Binary logs reset.</strong> If the binary logs were reset
+(<code>RESET BINARY LOGS AND GTIDS</code>) while copies were loaded, the applied
+position is after the end of the new binary log. At its next start the
+applier stops with "the applied position ... is after the end of the binary log (binary logs
+reset?)". <code>SET GLOBAL duckdb_apply_start_position = 'FIRST'</code> is then
+accepted; the copies that changed before the reset must be reloaded.</p>
+<p>See <a href="../../operations/troubleshooting/">Troubleshooting</a> for the procedures.</p>
+<h2 id="duckdb_apply_start_position">duckdb_apply_start_position<a class="headerlink" href="#duckdb_apply_start_position" title="Permanent link">&para;</a></h2>
+<p><a href="../../reference/variables/#duckdb_apply_start_position"><code>duckdb_apply_start_position</code></a>
+is a command, not a setting. Setting it restarts the applier at a new
+position, which becomes the applied position:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>New position</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FIRST</code></td>
+<td>The start of the first binary log in the index.</td>
+</tr>
+<tr>
+<td><code>CURRENT</code></td>
+<td>The current end of the binary log.</td>
+</tr>
+<tr>
+<td>a binary log name, as in <code>SHOW BINARY LOGS</code></td>
+<td>The start of that file (a transaction boundary).</td>
+</tr>
+</tbody>
+</table>
+<p>The applier commits its pending batch, stops, checks the position and
+stores it, then starts again. A position before the applied position is
+refused, because the transactions in between would be applied twice. After
+a binary log reset the check does not apply, and the load positions that
+belong to the old binary log are cleared (they would make the applier skip
+changes of the new log). The statement returns a warning listing the loaded
+tables that may be behind InnoDB and need a reload; the error log records
+the same. The variable stays empty afterwards and is not persisted. It is
+refused while the lake is closed (<code>duckdb_enable = OFF</code>).</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_apply_start_position</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'binlog.000042'</span><span class="p">;</span>
+<span class="k">SHOW</span><span class="w"> </span><span class="n">WARNINGS</span><span class="p">;</span><span class="w">   </span><span class="c1">-- loaded tables that may be behind InnoDB (reload them): ...</span>
+</code></pre></div>
+<h2 id="applier-states">Applier states<a class="headerlink" href="#applier-states" title="Permanent link">&para;</a></h2>
+<p><a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>
+gives the state as text and
+<a href="../../reference/status/#duckdb_apply_reader_state_code"><code>duckdb_apply_reader_state_code</code></a>
+as a number, for alerts:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>State</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>idle</code></td>
+<td>Everything read is committed in DuckDB, the batch in flight included.</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>reading</code></td>
+<td>Reading and decoding the binary log.</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>waiting to commit</code></td>
+<td>Nothing new to read; the pending batch waits for its deadline (<code>duckdb_apply_batch_max_delay_ms</code>).</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>committing</code></td>
+<td>Nothing new to read; the last batch is being committed.</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>refreshing db.t</code></td>
+<td>The reader itself brings a copy in line after a DDL (a change in place, an attribute update).</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>error: &lt;reason&gt;</code></td>
+<td>Stopped on an error; it waits until <code>duckdb_enable</code> is set OFF or the server stops.</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>stopped</code>, <code>stopped: binary log closed</code>, <code>waiting for the binary log</code>, <code>idle: binary log disabled</code></td>
+<td>Not running: <code>duckdb_enable = OFF</code>, shutdown, the binary log not open yet at startup, or <code>log_bin</code> OFF.</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>waiting for DuckDB memory (retry N in S s): ...</code></td>
+<td>A commit ran out of memory; the applier retries.</td>
+</tr>
+</tbody>
+</table>
+<p><code>idle</code> does not mean that rebuilds after DDL are done: they run on the
+refresh worker (<a href="../../reference/status/#duckdb_apply_refresh_queue"><code>duckdb_apply_refresh_queue</code></a>
+and the <code>STATE</code> column of <code>DUCKDB_TABLES</code> show them).</p>
+<pre class="mermaid"><code>stateDiagram-v2
+    [*] --&gt; idle
+    idle --&gt; reading: after_commit
+    reading --&gt; reading: batch handed over
+    reading --&gt; waiting_to_commit: end of binary log, batch pending
+    waiting_to_commit --&gt; committing: delay reached or a session waits
+    reading --&gt; committing: end of binary log, batch in flight
+    committing --&gt; idle: batch committed
+    reading --&gt; waiting_for_memory: out of memory
+    committing --&gt; waiting_for_memory: out of memory
+    waiting_for_memory --&gt; reading: retry succeeded
+    reading --&gt; error: unrecoverable error
+    error --&gt; stopped: duckdb_enable = OFF
+    idle --&gt; stopped: duckdb_enable = OFF
+    stopped --&gt; idle: duckdb_enable = ON</code></pre>
+<h2 id="freshness-for-queries">Freshness for queries<a class="headerlink" href="#freshness-for-queries" title="Permanent link">&para;</a></h2>
+<p>Propagation is asynchronous: a query in DuckDB sees the data up to the last
+applied transaction. To let a session read its own writes,
+<a href="../../reference/variables/#duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code></a>
+(session, default ON, also a <code>SET_VAR</code> hint) makes an offloaded query wait
+until the applier has applied the connection's last commit:</p>
+<ul>
+<li>The target is the binary log position of the connection's last commit,
+  recorded by the <code>after_commit</code> hook. At the connection's first offloaded
+  query, the current end of the binary log is taken, so writes made before
+  it are covered too.</li>
+<li>The wait asks the reader to hand its pending batch over at once, and ends
+  when the committer has committed it.</li>
+<li>It lasts at most
+  <a href="../../reference/variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a>
+  (default 5000); then the query runs on InnoDB (refusal <code>applier_behind</code>).
+  If the applier is not running, the query runs on InnoDB at once (refusal
+  <code>applier_not_running</code>).</li>
+<li>A statement that can run only in DuckDB (a history table under
+  <code>duckdb_history_scope = FULL</code>) waits without that limit, since InnoDB has
+  no archived rows to offer; <code>KILL QUERY</code> and <code>max_execution_time</code> stop it.</li>
+</ul>
+<p>While it waits, <code>SHOW PROCESSLIST</code> shows <code>Waiting for the DuckDB binlog
+applier: the session's last commit</code> and the Performance Schema stage is
+<code>stage/duckdb/waiting for applier</code> (<a href="../../reference/stages/">Performance Schema stages</a>).
+Counters: <a href="../../reference/status/#duckdb_offload_waits"><code>duckdb_offload_waits</code></a>
+and <a href="../../reference/status/#duckdb_offload_wait_timeouts"><code>duckdb_offload_wait_timeouts</code></a>.</p>
+<p>Snapshot isolation across statements is not an issue: MySQL never offloads
+a statement inside a multi-statement transaction.</p>
+<p>The lag is visible as:</p>
+<ul>
+<li><a href="../../reference/status/#duckdb_apply_lag_seconds"><code>duckdb_apply_lag_seconds</code></a>:
+  the age of the oldest transaction committed in MySQL and not yet in
+  DuckDB (0 when everything is applied), like <code>Seconds_Behind_Source</code>;</li>
+<li><a href="../../reference/status/#duckdb_apply_lag_bytes"><code>duckdb_apply_lag_bytes</code></a>:
+  the binary log between the applied position and its end, across files;</li>
+<li><code>APPLY_LAG_SECONDS</code> per table in
+  <a href="../../reference/information-schema/"><code>INFORMATION_SCHEMA.DUCKDB_TABLES</code></a>:
+  0 when the table has nothing pending, even while the applier commits
+  other tables. The binary log not read yet counts for every table, so the
+  value is never lower than the real lag.</li>
+</ul>
+<h2 id="crash-safety">Crash safety<a class="headerlink" href="#crash-safety" title="Permanent link">&para;</a></h2>
+<p>The applier is designed so that killing mysqld at any moment leaves a
+correct copy after the restart. When the lake opens, DuckDB replays its WAL
+(the commits since the last checkpoint); then the reader resumes from the
+applied position stored in the repository.</p>
+<p>The plugin has crash points at each step that matters. In a debug build an
+MTR test arms one with a debug keyword, mysqld is killed there with SIGKILL
+(as <code>kill -9</code> would), restarted, and the test checks that the copy equals
+InnoDB and that the applied position never goes back:</p>
+<table>
+<thead>
+<tr>
+<th>Crash point</th>
+<th>Where</th>
+<th>MTR test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>duckdb_crash_batch_read</code></td>
+<td>batch read, before its DuckDB transaction</td>
+<td><code>crash_applier</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_batch_written</code></td>
+<td>rows written, applied position not yet</td>
+<td><code>crash_applier</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_batch_position</code></td>
+<td>applied position written, before COMMIT</td>
+<td><code>crash_applier</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_batch_committed</code></td>
+<td>just after COMMIT, before the in-memory state moves</td>
+<td><code>crash_applier</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_large_piece</code></td>
+<td>a large transaction, after a piece</td>
+<td><code>crash_applier</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_load_t1</code>, <code>duckdb_crash_load_between</code>, <code>duckdb_crash_load_t2</code></td>
+<td>a load or a refresh after DDL: in its first transaction, between its two transactions, in its second</td>
+<td><code>crash_load</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_refresh_queued</code></td>
+<td>a refresh recorded, not yet queued</td>
+<td><code>crash_load</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_in_place</code></td>
+<td>a column change in place, before its COMMIT</td>
+<td><code>crash_load</code></td>
+</tr>
+<tr>
+<td><code>duckdb_crash_history_request</code></td>
+<td>a history request applied, before its COMMIT</td>
+<td><code>crash_history</code></td>
+</tr>
+</tbody>
+</table>
+<p>In release builds the crash points are empty. After a crash:</p>
+<ul>
+<li>a batch or large transaction is in DuckDB whole or not at all, and never
+  twice;</li>
+<li>a load interrupted by the crash leaves no copy: its build table
+  (<code>&lt;table&gt;__duckdb_build</code>) is dropped when the lake opens;</li>
+<li>a refresh after DDL interrupted by the crash runs again at the restart,
+  once the server accepts internal statements.</li>
+</ul>
+<p><code>SELECT duckdb_check_copy('db.table')</code> compares a copy with InnoDB row by
+row (<a href="../../reference/functions/">Functions</a>); run it on the tables that
+matter once <code>DUCKDB_TABLES</code> shows them <code>LOADED</code>.</p>
+<h2 id="monitoring-the-applier">Monitoring the applier<a class="headerlink" href="#monitoring-the-applier" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>State</td>
+<td><a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>, <a href="../../reference/status/#duckdb_apply_reader_state_code"><code>duckdb_apply_reader_state_code</code></a></td>
+</tr>
+<tr>
+<td>Lag</td>
+<td><a href="../../reference/status/#duckdb_apply_lag_seconds"><code>duckdb_apply_lag_seconds</code></a>, <a href="../../reference/status/#duckdb_apply_lag_bytes"><code>duckdb_apply_lag_bytes</code></a>, <code>DUCKDB_TABLES.APPLY_LAG_SECONDS</code></td>
+</tr>
+<tr>
+<td>Positions</td>
+<td><a href="../../reference/status/#duckdb_applied_file"><code>duckdb_applied_file</code></a> and <a href="../../reference/status/#duckdb_applied_position"><code>duckdb_applied_position</code></a> against <a href="../../reference/status/#duckdb_apply_reader_file"><code>duckdb_apply_reader_file</code></a> and <a href="../../reference/status/#duckdb_apply_reader_position"><code>duckdb_apply_reader_position</code></a></td>
+</tr>
+<tr>
+<td>Volume</td>
+<td><a href="../../reference/status/#duckdb_apply_transactions_read"><code>duckdb_apply_transactions_read</code></a>, <a href="../../reference/status/#duckdb_apply_row_events_read"><code>duckdb_apply_row_events_read</code></a>, <a href="../../reference/status/#duckdb_apply_rows_decoded"><code>duckdb_apply_rows_decoded</code></a>, <a href="../../reference/status/#duckdb_apply_changes"><code>duckdb_apply_changes</code></a>, <a href="../../reference/status/#duckdb_apply_batches"><code>duckdb_apply_batches</code></a>, <a href="../../reference/status/#duckdb_apply_rows_written"><code>duckdb_apply_rows_written</code></a>, <code>DUCKDB_TABLES.APPLIED_ROWS</code></td>
+</tr>
+<tr>
+<td>Batches</td>
+<td><a href="../../reference/status/#duckdb_apply_batch_scale"><code>duckdb_apply_batch_scale</code></a>, <a href="../../reference/status/#duckdb_apply_last_batch"><code>duckdb_apply_last_batch</code></a>, <a href="../../reference/status/#duckdb_apply_batch_memory_max"><code>duckdb_apply_batch_memory_max</code></a>, <a href="../../reference/status/#duckdb_apply_batches_closed_by_bytes"><code>duckdb_apply_batches_closed_by_bytes</code></a></td>
+</tr>
+<tr>
+<td>Time</td>
+<td><a href="../../reference/status/#duckdb_apply_time_read_us"><code>duckdb_apply_time_read_us</code></a>, <a href="../../reference/status/#duckdb_apply_time_write_us"><code>duckdb_apply_time_write_us</code></a>, <a href="../../reference/status/#duckdb_apply_time_commit_us"><code>duckdb_apply_time_commit_us</code></a>, <a href="../../reference/status/#duckdb_apply_time_wait_commit_us"><code>duckdb_apply_time_wait_commit_us</code></a></td>
+</tr>
+<tr>
+<td>Memory</td>
+<td><a href="../../reference/status/#duckdb_apply_out_of_memory_retries"><code>duckdb_apply_out_of_memory_retries</code></a>, <a href="../../reference/status/#duckdb_memory_used_bytes"><code>duckdb_memory_used_bytes</code></a>, <a href="../../reference/status/#duckdb_wal_bytes"><code>duckdb_wal_bytes</code></a></td>
+</tr>
+</tbody>
+</table>
+<p><a href="../../reference/variables/#duckdb_apply_debug_log"><code>duckdb_apply_debug_log</code></a>
+<code>= ON</code> writes one error log line per collapsed change (at most 100 per
+transaction) and per table of each batch, with DuckDB row counts (a testing
+aid; needs <code>log_error_verbosity = 3</code>). See <a href="../../operations/monitoring/">Monitoring</a>
+and <a href="../observability/">Observability</a>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
