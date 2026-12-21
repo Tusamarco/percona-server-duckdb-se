@@ -117,6 +117,33 @@ Done 2026-12-21 (with DWL#12): the reference manual, https://tusamarco.github.io
 variable and status reference is generated from the code and a running
 server (`manual/tools/gen_reference.py`).
 
+Lessons from the comparison with other implementations (2026-12-21, the
+manual's "Comparison with other implementations"), each an action in a
+worklog:
+
+| # | Learned from | What we do better | Where |
+|---|---|---|---|
+| 1 | DBTrail | CI on every supported server, sanitizers, race checks | DWL#15 req. 1-3, 6 |
+| 2 | DBTrail | Randomized copy checker under random DML | DWL#15 req. 7 (queries: req. 4) |
+| 3 | DBTrail | Point-in-time reads (`AS OF`) and every row change kept | DWL#17 req. 5 |
+| 4 | DBTrail | Managed clouds: DUCKDB_SE on a replica of RDS / Aurora | DWL#16 req. 5 |
+| 5 | AliSQL | Replication crash tests | DWL#15 req. 8 |
+| 6 | AliSQL, MariaDB | Early users on real workloads (beta program) | DWL#21 req. 7 |
+| 7 | MariaDB | Joins of copied tables with InnoDB-only tables | DWL#9 item 15 |
+| 8 | MariaDB | Packages for every supported server | DWL#21 req. 6, DWL#16 |
+| 9 | Own limits | XtraBackup integration | DWL#14 req. 1-2 |
+| 10 | Own limits | Giving file space back | DWL#13 req. 3 |
+| 11 | Own limits | Upgrade path for the file format and DuckDB | DWL#22 req. 2 |
+| 12 | Own limits | History tables with `sync_binlog` other than 1: refuse or warn (decision for Marco) | DWL#17 open points |
+| 13 | Own limits | Freshness for every session, not only its own writes | DWL#9 item 14 |
+| 14 | Own limits | Binary logs kept for a stuck applier: alert and policy | DWL#13 req. 6, DWL#20 req. 8 |
+| 15 | Own limits | UPPER / LOWER, REGEXP, JSON functions, recursive CTEs | DWL#9 items 10, 11 |
+| 16 | All | A reproducible benchmark against the others, DBTrail included | DWL#15 req. 9 |
+| 17 | All | More than one developer: reviewers and contributors | Marco, in progress |
+
+AliSQL's per-key collapse of changes was considered and is already done
+(the applier collapses per primary key since DWL#4).
+
 Development order follows the table. DWL#6 must not be enabled before DWL#4:
 without the applier, DML on InnoDB does not reach DuckDB and offloaded queries
 would return stale data. Its translation code can be developed earlier, with

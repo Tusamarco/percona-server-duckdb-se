@@ -3,8 +3,8 @@
 Four projects bring DuckDB's columnar engine to MySQL-family servers, and
 none is best everywhere. This page compares them with the same questions for
 all four: where the data lives, how a query reaches DuckDB, whether answers
-can differ from the server's, how commits stay safe after a crash, and how
-mature each one is. It is meant to help choose, not to sell: one author of
+can differ from the server's, how commits stay safe after a crash, how fast
+they are and how mature each one is. It is meant to help choose, not to sell: one author of
 this manual also builds DUCKDB_SE, so its limits are listed as plainly as the
 others'.
 
@@ -22,8 +22,8 @@ In short:
   Cloud.
 - **MariaDB's DuckDB engine** is the simplest way to put an analytic table
   next to live InnoDB tables, and the only one that joins them in one query.
-- **DUCKDB_SE** gives answers identical to InnoDB's on Percona Server, with
-  history kept beyond purges, but is the youngest.
+- **DUCKDB_SE** gives answers identical to InnoDB's, with history kept
+  beyond purges, but is the youngest.
 
 ## The four approaches
 
@@ -47,8 +47,8 @@ live only in DuckDB; SELECTs are pushed down to DuckDB, and DuckDB tables can
 be joined with InnoDB tables in the same query. Declared stable with plugin
 2.0.1 (December 2026), drawing on AliSQL's design. GPL v2, upstream DuckDB.
 
-**DUCKDB_SE** (this manual) is a secondary engine plugin for Percona Server
-9.7. InnoDB stays the primary copy; a binlog applier inside the server keeps
+**DUCKDB_SE** (this manual) is a secondary engine plugin for MySQL-family
+servers, built today on Percona Server 9.7. InnoDB stays the primary copy; a binlog applier inside the server keeps
 a DuckDB copy, and MySQL's optimizer offloads eligible queries, refusing
 anything it cannot translate exactly. Rows deleted by tagged purges stay in
 DuckDB as history. Beta, GPL v2, no changes to the server code.
@@ -86,7 +86,7 @@ DUCKDB_SE keeps InnoDB as the source of truth and a DuckDB copy beside it.
 
 | | DBTrail | AliSQL | MariaDB DuckDB | DUCKDB_SE |
 |---|---|---|---|---|
-| Runs with | MySQL 8.0 to 9.7, Percona, MariaDB, RDS, Aurora, PostgreSQL | AliSQL 8.0.44 (own fork) | MariaDB 11.4 to 13.2 | Percona Server 9.7 |
+| Runs with | MySQL 8.0 to 9.7, Percona, MariaDB, RDS, Aurora, PostgreSQL | AliSQL 8.0.44 (own fork) | MariaDB 11.4 to 13.2 | Percona Server 9.7 today; the interfaces it needs are in MySQL and Percona Server 8.4 and later (port planned). Not MariaDB |
 | Managed cloud | Yes (RDS, Aurora) | Alibaba Cloud RDS | Not documented | No (custom plugin) |
 | Where data lives | InnoDB plus a Parquet copy outside | DuckDB only, for DuckDB tables | DuckDB only, for DuckDB tables | InnoDB plus a DuckDB copy inside the server |
 | How a query reaches DuckDB | Proxy: cost from MySQL's EXPLAIN, text rules | Whole query text, no MySQL optimizer | Whole query text, guarded; rejected ones run in MariaDB | MySQL optimizer on the resolved query |
@@ -117,13 +117,38 @@ DUCKDB_SE keeps InnoDB as the source of truth and a DuckDB copy beside it.
 | Reports must return exactly what InnoDB returns (finance, audit, regulated data) | DUCKDB_SE | Refuses whatever it cannot translate exactly; InnoDB answers instead |
 | Reports must see a commit made a moment ago | DUCKDB_SE, or a DuckDB-only table (AliSQL, MariaDB) | Applied at each commit, the session's own writes waited for |
 | Keep years of history that OLTP purges, queryable with SQL | DUCKDB_SE | Purged rows stay in the copy; FULL scope reads them |
-| Percona Server shops wanting HTAP in the same instance, keeping InnoDB as the source of truth | DUCKDB_SE | Plugin only, no server fork, InnoDB unchanged |
+| MySQL / Percona Server shops wanting HTAP in the same instance, keeping InnoDB as the source of truth | DUCKDB_SE | Plugin only, no server fork, InnoDB unchanged |
 | Production today, with vendor support and a track record | AliSQL (Alibaba Cloud) or DBTrail (managed service) | DUCKDB_SE is beta; MariaDB's engine is newly stable |
 
 Where a team cannot accept any risk to the OLTP server, an external service
 (DBTrail) or a separate analytic replica (AliSQL, or DUCKDB_SE on a
 [replica](../config/replicas.md)) keeps DuckDB's memory use and crashes away
 from the primary.
+
+## Speed
+
+We measured three of the four on the same machine on 2026-11-28: HammerDB
+TPROC-H at scale factor 100 (about 600 million LINEITEM rows), release
+builds, the same workload for all three. DBTrail was not measured. Sum of
+the mean query times in seconds (21 queries, Q15 left out because AliSQL
+and MariaDB returned no valid time for it; lower is better):
+
+| VUsers | DUCKDB_SE | AliSQL | MariaDB DuckDB |
+|---|---|---|---|
+| 1 | 21.7 | **20.6** | 25.7 |
+| 2 | **37.3** | 38.5 | 43.1 |
+| 4 | 69.1 | **67.7** | 75.9 |
+| 8 | 134.7 | **125.3** | 153.6 |
+| 16 | 279.7 | **246.5** | 275.9 |
+
+The three are close: AliSQL is ahead by up to 13%, DUCKDB_SE is ahead of
+MariaDB's engine up to 8 VUsers and level at 16, and each is the fastest
+on some of the queries. The run is old: DUCKDB_SE was then the proof of
+concept, before DuckDB v2.0.1 and before its later SQL and applier work,
+and the other two may have changed as well. The per-query results and the
+method are in the
+[repository README](https://github.com/Tusamarco/percona-server-duckdb-se/blob/duckdb-beta/.github/README.md#performance).
+A new run, DBTrail included, is planned.
 
 ## Known limits of each
 
@@ -179,18 +204,19 @@ code, is listed here; each point links to where it can be checked.
   disk use.
 - Coverage gaps fall back to InnoDB (for example UPPER/LOWER, REGEXP, JSON
   functions, recursive CTEs, see [SQL support](../using/sql-support.md));
-  nothing is offloaded inside a multi-statement transaction; it runs only on
-  Percona Server 9.7.
+  nothing is offloaded inside a multi-statement transaction; it is built
+  and tested only on Percona Server 9.7 so far (MySQL and 8.4 are planned;
+  MariaDB is not supported).
 
 The full list is on the [Limitations](../operations/limitations.md) page.
 
 ## Sources and method
 
 Everything here comes from each project's public documentation and a reading
-of its source code on 2026-12-21. None of the four was benchmarked for this
-page, and no project was installed or run except DUCKDB_SE. Speed figures
-published by each project come from different workloads and hardware and are
-not comparable, so they are left out.
+of its source code on 2026-12-21, and, for speed, from our HammerDB run of
+2026-11-28 (see [Speed](#speed)). DBTrail was not installed or run. Speed
+figures published by each project come from different workloads and
+hardware and are not comparable, so they are left out.
 
 - DBTrail: [repository](https://github.com/dbtrail/dbtrail),
   [SQL on the copy and routing](https://github.com/dbtrail/dbtrail/blob/main/docs/time-travel-sql.md)

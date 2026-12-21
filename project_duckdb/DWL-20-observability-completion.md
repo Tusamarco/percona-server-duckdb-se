@@ -49,6 +49,9 @@ reasons (only `duckdb_offload_last_refusal`), repository size.
    100 ms wait loop in `Executor::run`. DuckDB's figure is an estimate
    (per pipeline, not exact with streaming results), so worth it only for
    reports that run for minutes.
+8. From the comparison with other implementations (2026-12-21): the size
+   of the binary logs kept for the applier (from the oldest one it still
+   needs), as a status variable and a PMM alert (DWL#13 requirement 6).
 
 ## Dependent Tasks
 

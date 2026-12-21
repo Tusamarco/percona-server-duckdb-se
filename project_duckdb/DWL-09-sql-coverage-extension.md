@@ -38,6 +38,8 @@ InnoDB today.
 | 11 | Recursive CTEs, JSON_TABLE, JSON and spatial functions | low | GA | |
 | 12 | Unsigned subtraction, EXP / POW overflow errors, RAND | low | GA | MySQL raises errors DuckDB does not; **unsigned subtraction done with 7a (2026-12-09)** |
 | 13 | Columns functionally dependent on the GROUP BY columns, shown without an aggregate (`GROUP BY w_id` showing `w_ytd`) | high | Beta | **done 2026-12-02**: found by the sysbench-tpcc duckdb_check (TPC-C checks 8 and 9 were refused with a DuckDB binder error) |
+| 14 | Freshness for every session: an option to wait for the applier's current position (everything committed before the query), not only for the session's own last commit (`duckdb_offload_wait_applied`) | medium | GA | from the comparison with other implementations (2026-12-21); reports reading other sessions' writes |
+| 15 | Joins between copied tables and InnoDB-only tables: today the whole query stays on InnoDB | low | GA | from the comparison (2026-12-21), MariaDB's engine does this; to study first: the secondary engine offloads a whole query, so this needs the InnoDB side read into DuckDB or a split plan, without core changes |
 
 Each item: translated exactly or refused with a reason; the offload
 reason list, the SQL coverage tracker and HOWTO section 6 updated.

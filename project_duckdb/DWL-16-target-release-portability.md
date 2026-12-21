@@ -20,6 +20,12 @@ server code is changed. It uses the secondary engine API, the external
 executor hook, `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`, the audit API for the
 guard, transaction observers, the session service, tagged GTIDs (MySQL
 8.3+). None of this has been built against upstream MySQL 9.7 or 8.4.
+Checked 2026-12-21 by reading the Percona Server 8.4.11 tree (branch
+`8.4`), not built: the external executor hook
+(`JOIN::override_executor_func`, `USE_EXTERNAL_EXECUTOR`),
+`HTON_SECONDARY_ENGINE_SUPPORTS_DDL`,
+`set_execute_only_in_secondary_engine` and tagged GTIDs
+(`TRANSACTION_GTID_TAG`) are all there.
 
 ## Requirements
 
@@ -30,6 +36,13 @@ guard, transaction observers, the session service, tagged GTIDs (MySQL
    `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`, SQL-layer foreign keys,
    secondary-only statements, tagged GTIDs) and estimate the port; decide.
 4. MariaDB: out of scope (decided 2026-11-26).
+5. From the comparison with other implementations (2026-12-21): a path for
+   managed clouds. DUCKDB_SE cannot be loaded into RDS or Aurora, but it
+   can run on a self-managed replica of them. Check which source settings
+   the services allow (`binlog_row_metadata = FULL`, GTIDs, tagged GTIDs
+   for purges), test a replica of an RDS source, and document it on the
+   manual's Replicas page (DBTrail's reach on managed clouds is its main
+   advantage).
 
 ## Dependent Tasks
 
