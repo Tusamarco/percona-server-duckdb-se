@@ -1,6 +1,6 @@
 # DWL#12: Resource governance
 
-Affects: Percona Server 9.7 — Status: in progress (created 2026-11-28, design 2026-12-17, branch `duckdb-beta-dwl12`) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: done 2026-12-21 (created 2026-11-28, design 2026-12-17, branch `duckdb-beta-dwl12`, merged into `duckdb-beta`) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -403,6 +403,20 @@ earlier runs, the cost only for a first run.
      MTR cannot set a quota: `duckdb_plugin`, `query_lanes`, `query_slots`
      run unchanged.
 
+8. **Close-out (2026-12-21).** Library check: DuckDB v2.0.1 is the latest
+   release, nothing to update. The full suite found one failure,
+   `query_lanes` after `offload_functions` on the same server: a server
+   that had seen many shapes kept a large bucket array in the shapes'
+   index, and lowering `duckdb_lane_history_size` to 300 bytes evicted
+   every shape to pay for the empty buckets, the most recent one included.
+   `trim()` now shrinks the bucket array first and evicts shapes only if
+   the history still does not fit. How many shapes fit in 300 bytes
+   depends on the bucket array, so the test checks 1 or 2 entries. Full
+   suite after the fix: 91 of 91 (debug build, `--parallel=2`, 57 min);
+   unit tests 54 of 54. The
+   reference manual (`manual/`, replacing HOWTO) is merged with this
+   worklog.
+
 ## Test Plan
 
 - TPC-H at 8 and 16 streams (`tpch_spill_check.sh`, HammerDB): short query
@@ -443,7 +457,7 @@ earlier runs, the cost only for a first run.
   (0.84 s with wall time). A heavy query in the short lane slows every
   short query; a short query in the heavy lane only itself. Decided
   (Marco, 2026-12-18): wall time stays; queries near the limit may move
-  to the heavy lane when the server is busy (documented in HOWTO: raise
+  to the heavy lane when the server is busy (documented in the manual, Resources: raise
   `duckdb_short_query_time` or use `duckdb_query_lane`).
 - Per-account limits: GA, not beta.
 - Lanes in PMM (Marco, 2026-12-19: useful, postponed): per lane the

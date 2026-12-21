@@ -2,7 +2,7 @@
 
 **Design and Implementation Plan**
 
-Status: v0.6, 2026-12-17: the POC and the first beta worklogs (DWL#9 SQL coverage, DWL#10 crash safety, DWL#11 apply throughput) are implemented, and the design below describes the code of the `duckdb-beta` branch (decisions taken during development are marked with their date). Owner: Marco. Target: Percona Server for MySQL; built on Percona Server 9.7.4-4 since 2026-12-12 (the POC on 9.7.2-2; final target release still open, see Open questions). Step by step status: `worklog-index.md`; user guides: `HOWTO.md`, `TUTORIAL.md`.
+Status: v0.6, 2026-12-17: the POC and the first beta worklogs (DWL#9 SQL coverage, DWL#10 crash safety, DWL#11 apply throughput) are implemented, and the design below describes the code of the `duckdb-beta` branch (decisions taken during development are marked with their date). Owner: Marco. Target: Percona Server for MySQL; built on Percona Server 9.7.4-4 since 2026-12-12 (the POC on 9.7.2-2; final target release still open, see Open questions). Step by step status: `worklog-index.md`; user guides: the reference manual (https://tusamarco.github.io/percona-server-duckdb-se/, source in `manual/`) and `TUTORIAL.md`.
 
 Changes from v0.5 (2026-11-27 to 2026-12-17):
 
@@ -552,7 +552,7 @@ Decided 2026-11-25 (Marco; replaces the DuckLake decision of 2026-11-04): the la
 
 - One file: mysqld is the only writer, so DuckDB's single-writer limit does not matter, and it adds no external dependency.
 - Each MySQL database maps to a DuckDB schema with the same name, each table to a table with the same name, plus hidden columns: `__archived_at TIMESTAMP` on retain_history tables, `__w_<col>` (BLOB, MySQL's sort weight) for string columns of collations DuckDB cannot compare, `__n_<col>` (ENUM index / SET bitmask).
-- The lake can be read by DuckDB itself while mysqld is stopped (`duckq`, HOWTO "Reading the lake while MySQL is down"). A native file stores no path: a moved or restored lake directory opens as it is.
+- The lake can be read by DuckDB itself while mysqld is stopped (`duckq`, manual, [Reading the lake while MySQL is down](https://tusamarco.github.io/percona-server-duckdb-se/operations/troubleshooting/#reading-the-lake)). A native file stores no path: a moved or restored lake directory opens as it is.
 - Parquet as **storage** was dropped; Parquet (and CSV, JSON) as **import and export formats** is planned (2026-12-12, after reviewers' comments on adoption and migration from other systems): DuckDB's readers are still built in. History is imported straight into a history copy (InnoDB never holds those rows), live data through InnoDB (the copy must equal InnoDB), copies exported with `COPY ... TO`. DWL#14 requirements 6 and 7.
 - Default location `<datadir>/duckdb_data`. The name `duckdb_data` is reserved in the datadir when the default is used; a MySQL database with that name would fail with "database directory exists".
 - Hardening after attach: `autoload_known_extensions=false`, `autoinstall_known_extensions=false` (runtime settings in DuckDB 2.0), `enable_external_access=false` so DuckDB SQL cannot read arbitrary files or reach the network (implemented: set at open, before the attach the extension settings, after it `allowed_directories` = the lake directory and `enable_external_access`). `lock_configuration` is not used, because we change `memory_limit` and `threads` at runtime; users never send SQL to DuckDB directly and our translator never emits SET.
@@ -636,7 +636,7 @@ binlog files ──► [reader thread] ──batch──► [committer thread] �
 - Batch boundaries are always at transaction boundaries; a batch closes at the first of `duckdb_apply_batch_max_trx`, `duckdb_apply_batch_max_rows`, `duckdb_apply_batch_max_delay_ms`. While the reader is behind the committed end of the binary log, a batch closes on size only and the size limits double after each full batch, up to 16 times (`duckdb_apply_batch_scale`); caught up, the configured limits apply again (11b). A batch is held in memory twice at most (one filling, one in flight): `duckdb_apply_batch_memory_max` shows the largest (about 1.0 GB in the 11h runs on thebeast, so about 2 GB with two batches; since DWL#12 step 6 `duckdb_apply_batch_max_bytes`, default 1 GiB, bounds a batch: the reader adds an estimate per decoded change, counts exactly when it reaches the cap and closes the batch before the next transaction would pass it; `duckdb_apply_batches_closed_by_bytes` counts those closes).
 - Crash safety: each batch stores its last GTID in `lake.__mysql.applied_position` in the same DuckDB transaction as the data; on restart the reader resumes from there. Tested with crash points at every step of a batch, a large transaction, a load, a refresh and a history request (`crash_*` MTR tests, DWL#10), and with `crash_loop.sh` (kill -9 under load, then `duckdb_check_copy()` on every table).
 - DDL on a loaded table never blocks replication (DWL#4 step 4d, `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`): RENAME TABLE renames the copy; a column change that keeps the stored rows valid is applied in place (11d); any other column change, TRUNCATE or partition DDL rebuilds the copy from InnoDB with an internal `SECONDARY_LOAD` on the refresh worker, while the reader goes on with the other tables (11c-2; the table is `REFRESHING` meanwhile, durable across a restart). History copies keep their archived rows, converted, including the rows purged between the DDL and the reload (11c-1). A refresh waiting for a later rename is deferred; a copy that cannot follow is marked stale. The internal session passes `super_read_only` through the guard (replicas).
-- Replicas (tested 2026-11-15): the reader reads the replica's own binary log (`log_replica_updates=ON`); the source does not need the plugin. Loads and the history privilege on a replica need `sql_log_bin=0` (HOWTO, Replicas).
+- Replicas (tested 2026-11-15): the reader reads the replica's own binary log (`log_replica_updates=ON`); the source does not need the plugin. Loads and the history privilege on a replica need `sql_log_bin=0` (manual, [Replicas](https://tusamarco.github.io/percona-server-duckdb-se/config/replicas/)).
 - Transactions larger than `duckdb_apply_batch_max_rows` or `duckdb_apply_batch_max_bytes` are applied in pieces inside one DuckDB transaction; if DuckDB runs out of memory before it commits, the transaction is rolled back and read again from its start after a wait (DWL#12 step 6b). Binary log retention: the applier registers the file it still needs with the server, so PURGE and expiry stop there (2026-12-15); binary logs purged while the applier is stopped leave a gap, handled by `duckdb_apply_gap_action` (STOP or FIRST_AVAILABLE, the tables that miss changes are named).
 
 Why not the replica model (`replica_parallel_workers`): its gain comes from many small commits in parallel, which suits InnoDB, where a commit is cheap and row operations dominate. In DuckDB a commit writes the WAL and from time to time a checkpoint, and it is the most expensive step of the applier, so parallel small commits would multiply it. We keep the principle that fits (independent work beside the ordered commit) in the reader / committer overlap. The dependency information (`last_committed`, `sequence_number`) in the Gtid events stays available if a future per-table commit mode is ever needed.
@@ -861,8 +861,8 @@ Exit criterion: the five features work end to end in MTR, and a reference analyt
 
 ## Data type mapping
 
-Recorded 2026-11-23 (the same tables are in HOWTO section 3, "Data types
-and collations"; keep both current with the coverage tracker below).
+Recorded 2026-11-23 (the same tables are in the manual, [Tables with a DuckDB copy](https://tusamarco.github.io/percona-server-duckdb-se/using/tables/#data-types);
+keep both current with the coverage tracker below).
 
 How each MySQL column is stored in the DuckDB copy (the lake), and what that
 means for queries. The rule behind every row: a query that runs in DuckDB
@@ -873,13 +873,13 @@ with the reason).
 | MySQL type | DuckDB type in the lake | Notes |
 |---|---|---|
 | `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT`, `BIGINT` | `TINYINT`, `SMALLINT`, `INTEGER`, `INTEGER`, `BIGINT`; `UTINYINT` ... `UBIGINT` when `UNSIGNED` | Unsigned `+` and `*` run in DuckDB only when they cannot leave 0..2^64-1; unsigned `-` is checked in DuckDB, a row out of range sends the statement to InnoDB (FULL: error 1690; DWL#9 7a, 2026-12-09). |
-| `DECIMAL(p,s)`, p ≤ 38 | `DECIMAL(p,s)` | Exact. Results MySQL declares above 38 digits: `duckdb_decimal_overflow` (HOWTO section 6). |
+| `DECIMAL(p,s)`, p ≤ 38 | `DECIMAL(p,s)` | Exact. Results MySQL declares above 38 digits: `duckdb_decimal_overflow` (manual, [Queries in DuckDB](https://tusamarco.github.io/percona-server-duckdb-se/using/queries/)). |
 | `DECIMAL(p,s)`, p > 38 | not supported | The table cannot be loaded. |
 | `FLOAT`, `DOUBLE` | `FLOAT`, `DOUBLE` | FLOAT values are sent as FLOAT (MySQL's shortest digits). SUM / AVG: last digits can differ (`duckdb_offload_float_aggregates`). |
 | `DATE` | `DATE` | Zero dates (`0000-00-00`, month or day 0) cannot be loaded. |
 | `DATETIME(n)` | `TIMESTAMP` (microseconds) | Zero dates cannot be loaded. |
 | `TIMESTAMP(n)` | `TIMESTAMP`, in UTC | MySQL stores UTC too; constants are converted in the session time zone as MySQL does. Functions on TIMESTAMP columns run in the session time zone (row "Functions on TIMESTAMP columns" of the SQL coverage tracker). Zero timestamps cannot be loaded. |
-| `TIME(n)` | `BIGINT`, signed microseconds | Keeps MySQL's full range, -838:59:59 to 838:59:59 (DuckDB's TIME covers only one day). Compared, grouped and ordered as MySQL; most functions refused (HOWTO section 6). |
+| `TIME(n)` | `BIGINT`, signed microseconds | Keeps MySQL's full range, -838:59:59 to 838:59:59 (DuckDB's TIME covers only one day). Compared, grouped and ordered as MySQL; most functions refused (manual, [Queries in DuckDB](https://tusamarco.github.io/percona-server-duckdb-se/using/queries/)). |
 | `YEAR` | `USMALLINT` (the year number) | A YEAR column is shown `0000` as MySQL does. |
 | `BIT(n)` | `UBIGINT` (the value) | Sent to the client as bytes, as MySQL. |
 | `ENUM` | `VARCHAR` (the value) + hidden `__n_<col>` `USMALLINT` (the element position) | `ORDER BY e` and `e = 2` / `e + 0` use the position, comparisons and MIN/MAX the string, as MySQL. |
@@ -893,7 +893,7 @@ with the reason).
 
 Hidden columns (`__w_`, `__n_`, and `__archived_at` in history copies) are
 in the lake only: MySQL users see the table's own columns; they are visible
-when reading the lake directly (HOWTO section 10).
+when reading the lake directly (manual, [Troubleshooting](https://tusamarco.github.io/percona-server-duckdb-se/operations/troubleshooting/#reading-the-lake)).
 
 How string comparisons follow the MySQL collation in DuckDB:
 
@@ -909,8 +909,8 @@ values the collation calls equal (`'José'`, `'jose'`): MySQL shows the
 first row it meets, which depends on its plan. `duckdb_grouped_spelling`
 (2026-12-02): ANY (default) shows one of the spellings, the same value
 for the collation; STRICT checks each group of the result and the query
-runs on InnoDB when a group holds more than one stored spelling (HOWTO
-section 6).
+runs on InnoDB when a group holds more than one stored spelling (manual,
+[SQL support](https://tusamarco.github.io/percona-server-duckdb-se/using/sql-support/)).
 
 Compared with MariaDB's DuckDB storage engine (reviewed 2026-11-23,
 mariadb.com/docs/server/server-usage/storage-engines/duckdb-storage-engine):
@@ -1061,7 +1061,7 @@ here is a summary of `worklog-index.md`, which wins.
 | SQL coverage | DWL#9 | Beta items done, merged 2026-12-11; GA items open (SQL coverage tracker) |
 | Crash safety and consistency check | DWL#10 | done, merged 2026-12-13 (`crash_*` tests, `duckdb_check_copy()`, `crash_loop.sh`); hours of the crash loop on a release build still to run |
 | Apply throughput and refresh after DDL | DWL#11 | done, merged 2026-12-17 (committer thread, growing batches, refresh worker, DDL in place, lag per table); lag targets left to the beta users' workloads |
-| Resource governance | DWL#12 | in progress (branch `duckdb-beta-dwl12`): design 2026-12-17; lanes for short and heavy queries done 2026-12-18; out of memory (queries refused with a reason, applier retries) done 2026-12-19; memory gate measured and parked (DWL#26); `duckdb_checkpoint_threshold` (default 256 MiB, measured) and `duckdb_wal_bytes` done 2026-12-19, a checkpoint thread measured and parked (DWL#26); batch byte cap `duckdb_apply_batch_max_bytes` (default 1 GiB, measured) and the retry of large transactions out of memory done 2026-12-20; CPUs available from the CPU affinity and the cgroup CPU quota done 2026-12-20; next: full suite and library check before the merge |
+| Resource governance | DWL#12 | done 2026-12-21 (merged into `duckdb-beta`): design 2026-12-17; lanes for short and heavy queries done 2026-12-18; out of memory (queries refused with a reason, applier retries) done 2026-12-19; memory gate measured and parked (DWL#26); `duckdb_checkpoint_threshold` (default 256 MiB, measured) and `duckdb_wal_bytes` done 2026-12-19, a checkpoint thread measured and parked (DWL#26); batch byte cap `duckdb_apply_batch_max_bytes` (default 1 GiB, measured) and the retry of large transactions out of memory done 2026-12-20; CPUs available from the CPU affinity and the cgroup CPU quota done 2026-12-20; full suite 91 of 91 and library check (DuckDB v2.0.1, the latest) 2026-12-21 |
 | Storage space | DWL#13 | planned (Beta) |
 | Backup, restore, provisioning; Parquet import and export | DWL#14 | planned (Beta) |
 | CI and quality gates | DWL#15 | planned (Beta) |
@@ -1538,7 +1538,7 @@ Needed for general availability:
 | Security and compliance | Encryption (designed, keyring component), erasure requests against history copies (a purge keeps the personal data), privileges reviewed | designed (DWL#19, DWL#17) |
 | Upgrade policy | DuckDB version upgrades and the storage format of the lake file (the one-time DuckLake migration existed from 2026-11-25 to 2026-12-17; since then an upgrade path through the tag `duckdb-ducklake-migration`) | missing (DWL#22) |
 | CI | MTR suite in CI, Clang build, ASAN / UBSAN runs of the applier and the offload | missing (MTR suite exists, 62 tests; 43 unit tests) (DWL#15) |
-| Documentation | Operations guide (sizing, monitoring, failure scenarios), beyond HOWTO and TUTORIAL | partial (DWL#23) |
+| Documentation | Operations guide (sizing, monitoring, failure scenarios), beyond the reference manual and TUTORIAL | partial (DWL#23) |
 
 #### SQL gaps by priority
 

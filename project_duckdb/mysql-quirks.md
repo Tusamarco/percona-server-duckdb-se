@@ -155,7 +155,7 @@ ENUM / SET sorts the string. Found by windmills_htap 2026-12-08; MTR
 ### CUBE and GROUPING SETS exist only for secondary engines
 
 (Run in DuckDB since DWL-09 step 5b, 2026-12-11: MySQL gives no order of
-its own; we use ROLLUP's order extended, documented in the HOWTO.)
+its own; we use ROLLUP's order extended, documented in the manual, [SQL support](https://tusamarco.github.io/percona-server-duckdb-se/using/sql-support/).)
 
 
 MySQL 9.7 parses `GROUP BY CUBE(...)` and `GROUPING SETS (...)` but

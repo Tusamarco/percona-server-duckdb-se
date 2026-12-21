@@ -1,0 +1,119 @@
+# Copyright (c) 2026-present, Marco Tusa.
+# DUCKDB_SE reference manual (MkDocs with the Material theme, as the Percona
+# Server for MySQL documentation). Build: mkdocs build; preview: mkdocs serve.
+site_name: DUCKDB_SE Reference Manual
+site_description: DuckDB secondary engine for Percona Server for MySQL
+site_author: Marco Tusa
+copyright: Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+repo_name: Tusamarco/percona-server-duckdb-se
+repo_url: https://github.com/Tusamarco/percona-server-duckdb-se
+edit_uri: edit/duckdb-beta/project_duckdb/manual/docs/
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.snippets:
+      base_path: [".", ".."]
+      check_paths: true
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+
+plugins:
+  - search
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Introduction: introduction.md
+      - Tutorial: tutorial.md
+  - Installation:
+      - Building: install/building.md
+      - Upgrading: install/upgrading.md
+  - Configuration:
+      - Server configuration: config/server.md
+      - Replicas: config/replicas.md
+      - Resources (memory, CPUs, checkpoints): config/resources.md
+      - The lake on disk: config/lake.md
+  - Using DUCKDB_SE:
+      - Tables with a DuckDB copy: using/tables.md
+      - Load, unload and drop: using/load-unload.md
+      - Detach and reattach: using/detach-reattach.md
+      - Queries in DuckDB: using/queries.md
+      - SQL support: using/sql-support.md
+      - EXPLAIN: using/explain.md
+      - History, purge and scope: using/history.md
+      - History requests: using/history-requests.md
+      - DDL: using/ddl.md
+  - Architecture:
+      - Overview: architecture/index.md
+      - Plugin structure: architecture/plugin.md
+      - Storage: architecture/storage.md
+      - Executor pool and sessions: architecture/executor.md
+      - Binlog applier: architecture/applier.md
+      - DDL refresh: architecture/ddl-refresh.md
+      - Query offload: architecture/offload.md
+      - Collations and MySQL functions: architecture/collations.md
+      - FULL scope guard: architecture/guard.md
+      - Resource governance: architecture/resources.md
+      - History requests: architecture/history-requests.md
+      - Observability: architecture/observability.md
+  - Reference:
+      - System variables: reference/variables.md
+      - Status variables: reference/status.md
+      - INFORMATION_SCHEMA tables: reference/information-schema.md
+      - Functions: reference/functions.md
+      - Privileges: reference/privileges.md
+      - Performance Schema stages: reference/stages.md
+      - Refusal reasons: reference/refusals.md
+  - Operations:
+      - Monitoring: operations/monitoring.md
+      - Troubleshooting: operations/troubleshooting.md
+      - Limitations: operations/limitations.md
+  - About:
+      - Credits: about/credits.md
+
+validation:
+  omitted_files: warn
+  absolute_links: info
+  unrecognized_links: warn
+  anchors: warn
+
+exclude_docs: |
+  reference/data/

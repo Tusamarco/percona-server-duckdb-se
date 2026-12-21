@@ -1247,7 +1247,7 @@ mysqld --defaults-file=/path/inst_moved/my.cnf &
 
 `duckdb_lake_relocate` (for moved DuckLake lakes being migrated) was
 removed with DuckLake on 2026-12-17; migrating such a lake is done with the
-tag `duckdb-ducklake-migration` (HOWTO.md section 2).
+tag `duckdb-ducklake-migration` (manual, [Upgrading](https://tusamarco.github.io/percona-server-duckdb-se/install/upgrading/)).
 
 ## 32. Weight strings, storage (DWL#6 step A1, 2026-11-14)
 
@@ -1526,7 +1526,7 @@ MTR covers the function on small tables (`check_copy`). On the reference
 instance we check it on real copies. The function waits for the applier to
 reach the end of the binary log and blocks writes on the table for the
 whole scan, as `SECONDARY_LOAD` does: on `mill1` (about one million rows)
-writers wait for it. HOWTO.md section 10, "Check a copy against InnoDB".
+writers wait for it. Manual, [Check a copy against InnoDB](https://tusamarco.github.io/percona-server-duckdb-se/operations/troubleshooting/#check-copy).
 
 | Step | Command | Expected |
 |---|---|---|
@@ -1540,7 +1540,7 @@ writers wait for it. HOWTO.md section 10, "Check a copy against InnoDB".
 | 8 | during a refresh after DDL (section 46 step 13) | `<db>.<table>: the copy is not in use (being refreshed after a DDL): nothing to compare` |
 
 A `DIFFERENT` answer is a bug: we keep the error log line and the table,
-and report the case before repairing the copy (HOWTO.md: a classic copy with
+and report the case before repairing the copy (manual, Troubleshooting: a classic copy with
 `SECONDARY_UNLOAD` + `SECONDARY_LOAD`, a history copy with
 `SECONDARY_LOAD`).
 

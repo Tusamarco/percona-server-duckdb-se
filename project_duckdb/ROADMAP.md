@@ -63,15 +63,18 @@ Real-world SQL, real workloads, and the confidence that nothing is lost.
 - Done: a lighter build: DuckLake and CRoaring removed (2026-12-17);
   Parquet stays through DuckDB's own extension, and lakes of the first
   versions migrate through the tag `duckdb-ducklake-migration`
-- Next: the motorcycle below, starting with resource governance
-  (DWL#12)
+- Done: a reference manual in the style of the MySQL manual, with the
+  architecture explained piece by piece:
+  https://tusamarco.github.io/percona-server-duckdb-se/
+- Next: the motorcycle below; resource governance (DWL#12) is done
 
 ## 🏍️ Motorcycle: fast and safe in traffic (planned, Beta complete)
 
 Ready for production trials: governed, measured, backed up.
 
-- Resource governance: memory, threads, concurrent queries under control
-  (DWL#12)
+- Done: resource governance: memory, threads, concurrent queries under
+  control, short queries not stuck behind heavy ones, CPUs counted as a
+  container sees them (DWL#12, 2026-12-21)
 - Storage space: the repository file managed over time, live and
   archived rows apart (DWL#13)
 - Backup, restore and replica provisioning; import of history from

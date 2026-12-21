@@ -13,8 +13,8 @@ variables of step 0; SQL blocks are pasted into the client opened with
 `m tut` (step 2.5). Each SQL block sets the session variables it needs, so
 the blocks can also be run alone.
 
-For the design and the details behind each step: `HOWTO.md` (reference),
-`duckdb-secondary-engine-design.md`, the worklogs `DWL-0*.md`.
+For the details behind each step: the [reference manual](https://tusamarco.github.io/percona-server-duckdb-se/); for the
+design: `duckdb-secondary-engine-design.md` and the worklogs `DWL-*.md`.
 
 Contents:
 
@@ -42,9 +42,9 @@ Contents:
 Set them once in each shell you use (change the paths to yours):
 
 ```bash
-export SRC=/opt/mysql_source/percona-server              # source tree, branch 9.7-duckdb
-export BUILD=/opt/mysql_source/percona-server-9.7-build  # build directory
-export BASE=/opt/duckdb_tutorial                         # the tutorial server
+export SRC=$HOME/src/percona-server              # source tree, branch duckdb-beta
+export BUILD=$HOME/src/percona-server-build      # build directory
+export BASE=$HOME/duckdb_tutorial                # the tutorial server
 m() { "$BUILD/runtime_output_directory/mysql" -S "$BASE/mysql.sock" -uroot "$@"; }
 ```
 
@@ -963,8 +963,7 @@ build, 2026-12-08). Text keys roll up by the collation (`'b'` and `'B'`
 are one group under `_ci`, one spelling shown, as for GROUP BY).
 
 Over a join, an ENUM key of a ROLLUP needs an ORDER BY that names it:
-MySQL's own order of such rows depends on its plan (HOWTO, "WITH ROLLUP
-and GROUPING()").
+MySQL's own order of such rows depends on its plan ([SQL support](https://tusamarco.github.io/percona-server-duckdb-se/using/sql-support/)).
 
 `CUBE(...)` and `GROUPING SETS (...)`: MySQL 9.7 runs them only in a
 secondary engine (error 6033 "not supported" on InnoDB); they run in
@@ -1387,7 +1386,7 @@ From here the history can come back: create the table again with the same
 structure and run `SECONDARY_LOAD` (it reattaches the archived rows), or
 give it to a table with another name with
 `SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "adopt_history_from": "tut.old_h"}'`
-(HOWTO section 5).
+([Detach and reattach](https://tusamarco.github.io/percona-server-duckdb-se/using/detach-reattach/)).
 
 **Delete the history for good** (after the DROP):
 
@@ -1854,7 +1853,7 @@ set ... Plugin not loaded"); `plugin-dir` or the `.so` link wrong; a
 `duckdb_*` option without `loose-` while the plugin is missing (the server
 does not start); `duckdb_encryption=ON`; a DuckLake lake of a version
 before 2026-11-25 (`catalog.ducklake`): start once with the tag
-`duckdb-ducklake-migration` to migrate it (HOWTO.md section 2).
+`duckdb-ducklake-migration` to migrate it ([Upgrading](https://tusamarco.github.io/percona-server-duckdb-se/install/upgrading/)).
 
 ### 12.2 SECONDARY_LOAD is refused
 
@@ -1952,7 +1951,7 @@ It waits for the applier, blocks writes on the table while it reads it
 (as a SECONDARY_LOAD does), and compares every column both ways. A history
 copy compares its live rows only: the archived rows have no InnoDB
 counterpart. `DIFFERENT` names the first differing keys and is a bug to
-report; the repair is a reload (HOWTO section 10). Use it after a crash or
+report; the repair is a reload ([Troubleshooting](https://tusamarco.github.io/percona-server-duckdb-se/operations/troubleshooting/)). Use it after a crash or
 any doubt.
 
 ### 12.7 More detail
@@ -1969,7 +1968,7 @@ any doubt.
 Load copies on a replica with `SET sql_log_bin = 0` (and `super_read_only =
 OFF` for the operation), grant `DUCKDB_HISTORY_READER` the same way: these
 statements are written to the binary log by the server and would otherwise
-be errant GTIDs. Read `HOWTO.md` section 2, "Replicas", before using a
+be errant GTIDs. Read [Replicas](https://tusamarco.github.io/percona-server-duckdb-se/config/replicas/) before using a
 replica.
 
 ---
