@@ -106,7 +106,13 @@ already hidden behind the commit.
 **Revisit when**: reading becomes the limit again, for example once
 `duckdb_checkpoint_threshold` (DWL#12 step 5) makes commits cheaper;
 the sign is a reader that is busy while the committer waits for
-batches.
+batches. Also when the source commits much faster: flat combining on
+InnoDB's congested mutexes (`trx_sys` at commit; an experiment by a
+Percona engineer, 2026-12-21, reported up to +250% in sysbench
+read-write runs, scaling update connections past the number of CPUs)
+would raise the binlog rate the applier must follow. When it reaches
+Percona Server 9.7, rerun the DWL#11 apply tests (R1-R6) at the new
+commit rate; the sign is lag that keeps growing under a steady load.
 
 **Design sketch**: DWL#11 section "11e: parallel decode (requirement 3)"
 and the design doc's applier model; the reader profile of 2026-12-15
