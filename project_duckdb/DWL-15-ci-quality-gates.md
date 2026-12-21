@@ -13,7 +13,7 @@ memory and concurrency bugs a manual run misses.
 
 ### CURRENT STATE
 
-MTR suite `duckdb` (86 tests) and unit tests (51) are run by hand before
+MTR suite `duckdb` (91 tests) and unit tests (54) are run by hand before
 each commit; the build uses clang 21 (debug and RelWithDebInfo). No CI,
 no sanitizer runs (`WITH_DUCKDB` refuses `WITH_MSAN`), no random query
 testing.
@@ -31,6 +31,27 @@ testing.
    a bug or a missing refusal.
 5. Performance regression check: a small fixed TPC-H run per release
    build, times compared with the previous one.
+
+From the comparison with other implementations (2026-12-21, manual
+"Comparison with other implementations"; the other projects do these
+already):
+
+6. CI on every server we support: Percona Server 9.7 first, then upstream
+   MySQL 9.7 and 8.4 as DWL#16 ports them (DBTrail runs its suite against
+   real MySQL 8.0, 8.4 and 9.7 in CI).
+7. A randomized copy checker: random DML on InnoDB (inserts, updates,
+   deletes, tagged purges, large and long transactions), then the copy
+   compared with InnoDB row by row; it complements requirement 4, which
+   checks queries (model: DBTrail's `internal/oracle`).
+8. Replication crash tests: a replica killed during apply, during a load
+   and during a DDL refresh, restarted, copy equal to InnoDB (AliSQL has
+   them in its suite; DWL#10 covers the source only).
+9. A reproducible benchmark that others can run: fixed data, queries,
+   hardware description and scripts published, so DUCKDB_SE can be
+   measured against the other projects on the same machine; results
+   published only with their method. First: repeat the HammerDB TPROC-H
+   SF100 run of 2026-11-28 (AliSQL and MariaDB; it predates DuckDB v2.0.1,
+   DWL#9 and DWL#11) on current versions, and add DBTrail.
 
 ## Dependent Tasks
 

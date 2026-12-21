@@ -1,0 +1,98 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#11 11c-2: a rebuild after DDL runs on the applier's refresh worker
+# while the reader goes on with the other tables. With the worker held
+# (debug point): the other table's changes reach DuckDB, the refreshing
+# table is REFRESHING and its queries run on InnoDB (FORCED: an error),
+# its changes since the DDL are in the rebuilt copy. A column change the
+# copy cannot take in place is queued too. Killed with the refresh
+# recorded but not queued, the next start runs it.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--let $pos_regex= / at [^ ]+:[0-9]+/ at <binlog position>/
+CREATE TABLE ra (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE rb (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO ra VALUES (1, 1), (2, 2);
+INSERT INTO rb VALUES (1, 10);
+ALTER TABLE ra SECONDARY_LOAD;
+ALTER TABLE rb SECONDARY_LOAD;
+# The statement after a DDL would wait for the refresh: not here.
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+
+--echo # A rebuild of ra (a type change) held on the refresh worker
+--let $refreshes0= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+ALTER TABLE ra MODIFY v BIGINT;
+--let $wait_condition= SELECT VARIABLE_VALUE = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_refresh_queue'
+--source include/wait_condition.inc
+SELECT TABLE_NAME, STATE FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+
+--echo # The applier goes on with rb meanwhile
+INSERT INTO rb VALUES (2, 20);
+INSERT INTO ra VALUES (3, 3);
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM rb ORDER BY id;
+--echo # ra: not offloaded while it is refreshed
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, v FROM ra ORDER BY id;
+SET SESSION use_secondary_engine = ON;
+SELECT id, v FROM ra ORDER BY id;
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ra') AS result;
+
+--echo # The worker goes on: the copy has the rows written since the DDL
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+--let $wait_condition= SELECT VARIABLE_VALUE = 0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_refresh_queue'
+--source include/wait_condition.inc
+--let $wait_condition= SELECT STATE = 'LOADED' FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'ra'
+--source include/wait_condition.inc
+--let $refreshes1= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+--disable_query_log
+--eval SELECT $refreshes1 - $refreshes0 AS refreshed
+--enable_query_log
+INSERT INTO ra VALUES (4, 4);
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM ra ORDER BY id;
+SET SESSION use_secondary_engine = DEFAULT;
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ra') AS result;
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.rb') AS result;
+
+--echo # The statement after a DDL waits for the worker's refresh
+SET SESSION duckdb_ddl_wait_refresh = ON;
+ALTER TABLE ra MODIFY v DECIMAL(10, 2);
+SELECT TABLE_NAME, STATE FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'ra';
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM ra ORDER BY id;
+SET SESSION use_secondary_engine = DEFAULT;
+
+--echo # Killed with the refresh recorded, not yet queued: the next start runs it
+--let $crash_point= duckdb_crash_refresh_queued
+--let $crash_statement= ALTER TABLE ra MODIFY v BIGINT
+--source ../include/crash_cycle.inc
+--let $wait_condition= SELECT STATE = 'LOADED' FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'ra'
+--source include/wait_condition.inc
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM ra ORDER BY id;
+SET SESSION use_secondary_engine = DEFAULT;
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ra') AS result;
+
+DROP TABLE ra, rb;
+--source ../include/cleanup.inc

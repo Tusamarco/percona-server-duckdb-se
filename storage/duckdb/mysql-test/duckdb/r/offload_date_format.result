@@ -30,10 +30,9 @@ ALTER TABLE tf SECONDARY_LOAD;
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, DATE_FORMAT(d, '%U %u %V %v %X %x') FROM tf ORDER BY id;
 Got one of the listed errors
+# A TIMESTAMP under the SYSTEM zone (TZ=GMT-3 in MTR): MySQL's own
+# conversion in DuckDB since DWL#9 item 4
 # SELECT id, DATE_FORMAT(ts, '%Y') FROM tf ORDER BY id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id, DATE_FORMAT(ts, '%Y') FROM tf ORDER BY id;
-Got one of the listed errors
 # SELECT id, DATE_FORMAT('2024-01-01', '%Y') FROM tf ORDER BY id
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, DATE_FORMAT('2024-01-01', '%Y') FROM tf ORDER BY id;
@@ -42,18 +41,12 @@ Got one of the listed errors
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, DATE_FORMAT(d, IF(id > 2, '%Y', '%m')) FROM tf ORDER BY id;
 Got one of the listed errors
+# Month names ordered by the collation: mysql_weight() since DWL#9 2b
 # SELECT id FROM tf ORDER BY DATE_FORMAT(d, '%M'), id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id FROM tf ORDER BY DATE_FORMAT(d, '%M'), id;
-Got one of the listed errors
+# Variable-width text ordered by the collation: mysql_weight() since DWL#9 2b
 # SELECT id FROM tf ORDER BY DATE_FORMAT(d, '%e'), id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id FROM tf ORDER BY DATE_FORMAT(d, '%e'), id;
-Got one of the listed errors
+# A DATE_FORMAT result compared under the collation: since DWL#9 2b
 # SELECT id FROM tf WHERE DATE_FORMAT(d, '%Y-%m') = '2024-11' ORDER BY id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id FROM tf WHERE DATE_FORMAT(d, '%Y-%m') = '2024-11' ORDER BY id;
-Got one of the listed errors
 SET SESSION lc_time_names = 'de_DE';
 # SELECT id, DATE_FORMAT(d, '%Y') FROM tf ORDER BY id
 SET SESSION use_secondary_engine = FORCED;

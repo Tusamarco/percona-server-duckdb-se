@@ -1,0 +1,51 @@
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+CREATE TABLE chh (id INT PRIMARY KEY, c VARCHAR(10), d DATE)
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO chh VALUES (1, 'a', '2019-01-01'), (2, 'b', '2019-02-01'), (3, 'c', '2020-01-01'),
+(4, 'd', '2021-01-01'), (5, 'e', '2022-01-01');
+ALTER TABLE chh SECONDARY_LOAD;
+# A tagged purge, the applier killed before its COMMIT: archived once
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+# crash at duckdb_crash_batch_position
+DELETE FROM chh WHERE id <= 3;
+# restart
+# restarted; the applied position did not go backwards
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, c, d FROM chh ORDER BY id;
+id	c	d
+1	a	2019-01-01
+2	b	2019-02-01
+3	c	2020-01-01
+4	d	2021-01-01
+5	e	2022-01-01
+SET SESSION duckdb_history_scope = LIVE;
+# SELECT id, c, d FROM chh ORDER BY id
+# A history request killed before its COMMIT: not applied
+# crash at duckdb_crash_history_request
+SELECT duckdb_history_delete('DELETE FROM chh WHERE d < ''2019-06-01''', FALSE);
+# restart
+# restarted; the applied position did not go backwards
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, c, d FROM chh ORDER BY id;
+id	c	d
+1	a	2019-01-01
+2	b	2019-02-01
+3	c	2020-01-01
+4	d	2021-01-01
+5	e	2022-01-01
+SET SESSION duckdb_history_scope = LIVE;
+# The same request now runs
+SELECT duckdb_history_delete('DELETE FROM chh WHERE d < ''2019-06-01''', FALSE) AS result;
+result
+request <n>: 2 rows deleted
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, c, d FROM chh ORDER BY id;
+id	c	d
+3	c	2020-01-01
+4	d	2021-01-01
+5	e	2022-01-01
+SET SESSION duckdb_history_scope = LIVE, duckdb_unload_history_confirm = ON;
+ALTER TABLE chh SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE chh;
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;

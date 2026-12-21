@@ -1,0 +1,43 @@
+CREATE TABLE wb (id INT PRIMARY KEY, t TEXT CHARACTER SET latin1 COLLATE latin1_bin) SECONDARY_ENGINE = duckdb;
+INSERT INTO wb VALUES (0, 'start');
+ALTER TABLE wb SECONDARY_LOAD;
+# Default 1 GiB, global only, 0 allowed (no cap)
+SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;
+@@GLOBAL.duckdb_apply_batch_max_bytes
+1073741824
+SET SESSION duckdb_apply_batch_max_bytes = 1024;
+ERROR HY000: Variable 'duckdb_apply_batch_max_bytes' is a GLOBAL variable and should be set with SET GLOBAL
+SET GLOBAL duckdb_apply_batch_max_bytes = 0;
+SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;
+@@GLOBAL.duckdb_apply_batch_max_bytes
+0
+# A backlog of 100 transactions of 20 KB with a 512 KB cap: batches of
+# about 25 transactions, closed by the cap
+SET GLOBAL duckdb_apply_batch_max_bytes = 512 * 1024;
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+closed_by_bytes	batches
+1	1
+SELECT VARIABLE_VALUE BETWEEN 1 AND 512 * 1024 + 64 * 1024 AS batch_memory_within_cap FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_batch_memory_max';
+batch_memory_within_cap
+1
+# One transaction of 100 rows of 20 KB (about 2 MB): pieces of about
+# the cap, one DuckDB transaction
+INSERT INTO wb SELECT 1000 + n, REPEAT('b', 20000) FROM n WHERE n < 100;
+pieces
+1
+# No cap: the same backlog is not closed by bytes
+SET GLOBAL duckdb_apply_batch_max_bytes = 0;
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+closed_by_bytes_without_cap
+0
+# DuckDB and InnoDB equal
+SELECT COUNT(*), SUM(id), SUM(t LIKE 'a%'), SUM(t LIKE 'b%'), SUM(t LIKE 'c%') FROM wb;
+COUNT(*)	SUM(id)	SUM(t LIKE 'a%')	SUM(t LIKE 'b%')	SUM(t LIKE 'c%')
+301	315050	100	100	100
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id), SUM(t LIKE 'a%'), SUM(t LIKE 'b%'), SUM(t LIKE 'c%') FROM wb;
+COUNT(*)	SUM(id)	SUM(t LIKE 'a%')	SUM(t LIKE 'b%')	SUM(t LIKE 'c%')
+301	315050	100	100	100
+SET GLOBAL duckdb_apply_batch_max_bytes = 1073741824;
+DROP TABLE wb, n;

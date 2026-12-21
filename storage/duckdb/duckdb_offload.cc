@@ -74,7 +74,10 @@
 #include "storage/duckdb/duckdb_guard.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_lake.h"
+#include "storage/duckdb/duckdb_lanes.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
+#include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_mysql_functions.h"  // warnings
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_ident
 
@@ -120,6 +123,7 @@ bool g_observer_registered = false;
 int close_connection(handlerton *, THD *thd) {
   guard_forget(thd);
   try {
+    forget_innodb_cost(thd);
     std::lock_guard<std::mutex> guard(g_commit_mutex);
     g_last_commit.erase(thd->thread_id());
   } catch (...) {
@@ -129,7 +133,11 @@ int close_connection(handlerton *, THD *thd) {
 
 // The position this session's next offloaded query must see in DuckDB. The
 // first time, the session is registered and we do not know its earlier
-// commits: we use the current end of the binary log (all sessions).
+// commits: we use the current end of the binary log (all sessions), and we
+// keep it as the session's position, so that later queries wait for those
+// earlier commits too until a commit of the session moves it (DWL#10 10b,
+// 2026-12-12: an empty position was kept, and a later query of the session
+// could read DuckDB before the session's own earlier writes were applied).
 bool freshness_target(THD *thd, BinlogPos *target) {
   {
     std::lock_guard<std::mutex> guard(g_commit_mutex);
@@ -138,13 +146,17 @@ bool freshness_target(THD *thd, BinlogPos *target) {
       *target = it->second;
       return false;
     }
-    g_last_commit.emplace(thd->thread_id(), BinlogPos());
   }
-  thd_set_ha_data(thd, g_hton, &g_session_marker);
   Log_info info;
   if (!mysql_bin_log.is_open() || mysql_bin_log.get_current_log(&info) != 0)
     return true;
   *target = BinlogPos{binlog_base_name(info.log_file_name), info.pos};
+  {
+    std::lock_guard<std::mutex> guard(g_commit_mutex);
+    // A commit of the session recorded meanwhile is newer: it stays.
+    g_last_commit.emplace(thd->thread_id(), *target);
+  }
+  thd_set_ha_data(thd, g_hton, &g_session_marker);
   return false;
 }
 
@@ -154,6 +166,7 @@ std::atomic<unsigned long long> g_explained{0};
 std::atomic<unsigned long long> g_waits{0};
 std::atomic<unsigned long long> g_wait_timeouts{0};
 std::atomic<unsigned long long> g_decimal_reruns{0};
+std::atomic<unsigned long long> g_out_of_memory{0};  // DWL#12 step 3
 // Time in DuckDB of the statements counted in g_offloaded (execution and
 // fetch, plus a first run during optimization), in microseconds.
 std::atomic<unsigned long long> g_offload_time_us{0};
@@ -173,7 +186,16 @@ std::string g_last_refusal;
 class OffloadContext : public Secondary_engine_execution_context {
  public:
   ~OffloadContext() override {
+    // The time this statement held its place, for the lane of the next
+    // statement of the same shape (DWL#12); only when it ran in DuckDB.
+    if (slot && executed && lane.has_key) {
+      try {
+        lane_history_record(lane.key, slot->held_ms());
+      } catch (...) {
+      }
+    }
     restore_optimizer_switch();
+    if (duck_conn_known) warnings_clear(duck_conn);  // never handed over
     if (!con) return;
     std::string ignored;
     try {
@@ -195,10 +217,15 @@ class OffloadContext : public Secondary_engine_execution_context {
   std::vector<Kind> kinds;
   std::string reason;
   bool executed{false};
+  // The DuckDB connection the statement runs on, as the functions that
+  // record MySQL's warnings see it (DWL#9 item 3); set at each run.
+  idx_t duck_conn{0};
+  bool duck_conn_known{false};
   std::unique_ptr<Lake::Connection> con;
-  // A slot of duckdb_max_concurrent_queries, held until the statement ends
-  // (destroyed after the DuckDB result above is released).
+  // Admitted among duckdb_max_concurrent_queries, until the statement ends
+  // (destroyed after the DuckDB result above is released), in `lane`.
   std::unique_ptr<QuerySlot> slot;
+  LaneChoice lane;
   duckdb_prepared_statement stmt{nullptr};
   // A statement with DECIMAL values declared above 38 digits ran during
   // optimization (duckdb_decimal_overflow): its materialized result, sent by
@@ -281,7 +308,8 @@ Item_cache *make_holder(Item *item, Kind kind) {
     case Kind::INT:
     case Kind::UINT:
       if (item->data_type() == MYSQL_TYPE_YEAR &&
-          item->real_item()->type() == Item::FIELD_ITEM)
+          (item->real_item()->type() == Item::FIELD_ITEM ||
+           item->real_item()->type() == Item::TYPE_HOLDER_ITEM))
         h = new Year_column_holder();
       else
         h = new Item_cache_int(item->data_type());
@@ -547,7 +575,32 @@ void explain_notes(THD *thd, OffloadContext *ctx) {
 // (check_secondary_engine_statement); the flag is reset for the next one.
 static void stop_killed(THD *thd) { thd->fatal_error(); }
 
+// DuckDB ran out of memory (DWL#12 step 3): what to change, and DuckDB's
+// first line (the rest of its text lists generic solutions).
+std::string out_of_memory_text(const std::string &err) {
+  g_out_of_memory++;
+  const std::string first = err.substr(0, err.find('\n')).substr(0, 160);
+  return "DuckDB ran out of memory (duckdb_memory_limit = " +
+         std::to_string(memory_limit_bytes() >> 20) +
+         " MB): raise it, or run fewer heavy queries at once "
+         "(duckdb_max_concurrent_queries, duckdb_short_queries_reserved). " +
+         first;
+}
+
+// The refusal reason of a statement DuckDB could not prepare or run.
+std::string execution_reason(const std::string &err, const char *prefix) {
+  if (is_out_of_memory_error(err))
+    return "out_of_memory: " + out_of_memory_text(err);
+  return prefix + err.substr(0, 200);
+}
+
 void report_duckdb_error(const std::string &msg) {
+  if (is_out_of_memory_error(msg)) {
+    // Rows were already sent: the statement ends with the error.
+    my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0),
+             out_of_memory_text(msg).c_str());
+    return;
+  }
   const std::string text = msg.substr(0, 400);
   if (msg.find(kDuckDBMultipleRows) != std::string::npos ||
       msg.find("More than one row returned by a subquery") !=
@@ -578,6 +631,38 @@ void report_duckdb_error(const std::string &msg) {
 
 // JOIN::override_executor_func: runs the whole statement in DuckDB and sends
 // the rows. Called once per query block; single-table queries have one.
+// A run of the statement starts: the warnings of an earlier run (a rerun
+// with fewer decimals, duckdb_decimal_overflow = ROUND) are forgotten.
+void start_warnings(OffloadContext *ctx, duckdb_connection c) {
+  ctx->duck_conn = connection_id(c);
+  ctx->duck_conn_known = true;
+  warnings_clear(ctx->duck_conn);
+}
+
+// The statement has sent its rows: the warnings MySQL would have raised
+// while computing them (DWL#9 item 3) go to the session, with MySQL's codes
+// and texts, and one Note line to the error log (the event, not each
+// warning). MySQL keeps max_error_count of them and counts the rest: we
+// push every recorded one, then the remainder (the same text), which the
+// session only counts.
+void push_warnings(THD *thd, OffloadContext *ctx) {
+  if (!ctx->duck_conn_known) return;
+  std::vector<OffloadWarning> kept;
+  const uint64_t total = warnings_take(ctx->duck_conn, &kept);
+  if (total == 0 || kept.empty()) return;
+  for (const OffloadWarning &w : kept)
+    push_warning(thd, Sql_condition::SL_WARNING, w.code, w.text.c_str());
+  for (uint64_t n = kept.size(); n < total; n++)
+    push_warning(thd, Sql_condition::SL_WARNING, kept.back().code,
+                 kept.back().text.c_str());
+  DUCKDB_LOG_INFO(
+      "connection %u: a statement run in DuckDB raised %llu warnings, as "
+      "MySQL would (first: %u %s)",
+      static_cast<unsigned>(thd->thread_id()),
+      static_cast<unsigned long long>(total), kept.front().code,
+      kept.front().text.substr(0, 200).c_str());
+}
+
 bool execute_offloaded(JOIN *join, Query_result *result) {
   THD *thd = join->thd;
   OffloadContext *ctx = context(thd);
@@ -652,7 +737,8 @@ bool execute_offloaded(JOIN *join, Query_result *result) {
     use_first = ctx->first_fetched;
     ctx->first_fetched = false;
   } else if (con->execute(
-          [&](duckdb_connection, std::string *e) {
+          [&](duckdb_connection c, std::string *e) {
+            start_warnings(ctx, c);
             if (duckdb_execute_prepared_streaming(ctx->stmt, &res) ==
                 DuckDBError) {
               const char *m = duckdb_result_error(&res);
@@ -716,6 +802,7 @@ bool execute_offloaded(JOIN *join, Query_result *result) {
         &ignored);
   }
   cleanup();
+  push_warnings(thd, ctx);
   g_offloaded++;  // run in DuckDB to the end
   g_offload_time_us += micros_since(started) + ctx->pre_run_us;
   return false;
@@ -771,6 +858,7 @@ bool pre_prepare(THD *thd) {
       oto.add_utf8("table", big.c_str());
       oto.add("cost", thd->m_current_query_cost);
     }
+    remember_innodb_cost(thd, thd->m_current_query_cost);
     return true;
   }
   if (thd->m_current_query_cost <=
@@ -787,6 +875,9 @@ bool pre_prepare(THD *thd) {
     }
     return false;
   }
+  // The lane of the statement uses this cost (DWL#12): the plan made for
+  // DuckDB is costed as if its tables had no indexes, far too high.
+  remember_innodb_cost(thd, thd->m_current_query_cost);
   return true;
 }
 
@@ -831,6 +922,7 @@ bool optimize(THD *thd, LEX *lex) {
   std::string reason;
   bool wide = false;  // DECIMAL values declared above 38 digits
   bool grouped_check = false;  // grouped strings checked in the query
+  bool unsigned_check = false;  // unsigned subtraction checked (DWL#9 7a)
   int max_scale = 0;
   auto build = [&](int scale_cap) {
     Generator gen(thd, &reason);
@@ -841,6 +933,7 @@ bool optimize(THD *thd, LEX *lex) {
     wide = gen.decimal_wide();
     max_scale = gen.decimal_max_scale();
     grouped_check = gen.grouped_check();
+    unsigned_check = gen.unsigned_check();
   };
   if (wrote_in_transaction(thd)) {
     reason = "written_in_transaction";
@@ -909,7 +1002,8 @@ bool optimize(THD *thd, LEX *lex) {
     auto timed = create_scope_guard(
         [&] { ctx->pre_run_us += micros_since(started); });
     return ctx->con->execute(
-        [ctx, &run_error](duckdb_connection, std::string *e) {
+        [ctx, &run_error](duckdb_connection c, std::string *e) {
+          start_warnings(ctx, c);
           if (duckdb_execute_prepared(ctx->stmt, &ctx->pre_result) ==
               DuckDBError) {
             const char *m = duckdb_result_error(&ctx->pre_result);
@@ -929,7 +1023,7 @@ bool optimize(THD *thd, LEX *lex) {
     if (!ctx->con)
       reason = "duckdb_connection: " + err;
     else if (prepare_sql(&err))
-      reason = "duckdb_prepare: " + err.substr(0, 200);
+      reason = execution_reason(err, "duckdb_prepare: ");
   }
   // DECIMAL values MySQL declares above 38 digits (duckdb_decimal_overflow):
   // DuckDB computes them as DECIMAL(38, scale), exact while they fit. With
@@ -939,16 +1033,52 @@ bool optimize(THD *thd, LEX *lex) {
   auto ambiguous = [](const std::string &err) {
     return err.find(kGroupedAmbiguous) != std::string::npos;
   };
+  // An unsigned subtraction out of range (DWL#9 7a): InnoDB answers (MySQL
+  // raises error 1690 on the rows it evaluates); a statement that can only
+  // run in DuckDB stops with error 1690 and MySQL's text of the expression.
+  bool out_of_range_error = false;
+  auto out_of_range = [&](const std::string &err) {
+    const size_t at = err.find(kUnsignedRange);
+    if (at == std::string::npos) return false;
+    if (lex->can_execute_only_in_secondary_engine()) {
+      std::string text = err.substr(at + strlen(kUnsignedRange));
+      // DuckDB may add its own lines after the message.
+      text = text.substr(0, text.find('\n'));
+      my_error(ER_DATA_OUT_OF_RANGE, MYF(0), "BIGINT UNSIGNED", text.c_str());
+      out_of_range_error = true;
+    }
+    return true;
+  };
+  const char *const kOutOfRangeReason =
+      "unsigned_out_of_range: an unsigned subtraction is negative on a row "
+      "DuckDB evaluated; InnoDB answers as MySQL (error 1690 on the rows it "
+      "evaluates)";
   const char *const kAmbiguousReason =
       "grouped_string_value_in_join: a group holds values that are equal "
       "under the collation but stored differently ('a' and 'a ', or 'A' and "
-      "'a'); InnoDB shows one of them by its join order";
+      "'a'); InnoDB shows the first one it meets, which depends on its plan";
   // From here DuckDB may run the statement (first run, first chunk): the
   // session shows it (stage/duckdb/running query in DuckDB).
   // At most duckdb_max_concurrent_queries statements compute in DuckDB at
-  // once: wait for a slot first (2026-11-27).
+  // once: wait to be admitted first (2026-11-27), in the statement's lane
+  // (DWL#12).
   if (reason.empty() && !lex->is_explain() && ctx->slot == nullptr) {
-    ctx->slot = QuerySlot::acquire(thd, max_concurrent_queries());
+    ctx->lane = choose_lane(thd, take_innodb_cost(thd));
+    Opt_trace_context *const trace = &thd->opt_trace;
+    if (trace->is_started()) {
+      const Opt_trace_object wrapper(trace);
+      Opt_trace_object oto(trace, "duckdb_lane");
+      oto.add_alnum("lane", ctx->lane.lane == Lane::SHORT ? "SHORT" : "HEAVY");
+      oto.add_alnum("reason", ctx->lane.reason);
+      if (ctx->lane.cost >= 0) oto.add("innodb_cost", ctx->lane.cost);
+      if (ctx->lane.history_ms >= 0)
+        oto.add("average_ms", ctx->lane.history_ms);
+    }
+    const unsigned limit = max_concurrent_queries();
+    ctx->slot = QuerySlot::acquire(
+        thd, limit,
+        QuerySlot::resolve_reserved(limit, short_queries_reserved()),
+        ctx->lane.lane);
     if (ctx->slot == nullptr) {
       // KILL QUERY / max_execution_time while waiting: the statement ends
       // here, never on InnoDB (see stop_killed).
@@ -962,16 +1092,21 @@ bool optimize(THD *thd, LEX *lex) {
   std::unique_ptr<RunningStage> running;
   if (reason.empty() && !lex->is_explain())
     running = std::make_unique<RunningStage>(thd);
-  if (reason.empty() && (grouped_check || (wide && mode != DecimalOverflow::ERROR)) &&
+  if (reason.empty() &&
+      (grouped_check || unsigned_check ||
+       (wide && mode != DecimalOverflow::ERROR)) &&
       !lex->is_explain()) {
     std::string err;
     if (run_first(&err)) {
       if (ambiguous(err)) {
         reason = kAmbiguousReason;
+      } else if (out_of_range(err)) {
+        if (out_of_range_error) return true;
+        reason = kOutOfRangeReason;
       } else if (!wide || mode == DecimalOverflow::ERROR) {
-        reason = "duckdb_execution: " + err.substr(0, 200);
+        reason = execution_reason(err, "duckdb_execution: ");
       } else if (!is_decimal_overflow(run_error, err)) {
-        reason = "duckdb_execution: " + err.substr(0, 200);
+        reason = execution_reason(err, "duckdb_execution: ");
       } else if (mode == DecimalOverflow::FALLBACK) {
         reason = "decimal_overflow: a DECIMAL value exceeds DuckDB's 38 "
                  "digits (duckdb_decimal_overflow=FALLBACK): " +
@@ -989,7 +1124,7 @@ bool optimize(THD *thd, LEX *lex) {
           if (!reason.empty()) break;
           g_decimal_reruns++;
           if (prepare_sql(&err)) {
-            reason = "duckdb_prepare: " + err.substr(0, 200);
+            reason = execution_reason(err, "duckdb_prepare: ");
           } else if (!run_first(&err)) {
             done = true;
             push_warning_printf(
@@ -1000,8 +1135,11 @@ bool optimize(THD *thd, LEX *lex) {
                 cap, max_scale);
           } else if (ambiguous(err)) {
             reason = kAmbiguousReason;
+          } else if (out_of_range(err)) {
+            if (out_of_range_error) return true;
+            reason = kOutOfRangeReason;
           } else if (!is_decimal_overflow(run_error, err)) {
-            reason = "duckdb_execution: " + err.substr(0, 200);
+            reason = execution_reason(err, "duckdb_execution: ");
           }
         }
         if (!done && reason.empty())
@@ -1029,7 +1167,8 @@ bool optimize(THD *thd, LEX *lex) {
     std::string err;
     const auto started = std::chrono::steady_clock::now();
     const bool failed = ctx->con->execute(
-        [ctx, simulate](duckdb_connection, std::string *e) {
+        [ctx, simulate](duckdb_connection c, std::string *e) {
+          start_warnings(ctx, c);
           if (duckdb_execute_prepared_streaming(ctx->stmt,
                                                 &ctx->stream_result) ==
               DuckDBError) {
@@ -1068,7 +1207,7 @@ bool optimize(THD *thd, LEX *lex) {
         if (thd->is_killed()) stop_killed(thd);
         return true;
       }
-      reason = "duckdb_execution: " + err.substr(0, 200);
+      reason = execution_reason(err, "duckdb_execution: ");
     }
   }
   if (!reason.empty()) {
@@ -1164,6 +1303,7 @@ OffloadStatus offload_status() {
   s.waits = g_waits;
   s.wait_timeouts = g_wait_timeouts;
   s.decimal_reruns = g_decimal_reruns;
+  s.out_of_memory = g_out_of_memory;
   s.time_us = g_offload_time_us;
   std::lock_guard<std::mutex> guard(g_reason_mutex);
   s.last_refusal = g_last_refusal;

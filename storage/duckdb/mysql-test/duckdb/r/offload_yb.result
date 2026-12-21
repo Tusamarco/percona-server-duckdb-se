@@ -31,15 +31,11 @@
 # SELECT id, b FROM yb ORDER BY b DESC, id LIMIT 5
 # SELECT id, b64 FROM yb WHERE b64 IS NOT NULL ORDER BY b64 DESC, id LIMIT 5
 # SELECT id, u + 1, u * 3, 2 + u FROM p6 WHERE id <= 5 ORDER BY id
-# Refused
+# Since DWL#9 7a (offload_year): a YEAR column of a set operation,
+# unsigned subtraction checked in DuckDB
 # SELECT y FROM yb WHERE id = 1 UNION ALL SELECT y FROM yb WHERE id = 2
-SET SESSION use_secondary_engine = FORCED;
-SELECT y FROM yb WHERE id = 1 UNION ALL SELECT y FROM yb WHERE id = 2;
-Got one of the listed errors
 # SELECT id, y - 1900 FROM yb WHERE y > 0 ORDER BY id
-SET SESSION use_secondary_engine = FORCED;
-SELECT id, y - 1900 FROM yb WHERE y > 0 ORDER BY id;
-Got one of the listed errors
+# Refused
 # SELECT id, b64 + 1 FROM yb WHERE b64 < 5 ORDER BY id
 SET SESSION use_secondary_engine = FORCED;
 SELECT id, b64 + 1 FROM yb WHERE b64 < 5 ORDER BY id;

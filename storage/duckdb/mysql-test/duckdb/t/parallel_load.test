@@ -1,0 +1,62 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# Bug fix (2026-12-14, seen with sysbench-tpcc duckdb_load --threads=10):
+# SECONDARY_LOAD of several tables at once into a database that has no
+# DuckDB schema yet. Each load created the schema inside its own first
+# transaction; DuckDB lets one of them commit and fails the others with
+# "Catalog write-write conflict on create". The schema is now created in a
+# transaction of its own before the load.
+--source ../include/have_duckdb.inc
+CREATE DATABASE pl;
+--let $i= 1
+while ($i <= 6) {
+  --eval CREATE TABLE pl.t$i (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+  --eval INSERT INTO pl.t$i VALUES (1, $i), (2, $i)
+  --connect (con$i, localhost, root,,pl)
+  --inc $i
+}
+--echo # Six loads at once into the new schema
+--let $i= 1
+while ($i <= 6) {
+  --connection con$i
+  --send_eval ALTER TABLE t$i SECONDARY_LOAD
+  --inc $i
+}
+--let $i= 1
+while ($i <= 6) {
+  --connection con$i
+  --reap
+  --disconnect con$i
+  --inc $i
+}
+--connection default
+SELECT COUNT(*) AS loaded FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'pl' AND STATE = 'LOADED';
+SET SESSION use_secondary_engine = FORCED;
+SELECT SUM(pl.t1.v + pl.t6.v) AS total FROM pl.t1 JOIN pl.t6 USING (id);
+SET SESSION use_secondary_engine = DEFAULT;
+
+--echo # A RENAME TABLE into a database without a lake schema
+CREATE DATABASE pl2;
+RENAME TABLE pl.t1 TO pl2.t1;
+let $wait_condition = SELECT COUNT(*) = 1 FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'pl2' AND TABLE_NAME = 't1' AND STATE = 'LOADED';
+--source include/wait_condition.inc
+SET SESSION use_secondary_engine = FORCED;
+SELECT SUM(v) AS total FROM pl2.t1;
+SET SESSION use_secondary_engine = DEFAULT;
+DROP DATABASE pl2;
+DROP DATABASE pl;
+--source ../include/cleanup.inc

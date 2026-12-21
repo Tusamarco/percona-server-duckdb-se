@@ -1,0 +1,53 @@
+CREATE TABLE ty (id INT PRIMARY KEY, y YEAR, d DATE) SECONDARY_ENGINE = duckdb;
+INSERT INTO ty VALUES (1, 0, '2024-05-01'), (2, 1901, '1901-01-01'), (3, 2155, NULL),
+(4, NULL, '2000-02-29'), (5, 2024, '2024-12-31'), (6, 1999, '1999-07-15');
+ALTER TABLE ty SECONDARY_LOAD;
+# Arithmetic on a YEAR column and on YEAR()
+# SELECT id, y + 0, y * 2, y / 2, -y, y - y, y DIV 3, y % 7 FROM ty ORDER BY id
+# SELECT id, YEAR(d) + 1, YEAR(d) * 2, YEAR(d) / 3, YEAR(d) DIV 3, YEAR(d) % 7, -YEAR(d), YEAR(d) - 1.5, YEAR(d) + 0.5e0 FROM ty ORDER BY id
+# SELECT id, YEAR(d) - YEAR(d), YEAR(d) - 1901, y - 0, CAST(y AS SIGNED) - 2000, CAST(YEAR(d) AS SIGNED) - 2000 FROM ty ORDER BY id
+# SELECT YEAR(d) - 1900 AS age, COUNT(*) AS n FROM ty WHERE d IS NOT NULL GROUP BY YEAR(d) - 1900 ORDER BY age
+# CAST and CONCAT: a column zero-filled, an expression not
+# SELECT id, CAST(y AS SIGNED), CAST(y AS UNSIGNED), CAST(y AS DECIMAL(6,1)), CAST(y AS DOUBLE), CAST(y AS CHAR), CAST(y AS CHAR(2)), CAST(YEAR(d) AS CHAR), CAST(YEAR(d) AS DECIMAL(6,1)) FROM ty ORDER BY id
+# SELECT id, CONCAT(y, ''), CONCAT(y, '-', id), CONCAT('y=', YEAR(d)) FROM ty ORDER BY id
+# Set operations: the result column is a YEAR column (zero-filled)
+# SELECT y FROM ty UNION ALL SELECT YEAR(d) FROM ty ORDER BY 1
+# SELECT YEAR(d) FROM ty UNION ALL SELECT y FROM ty ORDER BY 1
+# SELECT YEAR(d) AS yr FROM ty UNION SELECT y FROM ty ORDER BY 1
+# SELECT yr, SUM(a) AS s FROM (SELECT YEAR(d) AS yr, 1 AS a FROM ty UNION ALL SELECT y, 0 FROM ty WHERE y IS NOT NULL) e GROUP BY yr WITH ROLLUP
+# A subtraction below 0: InnoDB answers under ON (error 1690), FORCED
+# refuses, the rows in range run
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, YEAR(d) - 2000 FROM ty ORDER BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: unsigned_out_of_range: an unsigned subtraction is negative on a row DuckDB evaluated; InnoDB answers as MySQL (error 1690 on the rows it evaluates)
+SELECT id, y - 1 FROM ty ORDER BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: unsigned_out_of_range: an unsigned subtraction is negative on a row DuckDB evaluated; InnoDB answers as MySQL (error 1690 on the rows it evaluates)
+SET SESSION use_secondary_engine = ON;
+SELECT id, YEAR(d) - 2000 FROM ty ORDER BY id;
+ERROR 22003: BIGINT UNSIGNED value is out of range in '(year(`test`.`ty`.`d`) - 2000)'
+SELECT id, 2000 - YEAR(d) FROM ty ORDER BY id;
+ERROR 22003: BIGINT UNSIGNED value is out of range in '(2000 - year(`test`.`ty`.`d`))'
+# SELECT id, YEAR(d) - 1999, y - 1901 FROM ty WHERE id IN (5, 6) ORDER BY id
+# FULL scope (only DuckDB): error 1690 with MySQL's text
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE tyh (id INT PRIMARY KEY, y YEAR, d DATE) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO tyh SELECT * FROM ty;
+ALTER TABLE tyh SECONDARY_LOAD;
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, YEAR(d) - 2000 FROM tyh ORDER BY id;
+ERROR 22003: BIGINT UNSIGNED value is out of range in '(year(`test`.`tyh`.`d`) - 2000)'
+SELECT id, YEAR(d) - 1900 FROM tyh ORDER BY id;
+id	YEAR(d) - 1900
+1	124
+2	1
+3	NULL
+4	100
+5	124
+6	99
+SET SESSION duckdb_history_scope = LIVE, duckdb_unload_history_confirm = ON;
+ALTER TABLE tyh SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE tyh;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE ty;

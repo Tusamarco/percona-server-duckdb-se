@@ -1,0 +1,35 @@
+DWL#12 memory probe, 2026-12-19 (Clio Annali, an Anthropic Claude model)
+
+Question: can a gate on DuckDB's memory in use hold heavy queries back
+before they run out of memory, and what does reading the memory cost?
+
+Setup: plain DuckDB 2.0.1 (Python package, not the plugin), TPC-H SF10
+from DuckDB's dbgen (159 s) in /opt/mysql_instances/clio_bench/memgate
+(SSD), memory_limit 4GB, threads 4, i7-6700 (8 logical CPUs).
+4 concurrent streams cycling through the 22 queries for 90 s;
+duckdb_memory() read every 0.5 s on its own cursor.
+Script: perf/dwl12/memory_probe.py
+
+180 samples, queries done 187, no out-of-memory error
+
+tag                      avg MB   max MB
+ALLOCATOR                    62      165
+BASE_TABLE                 2671     2687
+COLUMN_DATA                   3       82
+HASH_TABLE                  361     1361
+IN_MEMORY_TABLE              17       17
+ORDER_BY                      0        2
+TOTAL                      3114     3814
+
+duckdb_memory() read: median 1.11 ms, p95 3.25 ms (Python, includes its
+overhead)
+
+Reading:
+- BASE_TABLE (table blocks cached by the buffer manager) holds two thirds
+  of the limit all the time; DuckDB evicts it when operators need memory.
+  The total therefore sits at 78-95% of the limit with no memory pressure:
+  a gate on the total would hold heavy queries almost always.
+- Operator memory (mostly HASH_TABLE) is what varies: avg 361 MB, peak
+  1.36 GB, 34% of the limit, with 4 streams.
+- Decision (Marco, 2026-12-19): the memory gate is not built; parked in
+  DWL#26 with the conditions to revisit it.

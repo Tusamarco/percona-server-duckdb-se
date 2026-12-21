@@ -18,9 +18,11 @@
 
 #include <chrono>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "storage/duckdb/duckdb_changes.h"
 #include "storage/duckdb/duckdb_lake.h"
@@ -31,14 +33,15 @@ namespace duckdb_se {
 
 /** One table of a transaction or batch: its columns and its changes. */
 struct BatchTable {
-  BatchTable(TableInfo table_info, bool retain_history,
+  BatchTable(std::shared_ptr<const TableInfo> table_info, bool retain_history,
              BinlogPos table_load_position)
       : info(std::move(table_info)),
-        changes(info.primary_key, retain_history),
+        changes(info->primary_key, retain_history),
         load_position(std::move(table_load_position)) {}
 
-  /** Columns as described by the binary log (Table_map). */
-  TableInfo info;
+  /** Columns as described by the binary log (Table_map); shared with the
+      reader's cache, never copied per transaction (DWL#11 11g). */
+  std::shared_ptr<const TableInfo> info;
   TableChanges changes;
   /**
     Load position of the copy these changes are for. A table unloaded and
@@ -61,6 +64,9 @@ struct Batch {
   unsigned long long transactions{0};
   /** Row operations of those transactions. */
   unsigned long long rows{0};
+  /** Estimated bytes of the decoded changes (DWL#12 step 6; the reader adds
+      each transaction's, for duckdb_apply_batch_max_bytes). */
+  unsigned long long bytes{0};
   /** Position after the last committed transaction read. */
   BinlogPos end;
   /** GTID of the last committed transaction read. */
@@ -70,8 +76,11 @@ struct Batch {
   /** Something to write: changes, or only a new position. */
   bool pending{false};
 
-  /** Adds the changes of one committed transaction. true on error. */
-  bool add(TableBatches &&trx, std::string *err);
+  /** Adds the changes of one committed transaction. true on error. When
+      added is given, the tables new to this batch are appended to it
+      (DWL#11 11f: once per table per batch, for the lag per table). */
+  bool add(TableBatches &&trx, std::string *err,
+           std::vector<TableKey> *added = nullptr);
   /**
     Whether a table of trx was loaded again since its changes in this batch:
     the batch must be committed before trx is added.
@@ -80,6 +89,15 @@ struct Batch {
   void clear();
 };
 
+/** Microseconds since started (DWL#11 11a timings). */
+inline unsigned long long elapsed_micros(
+    std::chrono::steady_clock::time_point started) {
+  return static_cast<unsigned long long>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - started)
+          .count());
+}
+
 struct CommitStats {
   unsigned long long deleted{0};
   unsigned long long archived{0};
@@ -87,6 +105,13 @@ struct CommitStats {
   /** Rows kept as archived rows (DWL#5): archive marks on existing rows plus
       archived rows inserted (inserted and purged in the same batch). */
   unsigned long long archived_rows{0};
+  /** Time in DuckDB (DWL#11 11a), microseconds: deletes, archive marks and
+      appends (write_us); the applied position and COMMIT (commit_us). */
+  unsigned long long write_us{0};
+  unsigned long long commit_us{0};
+  /** DWL#11 11f: rows written per table (deletes, archive marks, inserts),
+      one entry per table of the batch. */
+  std::map<TableKey, unsigned long long> rows_per_table;
 };
 
 /** Creates lake.__mysql.applied_position. */
@@ -138,6 +163,17 @@ class OpenTransaction {
 */
 bool commit_batch(Lake::Connection &con, const Batch &batch, bool debug_log,
                   CommitStats *stats, std::string *err);
+
+/**
+  Appends rows as archived rows (with their archive time) to the lake table
+  db.table, inside the caller's open DuckDB transaction: the purges a
+  refresh after DDL reads back from the binary log (DWL#11 11c-1). Columns are
+  mapped by name; a lake column the rows do not have is NULL.
+*/
+bool append_archived_rows(duckdb_connection c, const TableInfo &info,
+                          const std::string &db, const std::string &table,
+                          const std::vector<ArchivedRow> &rows,
+                          std::string *err);
 
 /** Writes the applied position inside the caller's open DuckDB transaction
     (a replicated history request commits it with its change, DWL#8). */

@@ -1,0 +1,60 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# duckdb_apply_reader_position inside a reading pass (2026-12-07, found by
+# Marco on a 64-thread TPC-C run): a pass reads to the committed end and
+# commits batches on the way; the status showed the pass's start, behind
+# duckdb_applied_position. The reader is held (debug point) right after a
+# transaction whose batch was committed: the reader position must not be
+# behind the applied position.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+CREATE TABLE rp (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO rp VALUES (1, 1);
+ALTER TABLE rp SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+--let $applied_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_position', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO rp VALUES (2, 2);
+INSERT INTO rp VALUES (3, 3);
+--echo # the reader applies the first insert, then is held inside its pass
+--let $wait_condition= SELECT CAST(VARIABLE_VALUE AS UNSIGNED) > $applied_before FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_applied_position'
+--source include/wait_condition.inc
+--let $reader_file= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_reader_file', Value, 1)
+--let $reader_pos= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_reader_position', Value, 1)
+--let $applied_file= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_file', Value, 1)
+--let $applied_pos= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_position', Value, 1)
+--let $ok= `SELECT '$reader_file' > '$applied_file' OR ('$reader_file' = '$applied_file' AND $reader_pos >= $applied_pos)`
+if ($ok)
+{
+  --echo # reader position not behind the applied position
+}
+if (!$ok)
+{
+  --echo # BUG: reader position $reader_file:$reader_pos behind the applied position $applied_file:$applied_pos
+}
+
+--echo # the reader goes on
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+--source ../include/wait_applier.inc
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM rp ORDER BY id;
+SET SESSION use_secondary_engine = ON;
+DROP TABLE rp;
+--source ../include/cleanup.inc

@@ -1,0 +1,57 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#9 step 7b (2026-12-09, gap G1 found by windmills_htap): simple CASE
+# on an ENUM / SET column, compared with InnoDB. String WHEN values compare
+# the text under the CASE's collation (_ci, accents, PAD SPACE); integer
+# WHEN values the index / bitmask. Mixed WHEN values and an ENUM as the
+# result stay refused. Also: after GROUP BY, a dependent _ci column is
+# compared through its weight as any_value() (it failed in DuckDB's binder).
+--source ../include/have_duckdb.inc
+CREATE TABLE te (id INT PRIMARY KEY,
+  e ENUM('residential', 'business', 'industry', 'public') COLLATE utf8mb4_0900_ai_ci,
+  s SET('a', 'b', 'c'), eb ENUM('x', 'X ', 'y') COLLATE utf8mb4_bin,
+  v VARCHAR(20) COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb;
+INSERT INTO te VALUES (1, 'residential', 'a', 'x', 'Residential'), (2, 'business', 'a,b', 'X ', 'BUSINESS'),
+  (3, 'industry', NULL, 'y', 'industry'), (4, 'public', 'c', NULL, NULL), (5, NULL, '', 'x', 'public');
+ALTER TABLE te SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # String WHEN values: the text under the collation
+--let $query= SELECT id, CASE e WHEN 'INDUSTRY' THEN 1 WHEN 'business ' THEN 2 ELSE 0 END AS a, CASE e WHEN 'résidential' THEN 'accent' END AS b, CASE e WHEN NULL THEN 'n' ELSE 'x' END AS c FROM te ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, CASE s WHEN 'a,b' THEN 'ab' WHEN 'c' THEN 'c' ELSE '-' END AS a, CASE eb WHEN 'X' THEN 'bigX' WHEN 'x' THEN 'smallx' END AS b, CASE eb WHEN 'X ' THEN 'bigX' ELSE 'no' END AS c FROM te ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT SUM(CASE e WHEN 'industry' THEN 10 WHEN 'public' THEN 1 ELSE 0 END) AS s, COUNT(CASE e WHEN 'Business' THEN 1 END) AS n FROM te
+--source ../include/duckdb_compare.inc
+
+--echo # Integer WHEN values: the index / bitmask
+--let $query= SELECT id, CASE e WHEN 3 THEN 'three' WHEN 1 THEN 'one' END AS a, CASE s WHEN 3 THEN 'ab' WHEN 0 THEN 'empty' END AS b FROM te ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # After GROUP BY: a dependent column compared under its collation
+--let $query= SELECT id, CASE e WHEN 'INDUSTRY' THEN 1 ELSE 0 END AS a, v = 'INDUSTRY' AS b, CASE v WHEN 'business' THEN 1 ELSE 0 END AS c, COUNT(*) AS n FROM te GROUP BY id ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, v FROM te GROUP BY id HAVING v = 'BUSINESS' ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # Refused: mixed WHEN values, an ENUM as the result
+--let $query= SELECT id, CASE e WHEN 'industry' THEN 'i' WHEN 2 THEN 'two' END FROM te ORDER BY id
+--source ../include/duckdb_refused.inc
+--let $query= SELECT id, CASE e WHEN 'Industry' THEN e ELSE 'other' END FROM te ORDER BY id
+--source ../include/duckdb_refused.inc
+
+DROP TABLE te;
+--source ../include/cleanup.inc

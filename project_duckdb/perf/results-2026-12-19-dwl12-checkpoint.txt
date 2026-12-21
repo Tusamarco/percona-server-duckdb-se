@@ -1,0 +1,118 @@
+DWL#12 step 5: duckdb_checkpoint_threshold, measured 2026-12-19
+(Clio Annali, an Anthropic Claude model)
+
+Setup: bench instance /opt/mysql_instances/clio_bench (SSD), release build
+RelWithDebInfo 9.7.4 with the step 5a plugin, duckdb_memory_limit 4G,
+duckdb_threads 4, i7-6700 (8 logical CPUs). Repository 4.4 GB (sysbench-tpcc
+2 tables scale 2, grown by earlier runs; TPC-H SF10 copies).
+Workload as DWL#11's catch-up: applier off, sysbench-tpcc 64 threads for
+LOAD seconds, threshold set, applier on, catch-up timed.
+Scripts: perf/dwl12/ckpt_bench.sh (catch-up, 0.2 s samples of WAL, DuckDB
+memory and the commit time counter; "longest" is the largest step of that
+counter in one sample, close to the longest single commit),
+perf/dwl12/ckpt_crash_restart.sh (kill -9 with the WAL left by a run).
+
+Noise: the machine also ran a desktop session (Xorg, xrdp, IDE) using about
+4 of the 8 CPUs, load average about 11. Absolute numbers are lower than
+DWL#11's (2026-12-16), and run-to-run variation is up to +-30%; thresholds
+were alternated run by run. The DWL#11 plugin (plugins_11h) gave the same
+numbers as the step 5a plugin at 16M (860 trx/s, longest commit 9.5 s):
+the code is not the cause.
+
+1. Short loads (90 s, about 35-48k transactions, about 250 MB of WAL)
+   16M   1142 trx/s, commit 375 us/trx, longest 4.4 s, memory max  72 MB
+   256M  1597 trx/s, commit 175 us/trx, longest 1.8 s, memory max 316 MB
+   1G    1377 trx/s, commit 364 us/trx, longest 4.6 s, memory max 260 MB
+   1G    1395 trx/s, commit 322 us/trx, longest 5.0 s, memory max 257 MB
+   256M  1490 trx/s, commit 307 us/trx, longest 3.3 s, memory max 333 MB
+   16M   1104 trx/s, commit 552 us/trx, longest 10.6 s, memory max 103 MB
+   With 256M and 1G the WAL never reached the threshold: no checkpoint in
+   the catch-up at all, its cost moved to later (flattering).
+
+2. Long loads (360 s; 480 s for the last 1G run), steady state
+   16M   154069 trx  1170 trx/s  commit 311 us/trx  longest  9.6 s  WAL max  30 MB  memory max  192 MB
+         about 12 checkpoints, 2-10 s each
+   256M  151766 trx  1291 trx/s  commit 172 us/trx  longest  6.5 s  WAL max 308 MB  memory max  462 MB
+         2 checkpoints, 6.5 and 5.7 s
+   1G    139028 trx  1721 trx/s  commit  68 us/trx  longest  1.0 s  WAL max 901 MB  memory max 1006 MB
+         no checkpoint (WAL below 1G at the end): flattering
+   1G    197672 trx  1198 trx/s  commit 307 us/trx  longest 19.6 s  WAL max 990 MB  memory max 1106 MB
+         1 checkpoint at 990 MB: 19.6 s; commits of 6-9 s before it with
+         700-990 MB of WAL pending
+
+3. Restart after kill -9 (mysqld start and InnoDB recovery included)
+   16M    WAL at the crash  11 MB: repository open after 15.4 s, applier idle after 24.4 s
+   256M   WAL at the crash  48 MB: repository open after 17.5 s, applier idle after 31.3 s
+   1G     WAL at the crash 717 MB: repository open after 27.0 s, applier idle after 29.5 s
+   WAL replay: about 12 s for 700 MB (27.0 - 15.4), about 60 MB/s; a full
+   256 MB WAL would add about 4-5 s (estimate from these two points).
+   Clean shutdown after a run that left 250-270 MB of WAL: 7-9 s, against
+   2-3 s after a 16M run (DuckDB checkpoints at close).
+
+4. Two TPC-H streams through DuckDB during a 16M catch-up
+   (duckdb_offload_wait_applied OFF, 12 queries in the 19 s run): WAL max
+   21 MB, emptied: the applier's checkpoints still ran in the gaps between
+   queries. A commit with updates does not checkpoint while another DuckDB
+   transaction is open (duck_transaction_manager.cpp); with continuous
+   query load (16 streams) to check again in the DWL#12 16-stream run.
+
+5. Where a checkpoint spends its time (perf, cpu-clock:u, 16M catch-up):
+   DuckDB string compression (FSST / dictionary) and string scans; CPU
+   bound (vmstat: iowait 0-12%).
+   Checked in plain DuckDB on a copy of the 4.4 GB file: a checkpoint
+   after 2000-20000 scattered updates or deletes in order_line (6M rows)
+   takes 0.03-0.17 s, after a 10-row update 0.02 s: the size of the file
+   is not the cost; the applier's batches (all 18 tpcc tables, about 3 KB
+   per order_line row with weight strings) are.
+
+Reading:
+- A checkpoint costs a few seconds almost whatever the WAL size (2-10 s at
+  16 MB, about 6 s at 300 MB, 19.6 s at 990 MB): fewer checkpoints is the
+  gain. 256M halves the commit time per transaction (311 -> 172 us) with a
+  shorter longest pause (9.6 -> 6.5 s).
+- 1G gives no steady-state gain over 16M once its checkpoint is paid, and
+  a 19.6 s pause.
+- Costs of a larger threshold: DuckDB keeps changes not yet checkpointed in
+  memory (memory max grows with the WAL: +270 MB at 256M, +900 MB at 1G,
+  inside duckdb_memory_limit), a slower clean shutdown (+5 s at 256M), a
+  slower restart after a crash (estimated +4-5 s at 256M).
+
+----------------------------------------------------------------------------
+DWL-12 step 6a: duckdb_apply_batch_max_bytes (2026-12-20)
+----------------------------------------------------------------------------
+Same bench and catch-up (clio_bench, release build, 90 s of sysbench-tpcc
+with the applier off, then the catch-up timed), checkpoint threshold
+256M, the cap varied: VAR=duckdb_apply_batch_max_bytes ./ckpt_bench.sh ...
+The machine is noisy (a desktop session on 4 of the 8 CPUs).
+
+1. First version: an estimate added per decoded change, never reduced
+   when changes to one key collapse (2026-12-19):
+     cap 0     1672 trx/s,  76 us commit/trx,  5 batches, largest 931 MB
+     cap 512M  1300 trx/s, 289 us, 10 batches (6 by bytes), real 286 MB
+     cap 256M   961 trx/s, 480 us, 18 batches (15 by bytes), real 144 MB
+   The estimate overcounted: batches closed at about half the cap, and the
+   extra commits cost throughput. Fixed: exact count of the batch when the
+   estimate reaches the cap; close only if within 10% of the cap.
+
+2. With the exact count, runs alternated 0 / 1G / 512M / 512M / 1G / 0
+   (about 40,000 transactions each):
+     cap   trx/s   commit/trx  longest  batches (by bytes)  largest  RSS
+     0     1385      273 us     5.7 s    14 (*)              955 MB  4995 MB
+     1G     841      750 us    13.1 s     7 (0)              954 MB  4573 MB
+     512M   783      832 us    17.7 s     9 (5)              462 MB  5185 MB
+     512M  1166      443 us     5.8 s     8 (4)              462 MB  5349 MB
+     1G    1570      323 us     3.9 s     6 (0)              949 MB  5118 MB
+     0     1754       81 us     0.9 s     5 (0)              787 MB  5156 MB
+   (*) the first run's counters include the catch-up, at startup with the
+   512M default, of a backlog left by a stopped bench: 4 closes by bytes
+   before the run; its trx and commit figures are deltas of the run.
+
+Reading:
+- The exact count works: at 512M the batches are 462 MB.
+- At 1G no batch reached the cap (tpcc batches top out near 950 MB): the
+  same code path as no cap, yet 841 and 1570 trx/s: the noise (about 40%)
+  is larger than any cost of 512M could be shown to be.
+- mysqld RSS 5.0-5.3 GB with every cap: on tpcc the cap does not change
+  memory; it is a bound for wide rows.
+- Default 1 GiB (Marco, 2026-12-20): free on this workload by
+  construction, still a bound for batches of wide rows.

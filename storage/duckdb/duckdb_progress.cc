@@ -21,12 +21,15 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <thread>
+#include <memory>
 #include <utility>
 
 #include "mysql/psi/mysql_stage.h"
 #include "sql/sql_class.h"
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_session.h"  // is_internal_session
 
 namespace duckdb_se {
@@ -49,8 +52,11 @@ PSI_stage_info stage_wait_applier = {0, "waiting for applier",
 // its last own stage ("Creating tmp table"), 2026-11-26.
 PSI_stage_info stage_running = {0, "running query in DuckDB", 0,
                                 PSI_DOCUMENT_ME};
-PSI_stage_info stage_slot_wait = {0, "waiting for query slot", 0,
-                                  PSI_DOCUMENT_ME};
+// Waiting to be admitted (duckdb_max_concurrent_queries), per lane (DWL#12).
+PSI_stage_info stage_wait_short = {0, "waiting to run in DuckDB (short lane)",
+                                   0, PSI_DOCUMENT_ME};
+PSI_stage_info stage_wait_heavy = {0, "waiting to run in DuckDB (heavy lane)",
+                                   0, PSI_DOCUMENT_ME};
 
 struct Entry {
   std::string db, table;
@@ -158,7 +164,7 @@ std::string seconds_text(double s) {
 void register_progress_stages() {
   PSI_stage_info *stages[] = {&stage_copy_load, &stage_wait_refresh,
                               &stage_wait_applier, &stage_running,
-                              &stage_slot_wait};
+                              &stage_wait_short, &stage_wait_heavy};
   mysql_stage_register("duckdb", stages,
                        static_cast<int>(sizeof(stages) / sizeof(stages[0])));
 }
@@ -166,30 +172,73 @@ void register_progress_stages() {
 namespace {
 std::mutex g_slot_mutex;
 std::condition_variable g_slot_free;
-unsigned long g_slots_used = 0;
+unsigned long g_slots_used = 0;   // all running queries
+unsigned long g_heavy_used = 0;   // of which in the heavy lane
 std::atomic<unsigned long long> g_slot_waits{0};
 std::atomic<unsigned long long> g_slot_wait_us{0};
+std::atomic<unsigned long long> g_lane_admitted[2]{{0}, {0}};
+std::atomic<unsigned long long> g_lane_waits[2]{{0}, {0}};
+std::atomic<unsigned long long> g_lane_wait_us[2]{{0}, {0}};
+
+int lane_index(Lane lane) { return lane == Lane::HEAVY ? 1 : 0; }
+
+// Under g_slot_mutex.
+bool may_run(Lane lane, unsigned limit, unsigned reserved) {
+  if (limit == 0) return true;
+  if (g_slots_used >= limit) return false;
+  return lane != Lane::HEAVY || g_heavy_used < limit - reserved;
+}
+
+// Under g_slot_mutex.
+void admit(Lane lane) {
+  g_slots_used++;
+  if (lane == Lane::HEAVY) g_heavy_used++;
+  g_lane_admitted[lane_index(lane)]++;
+}
 }  // namespace
 
-std::unique_ptr<QuerySlot> QuerySlot::acquire(THD *thd, unsigned limit) {
+unsigned QuerySlot::resolve_reserved(unsigned limit, unsigned setting) {
+  if (limit <= 1) return 0;
+  unsigned r = setting < 1 ? 1 : setting;
+  if (r > limit - 1) r = limit - 1;
+  return r;
+}
+
+QuerySlot::QuerySlot(Lane lane) : m_lane(lane), m_start(Clock::now()) {}
+
+double QuerySlot::held_ms() const {
+  return std::chrono::duration<double, std::milli>(Clock::now() - m_start)
+      .count();
+}
+
+std::unique_ptr<QuerySlot> QuerySlot::acquire(THD *thd, unsigned limit,
+                                              unsigned reserved, Lane lane) {
   std::unique_lock<std::mutex> lk(g_slot_mutex);
-  if (limit == 0 || g_slots_used < limit) {
-    g_slots_used++;
-    return std::unique_ptr<QuerySlot>(new QuerySlot());
+  if (may_run(lane, limit, reserved)) {
+    admit(lane);
+    return std::unique_ptr<QuerySlot>(new QuerySlot(lane));
   }
   // Wait, visibly; KILL QUERY and max_execution_time stop the wait.
   const auto start = Clock::now();
   std::unique_ptr<ThreadDisplay> display;
   lk.unlock();
-  display = std::make_unique<ThreadDisplay>(thd, &stage_slot_wait);
+  display = std::make_unique<ThreadDisplay>(
+      thd, lane == Lane::HEAVY ? &stage_wait_heavy : &stage_wait_short);
   lk.lock();
   bool killed = false;
-  while (g_slots_used >= limit) {
-    char text[160];
-    snprintf(text, sizeof(text),
-             "Waiting for a DuckDB query slot (%lu of %u running, "
-             "duckdb_max_concurrent_queries)",
-             g_slots_used, limit);
+  while (!may_run(lane, limit, reserved)) {
+    char text[200];
+    if (lane == Lane::HEAVY)
+      snprintf(text, sizeof(text),
+               "Waiting to run in DuckDB: heavy lane, %lu of %u heavy "
+               "queries running (duckdb_max_concurrent_queries %u, %u kept "
+               "for short queries)",
+               g_heavy_used, limit - reserved, limit, reserved);
+    else
+      snprintf(text, sizeof(text),
+               "Waiting to run in DuckDB: short lane, %lu of %u queries "
+               "running (duckdb_max_concurrent_queries)",
+               g_slots_used, limit);
     lk.unlock();
     display->show(text, 0, 0);
     killed = thd != nullptr && thd->is_killed();
@@ -197,30 +246,48 @@ std::unique_ptr<QuerySlot> QuerySlot::acquire(THD *thd, unsigned limit) {
     if (killed) break;
     g_slot_free.wait_for(lk, std::chrono::milliseconds(100));
   }
-  g_slot_waits++;
-  g_slot_wait_us += static_cast<unsigned long long>(
+  const auto waited = static_cast<unsigned long long>(
       std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() -
                                                             start)
           .count());
+  g_slot_waits++;
+  g_slot_wait_us += waited;
+  g_lane_waits[lane_index(lane)]++;
+  g_lane_wait_us[lane_index(lane)] += waited;
   if (killed) return nullptr;
-  g_slots_used++;
+  admit(lane);
   lk.unlock();
   display.reset();  // the previous stage comes back
-  return std::unique_ptr<QuerySlot>(new QuerySlot());
+  return std::unique_ptr<QuerySlot>(new QuerySlot(lane));
 }
 
 QuerySlot::~QuerySlot() {
   std::lock_guard<std::mutex> lk(g_slot_mutex);
   if (g_slots_used > 0) g_slots_used--;
-  g_slot_free.notify_one();
+  if (m_lane == Lane::HEAVY && g_heavy_used > 0) g_heavy_used--;
+  // Both lanes may be waiting: a freed heavy place serves either lane.
+  g_slot_free.notify_all();
 }
 
 unsigned long QuerySlot::running() {
   std::lock_guard<std::mutex> lk(g_slot_mutex);
   return g_slots_used;
 }
+unsigned long QuerySlot::running(Lane lane) {
+  std::lock_guard<std::mutex> lk(g_slot_mutex);
+  return lane == Lane::HEAVY ? g_heavy_used : g_slots_used - g_heavy_used;
+}
+unsigned long long QuerySlot::admitted(Lane lane) {
+  return g_lane_admitted[lane_index(lane)].load();
+}
 unsigned long long QuerySlot::waits() { return g_slot_waits.load(); }
 unsigned long long QuerySlot::wait_us() { return g_slot_wait_us.load(); }
+unsigned long long QuerySlot::waits(Lane lane) {
+  return g_lane_waits[lane_index(lane)].load();
+}
+unsigned long long QuerySlot::wait_us(Lane lane) {
+  return g_lane_wait_us[lane_index(lane)].load();
+}
 
 struct RunningStage::Impl {
   ThreadDisplay display;
@@ -324,11 +391,67 @@ bool load_progress(const std::string &db, const std::string &table,
   return true;
 }
 
+namespace {
+// "db.table" queued or being rebuilt by the refresh worker (DWL#11 11c-2).
+bool table_refreshing(const std::string &full) {
+  const size_t dot = full.find('.');
+  if (dot == std::string::npos) return false;
+  TableState state;
+  return Registry::instance().snapshot(full.substr(0, dot),
+                                       full.substr(dot + 1), &state) &&
+         state.refreshing;
+}
+}  // namespace
+
+WaitResult wait_for_refresh(THD *thd, const std::string &db,
+                            const std::string &table,
+                            unsigned long long timeout_ms, const char *why,
+                            double *waited_seconds) {
+  const auto start = Clock::now();
+  WaitResult result = WaitResult::APPLIED;
+  std::unique_ptr<ThreadDisplay> display;
+  for (;;) {
+    TableState state;
+    if (!Registry::instance().snapshot(db, table, &state) || !state.refreshing)
+      break;
+    if (thd_killed(thd)) {
+      result = WaitResult::KILLED;
+      break;
+    }
+    const double s = seconds_since(start);
+    if (timeout_ms > 0 && s * 1000 >= static_cast<double>(timeout_ms)) {
+      result = WaitResult::TIMEOUT;
+      break;
+    }
+    if (!display) display = std::make_unique<ThreadDisplay>(thd, &stage_wait_refresh);
+    LoadProgress p;
+    const std::string full = db + "." + table;
+    if (load_progress(db, table, &p))
+      display->show("Waiting for DuckDB copy refresh of " + full + ": " +
+                        rows_text(p.rows_done, p.rows_total) + ", " +
+                        seconds_text(s),
+                    p.rows_done, p.rows_total);
+    else
+      display->show("Waiting for DuckDB copy refresh of " + full +
+                        " (queued): " + why + ", " + seconds_text(s),
+                    0, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (waited_seconds != nullptr) *waited_seconds = seconds_since(start);
+  return result;
+}
+
 WaitResult wait_for_applier(THD *thd, const BinlogPos &target,
                             unsigned long long timeout_ms, const char *why,
                             double *waited_seconds, std::string *refreshed,
-                            unsigned long long *rows) {
+                            unsigned long long *rows,
+                            const std::string *own_table) {
   const auto start = Clock::now();
+  // Our own table on the refresh worker: its load needs the lock we hold.
+  if (own_table != nullptr && table_refreshing(*own_table)) {
+    if (waited_seconds != nullptr) *waited_seconds = 0;
+    return WaitResult::REFRESHING;
+  }
   ThreadDisplay display(thd, &stage_wait_applier);
   display.show(std::string("Waiting for the DuckDB binlog applier: ") + why,
                0, 0);
@@ -351,20 +474,35 @@ WaitResult wait_for_applier(THD *thd, const BinlogPos &target,
     if (!BinlogReader::instance().wait_applied(target, thd, &not_running, &err,
                                                slice)) {
       result = not_running ? WaitResult::NOT_RUNNING : WaitResult::APPLIED;
+      // The applier passed the statement while the worker took our table.
+      if (result == WaitResult::APPLIED && own_table != nullptr &&
+          table_refreshing(*own_table))
+        result = WaitResult::REFRESHING;
       break;
     }
     if (thd_killed(thd)) {
       result = WaitResult::KILLED;
       break;
     }
-    // Still waiting: what is the applier doing?
-    const std::string state = BinlogReader::instance().status().state;
+    // Still waiting: what is the applier doing? A refresh runs on the reader
+    // (in place, attributes: state "refreshing db.table") or on the refresh
+    // worker (DWL#11 11c-2).
+    const BinlogReader::Status status = BinlogReader::instance().status();
+    const std::string &state = status.state;
     const double s = seconds_since(start);
     static const std::string kRefreshing = "refreshing ";
     LoadProgress p;
     bool shown = false;
-    if (state.compare(0, kRefreshing.size(), kRefreshing) == 0) {
-      const std::string name = state.substr(kRefreshing.size());
+    if (own_table != nullptr && (state == kRefreshing + *own_table ||
+                                 table_refreshing(*own_table))) {
+      result = WaitResult::REFRESHING;
+      break;
+    }
+    const std::string name =
+        state.compare(0, kRefreshing.size(), kRefreshing) == 0
+            ? state.substr(kRefreshing.size())
+            : status.refreshing;
+    if (!name.empty()) {
       const size_t dot = name.find('.');
       if (dot != std::string::npos &&
           load_progress(name.substr(0, dot), name.substr(dot + 1), &p)) {

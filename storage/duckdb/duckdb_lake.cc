@@ -37,6 +37,7 @@
 #include "storage/duckdb/duckdb_applier.h"
 #include "storage/duckdb/duckdb_executor.h"
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_mysql_functions.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_ident
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_history_requests.h"
@@ -46,7 +47,6 @@ int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
 int32_t duckdb_extension_parquet_describe(duckdb_extension_descriptor *);
 int32_t duckdb_extension_json_describe(duckdb_extension_descriptor *);
 int32_t duckdb_extension_icu_describe(duckdb_extension_descriptor *);
-int32_t duckdb_extension_ducklake_describe(duckdb_extension_descriptor *);
 }
 
 namespace duckdb_se {
@@ -62,11 +62,12 @@ constexpr const char *kDefaultDirName = "duckdb_data";
 // (snapshots, open Parquet files) were not used.
 // Named repository.duckdb since 2026-11-26 ("lake" read as DuckLake).
 constexpr const char *kLakeFile = "repository.duckdb";
-constexpr const char *kMigratingFile = "repository.duckdb.migrating";
 // The file's name on 2026-11-25: renamed at startup.
 constexpr const char *kOldLakeFile = "lake.duckdb";
-// A DuckLake lake of an earlier version: migrated once at startup.
+// A DuckLake lake of a version before 2026-11-25: refused (2026-12-17, the
+// DuckLake library was removed); the versions up to this tag migrate it.
 constexpr const char *kLegacyCatalog = "catalog.ducklake";
+constexpr const char *kMigrationTag = "duckdb-ducklake-migration";
 constexpr const char *kLegacyDataDir = "data";
 constexpr const char *kTmpDir = "tmp";
 // 0750: owner all, group read and execute.
@@ -200,8 +201,7 @@ bool register_extensions(std::string *err) {
     for (auto describe : {duckdb_extension_core_functions_describe,
                           duckdb_extension_parquet_describe,
                           duckdb_extension_json_describe,
-                          duckdb_extension_icu_describe,
-                          duckdb_extension_ducklake_describe}) {
+                          duckdb_extension_icu_describe}) {
       if (duckdb_register_static_extension(describe) != 0) failed = true;
     }
   });
@@ -214,6 +214,19 @@ bool register_extensions(std::string *err) {
 Lake &Lake::instance() {
   static Lake lake;
   return lake;
+}
+
+bool is_out_of_memory_error(const std::string &err) {
+  // Also wrapped in another error: at COMMIT DuckDB reports it as
+  // "TransactionContext Error: Failed to commit: could not allocate ...".
+  // The buffer manager's messages (EvictBlocksOrThrow in DuckDB v2.0.1).
+  static const char *const kBufferManager[] = {
+      "could not allocate block of size", "failed to allocate data of size",
+      "failed to pin block of size", "failed to reserve memory data of size"};
+  if (err.find("Out of Memory Error") != std::string::npos) return true;
+  for (const char *m : kBufferManager)
+    if (err.find(m) != std::string::npos) return true;
+  return false;
 }
 
 bool run_sql(duckdb_connection con, const std::string &sql, std::string *err) {
@@ -279,7 +292,17 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
                     (lake / kOldLakeFile).c_str(), (lake / kLakeFile).c_str());
   }
   const bool lake_existed = fs::exists(lake / kLakeFile, ec);
-  const bool migrate = !lake_existed && fs::exists(lake / kLegacyCatalog, ec);
+  // A DuckLake lake never migrated: an empty repository would hide it (and
+  // with it the only copy of archived rows).
+  if (!lake_existed && fs::exists(lake / kLegacyCatalog, ec)) {
+    *err = "the DuckDB repository " + (lake / kLakeFile).string() +
+           " does not exist and " + (lake / kLegacyCatalog).string() +
+           " is a DuckLake lake of a version before 2026-11-25, which this "
+           "version cannot read: start once with a version up to the tag " +
+           kMigrationTag + " (it migrates the lake to " + kLakeFile +
+           "), then with this one";
+    return true;
+  }
   // Where DuckDB spills: duckdb_tmp_path, by default <lake>/tmp (2026-11-27:
   // spills on the device of the data slowed its reads under load).
   const fs::path tmp = (s.tmp_path != nullptr && *s.tmp_path != '\0')
@@ -328,7 +351,7 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
 
   // DuckLake data files without their catalog: the catalog was lost. A new
   // empty lake would hide the only copy of archived rows.
-  if (!lake_existed && !migrate && !dir_is_empty(lake / kLegacyDataDir)) {
+  if (!lake_existed && !dir_is_empty(lake / kLegacyDataDir)) {
     *err = "the DuckDB repository " + (lake / kLakeFile).string() +
            " does not exist and the DuckLake catalog " +
            (lake / kLegacyCatalog).string() + " is missing, but " +
@@ -336,10 +359,6 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
            " contains files: restore the catalog before starting";
     return true;
   }
-  // A migration interrupted by a crash: its file is incomplete.
-  fs::remove(lake / kMigratingFile, ec);
-  fs::remove(lake / (std::string(kMigratingFile) + ".wal"), ec);
-
   // Every DuckDB call runs on an executor thread (see Executor).
   Executor &executor = Executor::instance();
   if (executor.start(s.executor_threads,
@@ -350,7 +369,7 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
   bool failed = true;
   if (executor.run(
           [&] {
-            failed = open_duckdb(lake.string(), tmp.string(), s, migrate, err);
+            failed = open_duckdb(lake.string(), tmp.string(), s, err);
           })) {
     *err = "the DuckDB executor did not run the open task";
     failed = true;
@@ -361,16 +380,20 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
   }
 
   m_path = lake.string();
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    m_wal_path = (lake / kLakeFile).string() + ".wal";
+  }
   DUCKDB_LOG_INFO(
       "DuckDB repository: file=%s, created=%s, executor threads=%u",
       (lake / kLakeFile).c_str(),
-      lake_existed ? "no" : (migrate ? "migrated from DuckLake" : "yes"),
+      lake_existed ? "no" : "yes",
       s.executor_threads);
   return false;
 }
 
 bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
-                       const LakeSettings &s, bool migrate, std::string *err) {
+                       const LakeSettings &s, std::string *err) {
   if (register_extensions(err)) return true;
 
   duckdb_config cfg;
@@ -380,13 +403,16 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
   }
   const std::string mem = std::to_string(s.memory_limit) + " bytes";
   const std::string thr = std::to_string(s.threads);
+  const std::string ckpt = std::to_string(s.checkpoint_threshold) + " bytes";
   const bool cfg_failed =
       duckdb_set_config(cfg, "autoload_known_extensions", "false") ==
           DuckDBError ||
       duckdb_set_config(cfg, "autoinstall_known_extensions", "false") ==
           DuckDBError ||
       duckdb_set_config(cfg, "memory_limit", mem.c_str()) == DuckDBError ||
-      duckdb_set_config(cfg, "threads", thr.c_str()) == DuckDBError;
+      duckdb_set_config(cfg, "threads", thr.c_str()) == DuckDBError ||
+      duckdb_set_config(cfg, "checkpoint_threshold", ckpt.c_str()) ==
+          DuckDBError;
   char *open_error = nullptr;
   bool open_failed = cfg_failed;
   if (!cfg_failed)
@@ -405,13 +431,14 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
     close_duckdb();
     return true;
   }
-
-  const std::string file = lake + "/" + kLakeFile;
-  std::string msg;
-  if (migrate && migrate_from_ducklake(lake, s, err)) {
+  // MySQL's collation code for the offload (DWL#9), for every connection.
+  if (register_mysql_functions(m_admin, err)) {
     close_duckdb();
     return true;
   }
+
+  const std::string file = lake + "/" + kLakeFile;
+  std::string msg;
   // A native DuckDB file stores no path: a moved lake opens as it is.
   if (run("ATTACH '" + file + "' AS lake", &msg)) {
     *err = "cannot attach the DuckDB repository " + file + ": " + msg;
@@ -444,105 +471,6 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
     return true;
   }
   drop_build_leftovers();
-  return false;
-}
-
-// A DuckLake lake of an earlier version (catalog.ducklake + data/): copied
-// once into the native file (2026-11-25). The copy goes to
-// repository.duckdb.migrating, every table's row count is compared, and only
-// then is it renamed to repository.duckdb and the catalog to
-// catalog.ducklake.migrated;
-// data/ is left for the DBA to remove. A crash before the rename leaves only
-// the .migrating file, removed at the next start, which migrates again.
-// A DuckLake lake moved to another path (its catalog stores the old data
-// path) is read with OVERRIDE_DATA_PATH when duckdb_lake_relocate=ON.
-bool Lake::migrate_from_ducklake(const std::string &lake,
-                                 const LakeSettings &s, std::string *err) {
-  const std::string catalog = lake + "/" + kLegacyCatalog;
-  const std::string data = lake + "/" + kLegacyDataDir + "/";
-  const std::string target = lake + "/" + kMigratingFile;
-  DUCKDB_LOG_INFO("DuckDB repository: migrating the DuckLake lake %s to %s/%s",
-                  catalog.c_str(), lake.c_str(), kLakeFile);
-  std::string msg;
-  const std::string attach = "ATTACH 'ducklake:" + catalog +
-                             "' AS old_lake (DATA_PATH '" + data +
-                             "', READ_ONLY";
-  if (run(attach + ")", &msg)) {
-    const bool moved = msg.find("does not match existing data path") !=
-                       std::string::npos;
-    if (!moved || !s.relocate ||
-        run(attach + ", OVERRIDE_DATA_PATH true)", &msg)) {
-      *err = "cannot attach the DuckLake lake " + catalog +
-             " to migrate it: " + msg +
-             (moved && !s.relocate
-                  ? " (it was moved: with duckdb_lake_relocate=ON it is read "
-                    "from duckdb_data_path)"
-                  : "");
-      return true;
-    }
-  }
-  auto fail = [&](const std::string &what) {
-    *err = "cannot migrate the DuckLake lake " + catalog + ": " + what +
-           " (nothing was changed; the DuckLake files are kept)";
-    std::string ignored;
-    run("DETACH DATABASE IF EXISTS old_lake", &ignored);
-    run("DETACH DATABASE IF EXISTS new_lake", &ignored);
-    std::error_code ec;
-    fs::remove(target, ec);
-    fs::remove(target + ".wal", ec);
-    return true;
-  };
-  if (run("ATTACH '" + target + "' AS new_lake", &msg) ||
-      run("COPY FROM DATABASE old_lake TO new_lake", &msg))
-    return fail(msg);
-  // Every table, both sides: the same row count.
-  duckdb_result res;
-  if (duckdb_query(m_admin,
-                   "SELECT schema_name, table_name FROM duckdb_tables() WHERE "
-                   "database_name = 'old_lake'",
-                   &res) == DuckDBError) {
-    duckdb_destroy_result(&res);
-    return fail("cannot list the tables");
-  }
-  std::vector<std::pair<std::string, std::string>> tables;
-  for (idx_t r = 0; r < duckdb_row_count(&res); r++) {
-    char *sc = duckdb_value_varchar(&res, 0, r);
-    char *t = duckdb_value_varchar(&res, 1, r);
-    tables.emplace_back(sc != nullptr ? sc : "", t != nullptr ? t : "");
-    duckdb_free(sc);
-    duckdb_free(t);
-  }
-  duckdb_destroy_result(&res);
-  unsigned long long rows = 0;
-  for (const auto &[schema, table] : tables) {
-    const std::string name = quote_ident(schema) + "." + quote_ident(table);
-    std::string a, b;
-    if (query_value_sql(m_admin, "SELECT count(*) FROM old_lake." + name, &a,
-                        &msg) ||
-        query_value_sql(m_admin, "SELECT count(*) FROM new_lake." + name, &b,
-                        &msg))
-      return fail(msg);
-    if (a != b)
-      return fail("table " + schema + "." + table + " has " + a +
-                  " rows in DuckLake and " + b + " in the copy");
-    rows += std::stoull(a.empty() ? "0" : a);
-  }
-  if (run("CHECKPOINT new_lake", &msg) ||
-      run("DETACH DATABASE new_lake", &msg) ||
-      run("DETACH DATABASE old_lake", &msg))
-    return fail(msg);
-  std::error_code ec;
-  fs::rename(target, lake + "/" + kLakeFile, ec);
-  if (ec) return fail("cannot rename " + target + ": " + ec.message());
-  fs::rename(catalog, catalog + ".migrated", ec);
-  if (fs::exists(catalog + ".wal"))
-    fs::rename(catalog + ".wal", catalog + ".migrated.wal", ec);
-  DUCKDB_LOG_WARNING(
-      "DuckDB repository migrated from DuckLake to %s/%s: %zu tables, %llu rows "
-      "checked. The old catalog is now %s.migrated; the old data files in %s "
-      "are no longer used and can be removed after a check",
-      lake.c_str(), kLakeFile, tables.size(), rows, catalog.c_str(),
-      data.c_str());
   return false;
 }
 
@@ -590,6 +518,10 @@ void Lake::close() {
   if (m_db != nullptr) Executor::instance().run([this] { close_duckdb(); });
   Executor::instance().stop();
   m_path.clear();
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    m_wal_path.clear();
+  }
 }
 
 void Lake::close_duckdb() {
@@ -685,6 +617,30 @@ bool Lake::set_memory_limit(unsigned long long bytes, std::string *err) {
       }))
     *err = "the DuckDB executor is not running";
   return failed;
+}
+
+bool Lake::set_checkpoint_threshold(unsigned long long bytes,
+                                    std::string *err) {
+  bool failed = true;
+  if (Executor::instance().run([&] {
+        failed = run("SET checkpoint_threshold = '" + std::to_string(bytes) +
+                         " bytes'",
+                     err);
+      }))
+    *err = "the DuckDB executor is not running";
+  return failed;
+}
+
+unsigned long long Lake::wal_bytes() {
+  std::string wal;
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    wal = m_wal_path;
+  }
+  if (wal.empty()) return 0;
+  struct stat st;
+  if (stat(wal.c_str(), &st) != 0) return 0;  // no WAL: nothing to replay
+  return static_cast<unsigned long long>(st.st_size);
 }
 
 bool Lake::set_threads(unsigned int threads, std::string *err) {

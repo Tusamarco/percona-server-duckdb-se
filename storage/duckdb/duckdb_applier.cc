@@ -22,6 +22,7 @@
 
 #include "duckdb.h"
 #include "storage/duckdb/duckdb_collation.h"
+#include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_types.h"
 
@@ -34,6 +35,10 @@ constexpr int kArchivedAtColumn = -1;
 // The request id of rows marked by an undoable history delete (DWL#8):
 // new rows from the binary log are never marked (NULL).
 constexpr int kDeletedByColumn = -2;
+// A lake column the rows do not have (append_archived_rows(): a purge read
+// back from before a later DDL added the column): NULL, as a refresh gives
+// archived rows.
+constexpr int kMissingColumn = -3;
 // A weight column "__w_<column>" (DWL#6 step A1): kWeightBase - index of the
 // column whose value it weighs.
 constexpr int kWeightBase = -1000;
@@ -88,15 +93,19 @@ std::string lake_table(const TableInfo &info) {
 
 // The lake columns in table order, mapped to binlog column indexes by name.
 // The load copies only some columns (the read set), and adds __archived_at
-// to history tables.
+// to history tables. `table`: the lake table (default: the binlog table's
+// name); with allow_missing a lake column the rows do not have is NULL
+// instead of an error.
 bool map_columns(duckdb_connection c, const TableInfo &info,
-                 std::vector<int> *map, std::string *err) {
+                 std::vector<int> *map, std::string *err,
+                 const std::string &table = "", bool allow_missing = false) {
   duckdb_result res;
   const std::string sql =
       "SELECT column_name FROM duckdb_columns() WHERE database_name = 'lake' "
       "AND schema_name = " +
       quote_literal(info.db) + " AND table_name = " +
-      quote_literal(info.table) + " ORDER BY column_index";
+      quote_literal(table.empty() ? info.table : table) +
+      " ORDER BY column_index";
   if (duckdb_query(c, sql.c_str(), &res) == DuckDBError) {
     const char *msg = duckdb_result_error(&res);
     *err = msg != nullptr ? msg : "cannot read the DuckDB table columns";
@@ -140,6 +149,10 @@ bool map_columns(duckdb_connection c, const TableInfo &info,
       map->push_back(kIndexBase - found);
       continue;
     }
+    if (found < 0 && allow_missing) {
+      map->push_back(kMissingColumn);
+      continue;
+    }
     if (found < 0) {
       *err = "column " + name + " of the DuckDB table is not in the binary log";
       return true;
@@ -152,17 +165,59 @@ bool map_columns(duckdb_connection c, const TableInfo &info,
 std::string key_columns(const BatchTable &bt) {
   std::string cols;
   for (unsigned int i : bt.changes.primary_key())
-    cols += (cols.empty() ? "" : ", ") + quote_ident(bt.info.columns[i].name);
+    cols += (cols.empty() ? "" : ", ") + quote_ident(bt.info->columns[i].name);
   return cols;
 }
 
 std::string key_join(const BatchTable &bt) {
   std::string on;
   for (unsigned int i : bt.changes.primary_key()) {
-    const std::string c = quote_ident(bt.info.columns[i].name);
+    const std::string c = quote_ident(bt.info->columns[i].name);
     on += (on.empty() ? "" : " AND ") + ("k." + c + " = t." + c);
   }
   return on;
+}
+
+// One row through the appender, in the lake table's column order (map).
+bool append_mapped_row(duckdb_appender app, const std::vector<int> &map,
+                       const Row &row, uint64_t archived_at) {
+  for (int col : map) {
+    bool failed;
+    if (col == kDeletedByColumn || col == kMissingColumn) {
+      failed = duckdb_append_null(app) == DuckDBError;
+    } else if (col == kArchivedAtColumn) {
+      failed = append_archive_time(app, archived_at);
+    } else if (col <= kIndexBase) {
+      // The ENUM index / SET bitmask decoded with the value; NULL for
+      // NULL. A column that is no longer ENUM / SET: a refresh follows
+      // that DDL.
+      const size_t idx = static_cast<size_t>(kIndexBase - col);
+      failed = idx >= row.size();
+      if (!failed) {
+        const Value &v = row[idx];
+        failed = v.kind != Value::Kind::TEXT || !v.indexed
+                     ? duckdb_append_null(app) == DuckDBError
+                     : duckdb_append_uint64(app, v.u) == DuckDBError;
+      }
+    } else if (col <= kWeightBase) {
+      // The weight of a value; NULL for NULL (or for a value whose
+      // collation no longer needs one: a refresh follows that DDL).
+      const size_t idx = static_cast<size_t>(kWeightBase - col);
+      failed = idx >= row.size();
+      if (!failed) {
+        const Value &v = row[idx];
+        failed = v.kind != Value::Kind::TEXT || !v.weighted
+                     ? duckdb_append_null(app) == DuckDBError
+                     : duckdb_append_blob(app, v.w.data(), v.w.size()) ==
+                           DuckDBError;
+      }
+    } else {
+      failed = static_cast<size_t>(col) >= row.size() ||
+               append_value(app, row[col]);
+    }
+    if (failed) return true;
+  }
+  return duckdb_appender_end_row(app) == DuckDBError;
 }
 
 // A temporary table with the key columns of the lake table (same types), plus
@@ -189,7 +244,8 @@ bool fill_keys(duckdb_connection c, const std::string &target,
   bool failed = false;
   for (const auto &[key, kc] : bt.changes.changes()) {
     if (kc.original != fate) continue;
-    for (unsigned int i : bt.changes.primary_key())
+    // key_row holds the key values in primary-key order.
+    for (size_t i = 0; i < bt.changes.primary_key().size(); i++)
       failed = failed || i >= kc.key_row.size() ||
                append_value(app, kc.key_row[i]);
     if (with_time)
@@ -207,7 +263,7 @@ bool fill_keys(duckdb_connection c, const std::string &target,
 // archive marks, then inserts.
 bool apply_table(duckdb_connection c, const BatchTable &bt, bool debug_log,
                  CommitStats *stats, std::string *err) {
-  const TableInfo &info = bt.info;
+  const TableInfo &info = *bt.info;
   const bool history = bt.changes.retain_history();
   const std::string target = lake_table(info);
   std::vector<int> map;
@@ -255,49 +311,11 @@ bool apply_table(duckdb_connection c, const BatchTable &bt, bool debug_log,
       return true;
     }
     bool failed = false;
-    auto append_row = [&](const Row &row, uint64_t archived_at) {
-      for (int col : map) {
-        if (failed) return;
-        if (col == kDeletedByColumn) {
-          failed = duckdb_append_null(app) == DuckDBError;
-          continue;
-        }
-        if (col == kArchivedAtColumn) {
-          failed = append_archive_time(app, archived_at);
-        } else if (col <= kIndexBase) {
-          // The ENUM index / SET bitmask decoded with the value; NULL for
-          // NULL. A column that is no longer ENUM / SET: a refresh follows
-          // that DDL.
-          const size_t idx = static_cast<size_t>(kIndexBase - col);
-          failed = idx >= row.size();
-          if (!failed) {
-            const Value &v = row[idx];
-            failed = v.kind != Value::Kind::TEXT || !v.indexed
-                         ? duckdb_append_null(app) == DuckDBError
-                         : duckdb_append_uint64(app, v.u) == DuckDBError;
-          }
-        } else if (col <= kWeightBase) {
-          // The weight of a value; NULL for NULL (or for a value whose
-          // collation no longer needs one: a refresh follows that DDL).
-          const size_t idx = static_cast<size_t>(kWeightBase - col);
-          failed = idx >= row.size();
-          if (!failed) {
-            const Value &v = row[idx];
-            failed = v.kind != Value::Kind::TEXT || !v.weighted
-                         ? duckdb_append_null(app) == DuckDBError
-                         : duckdb_append_blob(app, v.w.data(), v.w.size()) ==
-                               DuckDBError;
-          }
-        } else
-          failed = static_cast<size_t>(col) >= row.size() ||
-                   append_value(app, row[col]);
-      }
-      failed = failed || duckdb_appender_end_row(app) == DuckDBError;
-    };
     for (const auto &[key, kc] : bt.changes.changes()) {
       for (const ArchivedRow &a : kc.archived_rows)
-        append_row(a.row, a.archived_at);
-      if (kc.has_live_row) append_row(kc.live_row, 0);
+        if (!failed) failed = append_mapped_row(app, map, a.row, a.archived_at);
+      if (kc.has_live_row && !failed)
+        failed = append_mapped_row(app, map, kc.live_row, 0);
       if (failed) break;
     }
     if (!failed) failed = duckdb_appender_close(app) == DuckDBError;
@@ -347,6 +365,33 @@ bool write_position(duckdb_connection c, const BinlogPos &pos,
 
 }  // namespace
 
+bool append_archived_rows(duckdb_connection c, const TableInfo &info,
+                          const std::string &db, const std::string &table,
+                          const std::vector<ArchivedRow> &rows,
+                          std::string *err) {
+  if (rows.empty()) return false;
+  // The rows may come from the table under an earlier name (RENAME TABLE).
+  TableInfo target = info;
+  target.db = db;
+  target.table = table;
+  std::vector<int> map;
+  if (map_columns(c, target, &map, err, table, true)) return true;
+  duckdb_appender app = nullptr;
+  if (duckdb_appender_create_ext(c, "lake", db.c_str(), table.c_str(),
+                                 &app) == DuckDBError) {
+    *err = appender_error(app);
+    duckdb_appender_destroy(&app);
+    return true;
+  }
+  bool failed = false;
+  for (const ArchivedRow &a : rows)
+    if ((failed = append_mapped_row(app, map, a.row, a.archived_at))) break;
+  if (!failed) failed = duckdb_appender_close(app) == DuckDBError;
+  if (failed) *err = appender_error(app);
+  duckdb_appender_destroy(&app);
+  return failed;
+}
+
 bool store_applied_position(Lake::Connection &con, const BinlogPos &pos,
                             const std::string &gtid, std::string *err) {
   return con.execute(
@@ -362,15 +407,17 @@ bool store_applied_position(Lake::Connection &con, const BinlogPos &pos,
       err);
 }
 
-bool Batch::add(TableBatches &&trx, std::string *err) {
+bool Batch::add(TableBatches &&trx, std::string *err,
+                std::vector<TableKey> *added) {
   for (auto &[key, bt] : trx) {
     rows += bt.changes.input_rows();
     auto it = tables.find(key);
     if (it == tables.end()) {
+      if (added != nullptr) added->push_back(key);
       tables.emplace(key, std::move(bt));
       continue;
     }
-    if (it->second.changes.merge(bt.changes, err)) {
+    if (it->second.changes.merge(std::move(bt.changes), err)) {
       *err = key.first + "." + key.second + ": " + *err;
       return true;
     }
@@ -421,6 +468,7 @@ bool OpenTransaction::begin(Lake::Connection &con, std::string *err) {
 bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
                             bool debug_log, std::string *err) {
   CommitStats local;
+  const auto started = std::chrono::steady_clock::now();
   if (con.execute(
           [&](duckdb_connection c, std::string *e) {
             for (const auto &[key, bt] : tables) {
@@ -432,17 +480,21 @@ bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
                   !state.usable() || state.load_position < bt.load_position ||
                   bt.load_position < state.load_position)
                 continue;
+              const unsigned long long before =
+                  local.deleted + local.archived + local.inserted;
               if (apply_table(c, bt, debug_log, &local, e)) {
                 *e = key.first + "." + key.second + ": " + *e;
                 return true;
               }
+              local.rows_per_table[key] +=
+                  local.deleted + local.archived + local.inserted - before;
               // A copy loaded before DWL#3 step 3b has no recorded primary
               // key: we take it from the binary log (Table_map), for the
               // structure check of a later takeover.
               if (state.pk_columns.empty()) {
                 std::string pk;
                 for (unsigned int i : bt.changes.primary_key())
-                  pk += (pk.empty() ? "" : "\x1f") + bt.info.columns[i].name;
+                  pk += (pk.empty() ? "" : "\x1f") + bt.info->columns[i].name;
                 if (run_sql(c,
                             "UPDATE lake.__mysql.tables SET pk_columns = " +
                                 quote_literal(pk) + " WHERE db = " +
@@ -463,15 +515,22 @@ bool OpenTransaction::apply(Lake::Connection &con, const TableBatches &tables,
   m_stats.archived += local.archived;
   m_stats.inserted += local.inserted;
   m_stats.archived_rows += local.archived_rows;
+  for (const auto &[key, n] : local.rows_per_table)
+    m_stats.rows_per_table[key] += n;
+  m_stats.write_us += elapsed_micros(started);
   return false;
 }
 
 bool OpenTransaction::commit(Lake::Connection &con, const BinlogPos &end,
                              const std::string &gtid, CommitStats *stats,
                              std::string *err) {
+  const auto started = std::chrono::steady_clock::now();
   if (con.execute(
           [&](duckdb_connection c, std::string *e) {
-            return write_position(c, end, gtid, e) || run_sql(c, "COMMIT", e);
+            return crash_point("duckdb_crash_batch_written") ||
+                   write_position(c, end, gtid, e) ||
+                   crash_point("duckdb_crash_batch_position") ||
+                   run_sql(c, "COMMIT", e);
           },
           err)) {
     rollback(con);
@@ -481,6 +540,10 @@ bool OpenTransaction::commit(Lake::Connection &con, const BinlogPos &end,
   stats->archived += m_stats.archived;
   stats->inserted += m_stats.inserted;
   stats->archived_rows += m_stats.archived_rows;
+  stats->write_us += m_stats.write_us;
+  stats->commit_us += elapsed_micros(started);
+  for (const auto &[key, n] : m_stats.rows_per_table)
+    stats->rows_per_table[key] += n;
   m_stats = CommitStats();
   m_lock.unlock();
   return false;

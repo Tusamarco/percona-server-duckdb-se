@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,7 @@
 #include "mysql/strings/m_ctype.h"
 #include "storage/duckdb/duckdb_changes.h"
 #include "storage/duckdb/duckdb_collation.h"
+#include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_ddl.h"
 #include "storage/duckdb/duckdb_row_decoder.h"
 
@@ -410,6 +412,14 @@ Row row(int64_t id, int64_t value) {
   return {a, b};
 }
 
+// The key values a KeyChange keeps (key_row): only the key columns (11g).
+Row key(int64_t id) {
+  Value a;
+  a.kind = Value::Kind::INT;
+  a.i = id;
+  return {a};
+}
+
 const KeyChange &only(const TableChanges &t) {
   EXPECT_EQ(t.changes().size(), 1u);
   return t.changes().begin()->second;
@@ -481,8 +491,8 @@ TEST(DuckdbChanges, KeyChangeByUpdate) {
   std::string err;
   ASSERT_FALSE(t.update(row(1, 10), row(2, 10), &err));
   EXPECT_EQ(t.changes().size(), 2u);
-  EXPECT_EQ(t.changes().at("(1)").original, KeyChange::Original::DELETE);
-  EXPECT_TRUE(t.changes().at("(2)").has_live_row);
+  EXPECT_EQ(t.changes().at(t.key_of(row(1, 0))).original, KeyChange::Original::DELETE);
+  EXPECT_TRUE(t.changes().at(t.key_of(row(2, 0))).has_live_row);
 }
 
 TEST(DuckdbChanges, PurgeOnHistoryTableArchives) {
@@ -490,7 +500,7 @@ TEST(DuckdbChanges, PurgeOnHistoryTableArchives) {
   t.remove(row(1, 10), true, 1000);
   EXPECT_EQ(only(t).original, KeyChange::Original::ARCHIVE);
   EXPECT_EQ(only(t).original_archived_at, 1000u);
-  EXPECT_EQ(only(t).key_row, row(1, 10));
+  EXPECT_EQ(only(t).key_row, key(1));
 }
 
 TEST(DuckdbChanges, PurgeOnClassicTableDeletes) {
@@ -552,12 +562,111 @@ TEST(DuckdbChanges, NetChanges) {
 
 // Merging transactions into a batch (DWL#4 step 4c-1): the result is what
 // applying both transactions in order does.
+// The collapse key is exact (2026-12-15): before, BINARY / VARBINARY keys
+// of one length, DOUBLE keys equal to 6 decimals and composite text keys
+// holding "', '" made one key, which stopped the applier or lost deletes.
+Value blob_value(const std::string &bytes) {
+  Value v;
+  v.kind = Value::Kind::BLOB;
+  v.s = bytes;
+  return v;
+}
+
+Value text_value(const std::string &text) {
+  Value v;
+  v.kind = Value::Kind::TEXT;
+  v.s = text;
+  return v;
+}
+
+Value double_value(double d) {
+  Value v;
+  v.kind = Value::Kind::DOUBLE;
+  v.d = d;
+  return v;
+}
+
+TEST(DuckdbChangesKey, BinaryKeysOfOneLength) {
+  TableChanges t({0}, false);
+  std::string err;
+  ASSERT_FALSE(t.insert({blob_value("\x01\x01")}, &err)) << err;
+  ASSERT_FALSE(t.insert({blob_value("\x02\x02")}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 2u);
+  TableChanges d({0}, false);
+  d.remove({blob_value("\x01\x01")}, false, 0);
+  d.remove({blob_value("\x02\x02")}, false, 0);
+  ASSERT_EQ(d.changes().size(), 2u);
+  for (const auto &entry : d.changes())
+    EXPECT_EQ(entry.second.original, KeyChange::Original::DELETE);
+}
+
+TEST(DuckdbChangesKey, DoubleKeys) {
+  TableChanges t({0}, false);
+  std::string err;
+  ASSERT_FALSE(t.insert({double_value(1e-7)}, &err)) << err;
+  ASSERT_FALSE(t.insert({double_value(2e-7)}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 2u);
+  // -0 and 0 are one key, as in InnoDB.
+  EXPECT_EQ(t.key_of({double_value(0.0)}), t.key_of({double_value(-0.0)}));
+}
+
+TEST(DuckdbChangesKey, CompositeTextKeys) {
+  TableChanges t({0, 1}, false);
+  std::string err;
+  ASSERT_FALSE(t.insert({text_value("x', 'y"), text_value("z")}, &err)) << err;
+  ASSERT_FALSE(t.insert({text_value("x"), text_value("y', 'z")}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 2u);
+  ASSERT_FALSE(t.insert({text_value("a"), text_value("")}, &err)) << err;
+  ASSERT_FALSE(t.insert({text_value(""), text_value("a")}, &err)) << err;
+  EXPECT_EQ(t.changes().size(), 4u);
+}
+
+TEST(DuckdbChangesKey, ReadableKey) {
+  TableChanges t({0}, false);
+  EXPECT_EQ(t.readable_key(row(1, 10)), "(1)");
+  std::string err;
+  ASSERT_FALSE(t.insert(row(1, 10), &err));
+  EXPECT_TRUE(t.insert(row(1, 20), &err));
+  EXPECT_EQ(err, "duplicate insert of key (1) in one change set");
+}
+
+// 11g: a key new to the batch moves over whole; `later` is emptied.
+TEST(DuckdbChangesMerge, NewKeysMove) {
+  TableChanges batch({0}, false), t2({0}, false);
+  std::string err;
+  ASSERT_FALSE(batch.insert(row(1, 10), &err));
+  ASSERT_FALSE(t2.insert(row(2, 20), &err));
+  t2.remove(row(3, 30), false, 0);
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
+  EXPECT_TRUE(t2.changes().empty());
+  ASSERT_EQ(batch.changes().size(), 3u);
+  EXPECT_EQ(batch.changes().at(batch.key_of(row(2, 0))).live_row, row(2, 20));
+  EXPECT_EQ(batch.changes().at(batch.key_of(row(3, 0))).original,
+            KeyChange::Original::DELETE);
+  EXPECT_EQ(batch.input_rows(), 3u);
+}
+
+// 11g: key_row holds the key columns only, in primary-key order.
+TEST(DuckdbChangesKey, KeyRowHoldsKeyColumns) {
+  TableChanges t({2, 0}, false);
+  std::string err;
+  Row r = row(1, 10);
+  r.push_back(key(7)[0]);
+  ASSERT_FALSE(t.insert(Row(r), &err));
+  const KeyChange &c = only(t);
+  ASSERT_EQ(c.key_row.size(), 2u);
+  EXPECT_EQ(c.key_row[0].i, 7);
+  EXPECT_EQ(c.key_row[1].i, 1);
+  EXPECT_EQ(c.live_row, r);
+  EXPECT_EQ(TableChanges::key_text(c.key_row), "(7, 1)");
+}
+
 TEST(DuckdbChangesMerge, InsertThenUpdate) {
   TableChanges batch({0}, false), t2({0}, false);
   std::string err;
   ASSERT_FALSE(batch.insert(row(1, 10), &err));
   ASSERT_FALSE(t2.update(row(1, 10), row(1, 11), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::KEEP);
   EXPECT_TRUE(c.has_live_row);
@@ -570,7 +679,7 @@ TEST(DuckdbChangesMerge, PurgeThenInsertOnHistoryTable) {
   std::string err;
   batch.remove(row(1, 10), true, 1000);
   ASSERT_FALSE(t2.insert(row(1, 20), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::ARCHIVE);
   EXPECT_EQ(c.original_archived_at, 1000u);
@@ -582,7 +691,7 @@ TEST(DuckdbChangesMerge, InsertThenPurgeOnHistoryTable) {
   std::string err;
   ASSERT_FALSE(batch.insert(row(1, 10), &err));
   t2.remove(row(1, 10), true, 2000);
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::KEEP);
   EXPECT_FALSE(c.has_live_row);
@@ -596,11 +705,11 @@ TEST(DuckdbChangesMerge, PurgeOfOriginalInLaterTransaction) {
   std::string err;
   ASSERT_FALSE(batch.insert(row(2, 20), &err));  // another key
   t2.remove(row(1, 10), true, 3000);
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
-  const KeyChange &c = batch.changes().at("(1)");
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
+  const KeyChange &c = batch.changes().at(batch.key_of(row(1, 0)));
   EXPECT_EQ(c.original, KeyChange::Original::ARCHIVE);
   EXPECT_EQ(c.original_archived_at, 3000u);
-  EXPECT_EQ(c.key_row, row(1, 10));
+  EXPECT_EQ(c.key_row, key(1));
 }
 
 TEST(DuckdbChangesMerge, DeleteThenInsert) {
@@ -608,7 +717,7 @@ TEST(DuckdbChangesMerge, DeleteThenInsert) {
   std::string err;
   batch.remove(row(1, 10), false, 0);
   ASSERT_FALSE(t2.insert(row(1, 30), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::DELETE);
   EXPECT_EQ(c.live_row, row(1, 30));
@@ -619,7 +728,7 @@ TEST(DuckdbChangesMerge, UpdateThenUpdateKeepsOneDelete) {
   std::string err;
   ASSERT_FALSE(batch.update(row(1, 10), row(1, 11), &err));
   ASSERT_FALSE(t2.update(row(1, 11), row(1, 12), &err));
-  ASSERT_FALSE(batch.merge(t2, &err)) << err;
+  ASSERT_FALSE(batch.merge(std::move(t2), &err)) << err;
   const KeyChange &c = only(batch);
   EXPECT_EQ(c.original, KeyChange::Original::DELETE);
   EXPECT_EQ(c.live_row, row(1, 12));
@@ -630,7 +739,7 @@ TEST(DuckdbChangesMerge, DuplicateInsertIsAnError) {
   std::string err;
   ASSERT_FALSE(batch.insert(row(1, 10), &err));
   ASSERT_FALSE(t2.insert(row(1, 11), &err));
-  EXPECT_TRUE(batch.merge(t2, &err));
+  EXPECT_TRUE(batch.merge(std::move(t2), &err));
   EXPECT_NE(err.find("duplicate"), std::string::npos);
 }
 
@@ -695,6 +804,56 @@ TEST(DuckdbDdl, AlterChangesRefresh) {
   // Unknown clause: refresh (a needless refresh is safe).
   EXPECT_EQ(refreshed(parse_ddl("ALTER TABLE t SOMETHING_NEW 1", "w", false)),
             "w.t");
+}
+
+// DWL#11 11d: the column clauses a statement may apply in place, in
+// statement order; any other changing clause makes it a rebuild.
+std::string ops_of(const DdlStatement &d) {
+  if (!d.in_place_candidate) return "rebuild";
+  std::string out;
+  for (const ColumnOp &op : d.column_ops) {
+    if (!out.empty()) out += ",";
+    switch (op.kind) {
+      case ColumnOp::Kind::ADD: out += "add " + op.name; break;
+      case ColumnOp::Kind::DROP: out += "drop " + op.name; break;
+      case ColumnOp::Kind::RENAME:
+        out += "rename " + op.name + ">" + op.new_name;
+        break;
+      case ColumnOp::Kind::MODIFY: out += "modify " + op.name; break;
+    }
+  }
+  return out;
+}
+
+TEST(DuckdbDdl, InPlaceCandidates) {
+  auto p = [](const char *q) { return ops_of(parse_ddl(q, "w", false)); };
+  EXPECT_EQ(p("ALTER TABLE t ADD COLUMN c INT DEFAULT 7"), "add c");
+  EXPECT_EQ(p("ALTER TABLE t ADD c VARCHAR(10) AFTER b, ALGORITHM=INSTANT"),
+            "add c");
+  EXPECT_EQ(p("ALTER TABLE t ADD `my col` INT FIRST"), "add my col");
+  EXPECT_EQ(p("ALTER TABLE t DROP COLUMN c, DROP d"), "drop c,drop d");
+  EXPECT_EQ(p("ALTER TABLE t RENAME COLUMN a TO b"), "rename a>b");
+  EXPECT_EQ(p("ALTER TABLE t MODIFY c BIGINT NOT NULL"), "modify c");
+  EXPECT_EQ(p("ALTER TABLE t CHANGE COLUMN a b INT"), "rename a>b,modify b");
+  EXPECT_EQ(p("ALTER TABLE t CHANGE a a BIGINT"), "modify a");
+  EXPECT_EQ(p("ALTER TABLE t ADD COLUMN c INT, ADD INDEX (c)"), "add c");
+  EXPECT_EQ(p("ALTER TABLE t ADD c INT, ALTER COLUMN d SET DEFAULT 1"),
+            "add c");
+  // A table rename with a column change: in place under the new name.
+  const DdlStatement r =
+      parse_ddl("ALTER TABLE t ADD c INT, RENAME TO u", "w", false);
+  EXPECT_EQ(refreshed(r), "w.u");
+  EXPECT_EQ(ops_of(r), "add c");
+  // Rebuilds.
+  EXPECT_EQ(p("ALTER TABLE t ADD (c INT, d INT)"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ADD PRIMARY KEY (a)"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t DROP PRIMARY KEY"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ADD c INT, CONVERT TO CHARACTER SET utf8mb4"),
+            "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ADD c INT, SECONDARY_ENGINE_ATTRIBUTE = '{}'"),
+            "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t DROP PARTITION p1"), "rebuild");
+  EXPECT_EQ(p("ALTER TABLE t ENGINE = InnoDB"), "rebuild");
 }
 
 TEST(DuckdbDdl, AlterWithoutChangeToTheCopy) {
@@ -827,6 +986,21 @@ TEST(DuckdbDdl, EncodeDecodeRenames) {
   EXPECT_TRUE(encode_renames({}).empty());
 }
 
+TEST(DuckdbDdl, EncodeDecodeRefreshFrom) {
+  RefreshFrom f;
+  f.file = "binlog.000012";
+  f.pos = 4711;
+  f.names = {{"shop", "orders"}, {"arch ive", "orders.old"}};
+  const RefreshFrom d = decode_refresh_from(encode_refresh_from(f));
+  EXPECT_EQ(d.file, f.file);
+  EXPECT_EQ(d.pos, f.pos);
+  EXPECT_EQ(d.names, f.names);
+  EXPECT_TRUE(encode_refresh_from(RefreshFrom()).empty());
+  EXPECT_TRUE(decode_refresh_from("").empty());
+  EXPECT_TRUE(decode_refresh_from("binlog.000012").empty());
+  EXPECT_TRUE(decode_refresh_from("binlog.000012\x1fx12").empty());
+}
+
 
 // DWL#6 step A1: weight strings follow the MySQL collation.
 TEST(DuckdbCollation, Weights) {
@@ -866,6 +1040,60 @@ TEST(DuckdbCollation, Weights) {
   ASSERT_FALSE(collation_weight_utf8(l1, "\xC3\xA9t\xC3\xA9", &from_utf8));
   EXPECT_EQ(from_utf8, w(l1, "\xE9t\xE9"));  // latin1 bytes
   EXPECT_EQ(w(l1, "ETE"), w(l1, "ete"));
+}
+
+// DWL#12 step 7: the cgroup CPU quota.
+TEST(DuckdbCpus, ParseCpuMax) {
+  EXPECT_EQ(0U, parse_cpu_max("max 100000\n"));
+  EXPECT_EQ(4U, parse_cpu_max("400000 100000\n"));
+  EXPECT_EQ(2U, parse_cpu_max("150000 100000"));  // 1.5 rounded up
+  EXPECT_EQ(1U, parse_cpu_max("50000 100000"));
+  EXPECT_EQ(0U, parse_cpu_max(""));
+  EXPECT_EQ(0U, parse_cpu_max("garbage"));
+  EXPECT_EQ(0U, parse_cpu_max("400000"));
+  EXPECT_EQ(0U, parse_cpu_max("-1 100000"));
+  EXPECT_EQ(0U, parse_cpu_max("400000 0"));
+}
+
+TEST(DuckdbCpus, ParseCfsQuota) {
+  EXPECT_EQ(0U, parse_cfs_quota("-1\n", "100000\n"));
+  EXPECT_EQ(3U, parse_cfs_quota("300000\n", "100000\n"));
+  EXPECT_EQ(1U, parse_cfs_quota("10000", "100000"));
+  EXPECT_EQ(0U, parse_cfs_quota("x", "100000"));
+  EXPECT_EQ(0U, parse_cfs_quota("300000", ""));
+}
+
+TEST(DuckdbCpus, CgroupWalk) {
+  std::map<std::string, std::string> files;
+  const FileReader read = [&files](const std::string &path, std::string *out) {
+    const auto it = files.find(path);
+    if (it == files.end()) return false;
+    *out = it->second;
+    return true;
+  };
+  // v2, no quota anywhere.
+  files["/sys/fs/cgroup/a/b/cpu.max"] = "max 100000";
+  EXPECT_EQ(0U, cgroup_cpu_quota("0::/a/b\n", read));
+  // A quota on the parent (a Kubernetes pod) and a larger one on the child.
+  files["/sys/fs/cgroup/a/cpu.max"] = "200000 100000";
+  files["/sys/fs/cgroup/a/b/cpu.max"] = "600000 100000";
+  EXPECT_EQ(2U, cgroup_cpu_quota("0::/a/b\n", read));
+  // A container with its own namespace: the path is "/".
+  files.clear();
+  files["/sys/fs/cgroup/cpu.max"] = "400000 100000";
+  EXPECT_EQ(4U, cgroup_cpu_quota("0::/\n", read));
+  // Without a namespace: the host path does not exist inside the container,
+  // its cgroup is mounted at the root.
+  EXPECT_EQ(4U, cgroup_cpu_quota("0::/system.slice/docker-1.scope\n", read));
+  // v1: the hierarchy with "cpu" among its controllers.
+  files.clear();
+  files["/sys/fs/cgroup/cpu/docker/x/cpu.cfs_quota_us"] = "300000";
+  files["/sys/fs/cgroup/cpu/docker/x/cpu.cfs_period_us"] = "100000";
+  EXPECT_EQ(3U, cgroup_cpu_quota(
+                    "12:memory:/docker/x\n4:cpu,cpuacct:/docker/x\n", read));
+  EXPECT_EQ(0U, cgroup_cpu_quota("4:cpuacct:/docker/x\n", read));
+  // Garbage lines are skipped.
+  EXPECT_EQ(0U, cgroup_cpu_quota("nonsense\n\n", read));
 }
 
 }  // namespace

@@ -1,0 +1,60 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#10 step 10a (2026-12-12): mysqld killed (SIGKILL) while a history
+# request is applied, before its DuckDB COMMIT: after the restart the
+# request is not applied at all (archived rows unchanged, no request
+# recorded), and the same request then runs normally. Also a crash in the
+# applier while it archives tagged purges.
+--source include/have_debug.inc
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+CREATE TABLE chh (id INT PRIMARY KEY, c VARCHAR(10), d DATE)
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO chh VALUES (1, 'a', '2019-01-01'), (2, 'b', '2019-02-01'), (3, 'c', '2020-01-01'),
+  (4, 'd', '2021-01-01'), (5, 'e', '2022-01-01');
+ALTER TABLE chh SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # A tagged purge, the applier killed before its COMMIT: archived once
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+--let $crash_point= duckdb_crash_batch_position
+--let $crash_statement= DELETE FROM chh WHERE id <= 3
+--source ../include/crash_cycle.inc
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, c, d FROM chh ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE;
+--let $query= SELECT id, c, d FROM chh ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # A history request killed before its COMMIT: not applied
+--let $crash_point= duckdb_crash_history_request
+--let $crash_statement= SELECT duckdb_history_delete('DELETE FROM chh WHERE d < ''2019-06-01''', FALSE)
+--source ../include/crash_cycle.inc
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, c, d FROM chh ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE;
+--echo # The same request now runs
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_delete('DELETE FROM chh WHERE d < ''2019-06-01''', FALSE) AS result;
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, c, d FROM chh ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE, duckdb_unload_history_confirm = ON;
+ALTER TABLE chh SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE chh;
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;
+--source ../include/cleanup.inc

@@ -9,7 +9,7 @@ plugin (`ha_duckdb.so`), built from this source tree.
 |---|---|
 | `Dockerfile` | Two stages: `build` compiles Percona Server with `-DWITH_DUCKDB=ON`; the runtime stage holds only the installed server, clients and plugin. |
 | `Dockerfile.dockerignore` | What is left out of the build context (`.git`, build files). |
-| `my.cnf` | Defaults, installed as `/etc/my.cnf`: fixed settings and every `duckdb_*` variable; includes `/etc/mysql/auto.d` (sizing) and `/etc/mysql/conf.d` (yours). |
+| `my.cnf` | Defaults, installed as `/etc/my.cnf`: fixed settings and every `duckdb_*` variable (30); includes `/etc/mysql/auto.d` (sizing) and `/etc/mysql/conf.d` (yours). |
 | `docker-entrypoint.sh` | Every start: sizes InnoDB and DuckDB from the container's limits. First start: initializes the data directory, creates the accounts, runs `/docker-entrypoint-initdb.d`. Then starts mysqld. |
 
 Contents:
@@ -54,7 +54,7 @@ the TPC-H measurements, without what a server image does not need:
 | `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER` | clang / clang++ (21 on Fedora 43) | reference compiler; the server is C++23 |
 | `CMAKE_BUILD_TYPE` | `RelWithDebInfo` (`BUILD_TYPE` argument) | optimized; debug info removed by `--strip` at install |
 | `CMAKE_INSTALL_PREFIX` | `/usr/local/mysql` | |
-| `WITH_DUCKDB` | `ON` | builds DuckDB, DuckLake, CRoaring (submodules) and the plugin |
+| `WITH_DUCKDB` | `ON` | builds DuckDB (submodule) and the plugin |
 | `WITH_SSL`, `WITH_CURL` | `system` | Fedora's OpenSSL and libcurl (installed in the runtime stage too) |
 | `WITH_UNIT_TESTS`, `WITH_ROUTER`, `WITH_NDB` | `OFF` | not part of a server image |
 | `WITH_PERCONA_TELEMETRY`, `WITH_AUTHENTICATION_KERBEROS` | `OFF` | as in the release build |
@@ -89,13 +89,13 @@ the TPC-H measurements, without what a server image does not need:
 
 ## 3. Prepare the source tree
 
-The DuckDB, DuckLake and CRoaring sources are git submodules: they must be
+The DuckDB sources are a git submodule: they must be
 checked out before the build, the image build has no `.git` to fetch them.
 
 ```bash
 cd /opt/mysql_source/percona-server          # the repository root
-git submodule update --init extra/duckdb/duckdb extra/duckdb/ducklake extra/duckdb/croaring
-git submodule status extra/duckdb            # three lines, no leading "-"
+git submodule update --init extra/duckdb/duckdb
+git submodule status extra/duckdb            # one line, no leading "-"
 ```
 
 The build context is the whole working tree as it is, uncommitted changes
@@ -191,10 +191,10 @@ repository: file=/var/lib/mysql/duckdb_data/repository.duckdb, created=yes
 - **Rebuilds**: the source is copied in one layer (`COPY . /src`), so any
   change in the tree invalidates it and the next build compiles everything
   again. The package layer before it stays cached. For quick iterations on
-  the plugin, build on the host (`project_duckdb/HOWTO.md`, section 1) and
+  the plugin, build on the host (manual, [Building](https://tusamarco.github.io/percona-server-duckdb-se/install/building/)) and
   use the image for releases.
 - **Tags**: tag by version and commit, for example
-  `-t percona-server-duckdb:9.7.2-$(git rev-parse --short=12 HEAD)` and
+  `-t percona-server-duckdb:9.7.4-$(git rev-parse --short=12 HEAD)` and
   `-t percona-server-duckdb:9.7`.
 - **Moving the image** to a machine without the source:
   ```bash
@@ -319,11 +319,12 @@ Notes:
 - At the first start, `--initialize` does not load the plugin: its log
   lists the `loose-duckdb_*` options as unknown variables, which is
   expected.
-- The variables: `project_duckdb/HOWTO.md`, section 11.
+- The variables: manual, [System variables](https://tusamarco.github.io/percona-server-duckdb-se/reference/variables/).
 
 ## 10. What was tested, known gaps
 
-Tested on 2026-11-28 with podman, with the runtime stage built from the
+Tested on 2026-11-28, before DWL-10 and DWL-11 and before DuckDB v2.0.1
+(not tested again since), with podman, with the runtime stage built from the
 binaries of an existing release build instead of the build stage: first
 start with a root password, a database and an account; login over TCP;
 `SECONDARY_LOAD`, a change through the binary log and an offloaded query;

@@ -1,0 +1,53 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DuckLake removed (2026-12-17): a DuckLake lake of a version before
+# 2026-11-25 (catalog.ducklake, no repository.duckdb) is no longer migrated.
+# The plugin refuses to start on it (an empty repository would hide it) and
+# names the tag whose versions migrate it; the lake's files stay untouched.
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("DuckDB repository .* does not exist and .*catalog.ducklake is a DuckLake lake");
+call mtr.add_suppression("Plugin 'duckdb' registration as a STORAGE ENGINE failed");
+call mtr.add_suppression("Plugin 'duckdb' init function returned error");
+call mtr.add_suppression("Plugin duckdb reported: .*Plugin not loaded");
+
+--let $old_lake= $MYSQLTEST_VARDIR/tmp/old_ducklake
+--mkdir $old_lake
+--write_file $old_lake/catalog.ducklake
+not a real catalog: the plugin must not open it
+EOF
+
+--echo # Started on a DuckLake lake never migrated: the plugin is not loaded
+--let $restart_parameters= restart: --loose-duckdb_data_path=$old_lake
+--replace_result $MYSQLTEST_VARDIR MYSQLTEST_VARDIR
+--source include/restart_mysqld.inc
+SELECT COUNT(*) AS duckdb_loaded FROM information_schema.PLUGINS
+  WHERE PLUGIN_NAME = 'duckdb';
+--let SEARCH_FILE= $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let SEARCH_PATTERN= is a DuckLake lake of a version before 2026-11-25, which this version cannot read: start once with a version up to the tag duckdb-ducklake-migration
+--source include/search_pattern.inc
+--echo # Nothing was created next to the old lake, and it is untouched
+--file_exists $old_lake/catalog.ducklake
+--error 1
+--file_exists $old_lake/repository.duckdb
+--cat_file $old_lake/catalog.ducklake
+
+--echo # Back on the suite's repository: loaded again
+--let $restart_parameters= restart
+--source include/restart_mysqld.inc
+SELECT PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'duckdb';
+--remove_files_wildcard $old_lake *
+--rmdir $old_lake

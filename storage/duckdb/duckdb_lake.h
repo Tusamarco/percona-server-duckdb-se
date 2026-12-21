@@ -34,18 +34,23 @@ bool run_sql(duckdb_connection con, const std::string &sql, std::string *err);
 bool query_value_sql(duckdb_connection con, const std::string &sql,
                      std::string *value, std::string *err);
 
+/** DuckDB ran out of memory (duckdb_memory_limit; DWL#12 step 3). Errors
+    reach us as text from the executor thread: DuckDB writes the type of an
+    OutOfMemoryException as "Out of Memory Error", and its buffer manager's
+    messages ("could not allocate block", "failed to pin block", ...) also
+    appear wrapped in other errors (at COMMIT). */
+bool is_out_of_memory_error(const std::string &err);
+
 /** Settings used when the lake opens (from the duckdb_* variables). */
 struct LakeSettings {
   const char *data_path;
   unsigned long long memory_limit;
+  /** duckdb_checkpoint_threshold: WAL size that makes DuckDB checkpoint
+      at the next commit (DWL#12 step 5). */
+  unsigned long long checkpoint_threshold;
   unsigned int threads;
   unsigned int executor_threads;
   unsigned long long executor_stack_size;
-  /** duckdb_lake_relocate: when an earlier version's DuckLake lake is
-      migrated and its catalog stores another data path (moved or restored
-      elsewhere), read its files from duckdb_data_path. The native lake
-      file stores no path: a moved lake always opens. */
-  bool relocate;
   /** duckdb_tmp_path: where DuckDB spills (empty: <data_path>/tmp; a
       relative path against the datadir). */
   const char *tmp_path;
@@ -54,8 +59,9 @@ struct LakeSettings {
 /**
   The DuckDB instance of this server, in memory, with the lake attached as
   "lake": a native DuckDB database file, repository.duckdb (2026-11-25,
-  named lake.duckdb until 2026-11-26; DuckLake
-  before, migrated at the first start). There is one per process. Callers hold mutex() around open(), close()
+  named lake.duckdb until 2026-11-26). A DuckLake lake of a version before
+  2026-11-25 is refused: the versions up to the tag duckdb-ducklake-migration
+  migrate it. There is one per process. Callers hold mutex() around open(), close()
   and the setters. Every DuckDB call runs on an executor thread. All functions
   follow the server convention: true means error, with the message in *err.
 */
@@ -131,6 +137,11 @@ class Lake {
 
   bool set_memory_limit(unsigned long long bytes, std::string *err);
   bool set_threads(unsigned int threads, std::string *err);
+  bool set_checkpoint_threshold(unsigned long long bytes, std::string *err);
+  /** Size of the DuckDB WAL (repository.duckdb.wal) in bytes; 0 when the
+      lake is closed or there is no WAL. Never waits for mutex(), held
+      by a long open or close: SHOW STATUS stays responsive. */
+  unsigned long long wal_bytes();
 
  private:
   Lake() = default;
@@ -142,15 +153,11 @@ class Lake {
   bool run_all(const char *const *statements, std::string *err);
   /** DuckDB part of open(): runs on an executor thread. */
   bool open_duckdb(const std::string &lake, const std::string &tmp,
-                   const LakeSettings &settings, bool migrate,
-                   std::string *err);
+                   const LakeSettings &settings, std::string *err);
   /** Closes DuckDB: runs on an executor thread. */
   void close_duckdb();
   /** Drops build tables left by a load interrupted before its swap. */
   void drop_build_leftovers();
-  /** Copies a DuckLake lake of an earlier version into the native file. */
-  bool migrate_from_ducklake(const std::string &lake,
-                             const LakeSettings &settings, std::string *err);
 
   std::mutex m_mutex;
   std::mutex m_apply_mutex;
@@ -160,6 +167,9 @@ class Lake {
   /** Internal connection for setup and settings; operations get their own. */
   duckdb_connection m_admin{nullptr};
   std::string m_path;
+  /** The WAL file while the lake is open, for wal_bytes(). */
+  std::mutex m_wal_mutex;
+  std::string m_wal_path;
 };
 
 }  // namespace duckdb_se

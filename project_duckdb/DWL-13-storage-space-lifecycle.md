@@ -27,6 +27,9 @@ measure). The lake size is not exposed.
    history requests and undo expiry.
 2. Checkpoint policy: when the plugin checkpoints (DuckDB's automatic
    checkpoint threshold, a periodic checkpoint when the applier is idle).
+   The threshold is done in DWL#12 step 5 (`duckdb_checkpoint_threshold`,
+   default 256 MiB, measured 2026-12-19); a checkpoint thread, which would
+   also checkpoint an idle server, is parked in DWL#26 item 4.
 3. A way to give space back to the file system when much is free (DuckDB's
    offline compaction by copying the database, run with `duckdb_enable =
    OFF`, or a documented procedure).
@@ -40,6 +43,12 @@ measure). The lake size is not exposed.
      11 ms with a clustered one, 100M rows);
    - a copy with `duckdb_cluster_by` (DWL#24): ordered by that column
      again, since the applier's appends drift from the order.
+6. From the comparison with other implementations (2026-12-21): binary
+   logs kept for a stopped or slow applier. Today they are kept while the
+   applier is behind, so a stuck applier fills the binlog disk. Measure
+   the growth, alert on it (DWL#20 requirement 8) and decide a policy for
+   when the disk runs short: mark the copies stale and release the binary
+   logs, or keep them and stop with a clear error.
 
 ## Dependent Tasks
 

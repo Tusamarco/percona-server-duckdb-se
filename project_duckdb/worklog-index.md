@@ -21,7 +21,9 @@ document's "Production readiness", "SQL gaps by priority", "Phased plan"
 and "Open questions"; each says its target (Beta or GA), the target being
 a proposal to agree. DWL#24 (created 2026-12-04) came from a discussion
 with Marco on indexes in the DuckDB copies, DWL#25 (created 2026-12-11)
-from a proposal for vector search in the copies.
+from a proposal for vector search in the copies, DWL#26 (created
+2026-12-19) collects optimizations measured or designed and parked until
+a measurement asks for them.
 
 | ID | Title | Status | Depends on |
 |---|---|---|---|
@@ -36,7 +38,7 @@ from a proposal for vector search in the copies.
 | [DWL#9](DWL-09-sql-coverage-extension.md) | SQL coverage extension: window functions, `_ci` LIKE, TIMESTAMPDIFF / STR_TO_DATE, named time zones, ROLLUP, GROUP_CONCAT, CAST rest, ... | Beta items done, merged into `duckdb-beta` 2026-12-11; GA items (7 to 12) open — target Beta (high priority), GA (rest). Done: item 2 (`_ci` LIKE, string expressions, DISTINCT / set operations, LOCATE; 2026-12-01 to 12-04), item 13 (dependent GROUP BY columns, 2026-12-02), item 1, window functions (1a ranking, 1b aggregates over a window and frames, 2026-12-04; 1c LEAD / LAG, FIRST / LAST / NTH_VALUE, INTERVAL frames, 2026-12-05), item 3 (3a TIMESTAMPDIFF and MySQL's warnings raised from DuckDB, 2026-12-05; 3b intervals of any unit, 2026-12-06; 3c STR_TO_DATE through MySQL's parser, 2026-12-07), item 6 (6a BIT_AND / OR / XOR, STD / VARIANCE; 6b GROUP_CONCAT; 2026-12-07), item 5 ROLLUP and GROUPING() (2026-12-08), 7a YEAR as a number and checked unsigned subtraction, 7b simple CASE on ENUM / SET (2026-12-09), 7c expressions in MySQL's temporary tables (2026-12-10): the gaps found by windmills_htap closed; item 4 named time zones (2026-12-10), 5b CUBE / GROUPING SETS, ROUND of DOUBLE and ENUM ordered through derived tables (2026-12-11): **Beta items done** (7 to 12 are GA) | DWL#6 |
 | [DWL#10](DWL-10-crash-safety-consistency.md) | Crash safety and consistency check | Done (merged into `duckdb-beta` 2026-12-13): 10a crash points and `crash_*` tests, 10b lag and gap tests (two bugs fixed), 10c `duckdb_check_copy()`, 10d `crash_loop.sh` (5 kills under load, PASS on a debug instance); still to run: hours of the crash loop on a release build (thebeast). Libraries checked at the merge: DuckDB v2.0.1, CRoaring v5.6.1, DuckLake kept at 55cc50cf (both removed 2026-12-17) | DWL#3, DWL#4, DWL#8 |
 | [DWL#11](DWL-11-apply-throughput-ddl-refresh.md) | Apply throughput, lag targets and refresh after DDL (non-blocking, incremental) | Done 2026-12-16, merged into `duckdb-beta` 2026-12-17 (full MTR suite: 85 of 86 then the one test fixed and passing; lag targets left to the beta users' workloads) — target Beta (must-have); first measurement 2026-12-07 (sysbench-tpcc on thebeast: larger batches keep up with 498 writers, defaults too small); 11a timings 2026-12-13, 11d column changes in place 2026-12-13; 11c-1 fix (purges kept by a history refresh) 2026-12-13; check / resync deadlock with a refresh fixed 2026-12-14; concurrent loads into a new schema fixed 2026-12-14; second measurement and 11b adaptive batches 2026-12-14; 11c-2 refreshes on a worker thread 2026-12-15; reader profiled 2026-12-15 (malloc and per-row copies about 40% of the reader), collapse-key bug fixed (VARBINARY / DOUBLE / composite text keys); the applier keeps the binary logs it needs from PURGE / expiry (false gap fixed); 11g read path without copies 2026-12-15 (reading -35 to -38% per transaction); 11h reading overlaps committing 2026-12-16 (catch-up +26% at equal commit cost; the DuckDB commit, mostly checkpoints, is now the limit); 11f lag and rows applied per table in DUCKDB_TABLES 2026-12-16; 11e closed as not needed (reading no longer the limit) | DWL#4 |
-| [DWL#12](DWL-12-resource-governance.md) | Resource governance: per-query memory, short queries behind heavy ones, container-aware CPUs | Planned — target Beta (must-have) | DWL#2, DWL#6 |
+| [DWL#12](DWL-12-resource-governance.md) | Resource governance: per-query memory, short queries behind heavy ones, container-aware CPUs | Done 2026-12-21 (branch `duckdb-beta-dwl12`, merged into `duckdb-beta`): design 2026-12-17; step 1 measured; step 2 lanes for short and heavy queries done 2026-12-18 (MTR `query_lanes`); step 3 out of memory done 2026-12-19 (MTR `query_out_of_memory`); step 4 memory gate measured and parked in DWL#26 (2026-12-19); step 5 `duckdb_checkpoint_threshold` default 256 MiB and `duckdb_wal_bytes` done 2026-12-19 (MTR `checkpoint_threshold`), checkpoint thread parked in DWL#26; step 6 batch byte cap `duckdb_apply_batch_max_bytes` default 1 GiB and retry of large transactions out of memory done 2026-12-20 (MTR `apply_batch_bytes`, `apply_large_out_of_memory`); step 7 CPUs available from the CPU affinity and the cgroup CPU quota done 2026-12-20 (unit tests `DuckdbCpus`); library check 2026-12-21 (DuckDB v2.0.1 is the latest release); full suite 2026-12-21: `query_lanes` failed on a reused server (lane history trim), fixed, then 91 of 91 passed, unit tests 54 of 54; reference manual added with the merge — target Beta (must-have) | DWL#2, DWL#6 |
 | [DWL#13](DWL-13-storage-space-lifecycle.md) | Storage space lifecycle: repository size, checkpoints, compaction | Planned — target Beta (must-have) | DWL#2, DWL#4, DWL#8 |
 | [DWL#14](DWL-14-backup-restore-provisioning.md) | Backup, restore and replica provisioning | Planned — target Beta (must-have) | DWL#2, DWL#4, DWL#5 |
 | [DWL#15](DWL-15-ci-quality-gates.md) | CI and quality gates: CI, sanitizers, differential testing, performance regression | Planned — target Beta | all |
@@ -47,9 +49,10 @@ from a proposal for vector search in the copies.
 | [DWL#20](DWL-20-observability-completion.md) | Observability completion: refusal reasons aggregated, lag per table, repository size | Planned — target GA | DWL#4, DWL#6 |
 | [DWL#21](DWL-21-packaging.md) | Packaging: packages, container image, size, ICU | Planned — target GA | DWL#1, DWL#16 |
 | [DWL#22](DWL-22-upgrade-policy.md) | Upgrade policy: repository version, DuckDB upgrades, server upgrades | Planned — target GA | DWL#1, DWL#2 |
-| [DWL#23](DWL-23-operations-guide.md) | Operations guide: sizing, monitoring, runbooks | Planned — target GA | all |
+| [DWL#23](DWL-23-operations-guide.md) | Operations guide: sizing, monitoring, runbooks | Planned; monitoring and troubleshooting pages in the reference manual (2026-12-21) — target GA | all |
 | [DWL#24](DWL-24-data-layout-and-indexes.md) | Data layout and indexes for every selective access (equality, IN, ranges, several columns, joins), on live and archived rows: zone maps, DuckDB ART indexes (within their limits), clustering, live and archived rows apart, generator rewrites, own key-to-rowid tables if needed | Measured 2026-12-05 (perf/results-2026-12-05-dwl24-spike.txt): indexes deferred; clustering at load and IN-list applier batches to implement after DWL#9; live / archived apart with DWL#13 — target Beta | DWL#3, DWL#4, DWL#5, DWL#7, DWL#9, DWL#11, DWL#12, DWL#13 |
 | [DWL#25](DWL-25-vector-search.md) | Vector search in the DuckDB copy: VECTOR columns as FLOAT[n], exact nearest-neighbour search with filters and history, the plugin's own distance functions so it runs on Oracle MySQL as on Percona Server (no dependency on Percona's DISTANCE() or HNSW index) | Proposal (created 2026-12-11): four points for Marco (approximate vs exact, an index in DuckDB, function names, priority) | DWL#3, DWL#4, DWL#10, DWL#16 |
+| [DWL#26](DWL-26-future-optimizations.md) | Future optimizations: ideas measured or designed and parked, each with the signal to revisit it (1: memory gate on the heavy lane, from DWL#12; 2: parallel apply, from DWL#11; 3: indexes in the copy, from DWL#24; 4: a checkpoint thread, from DWL#12) | Collection (created 2026-12-19) | the worklog each item comes from |
 
 Done 2026-11-15/16: replica test (test plan section 18, with the guard and
 super_read_only fixes), `INFORMATION_SCHEMA.DUCKDB_TABLES` (the registry as a
@@ -108,13 +111,47 @@ readable and writable through DuckDB's own extension (DWL#14). The
 documents reviewed against the beta code (design document v0.6, HOWTO,
 TUTORIAL, test plan, READMEs). MTR suite: 86 tests; unit tests: 51.
 
+Done 2026-12-21 (with DWL#12): the reference manual, https://tusamarco.github.io/percona-server-duckdb-se/
+(source `manual/`, MkDocs, published from the `gh-pages` branch), replaces
+`HOWTO.md`, which now maps its old sections to the manual's pages. The
+variable and status reference is generated from the code and a running
+server (`manual/tools/gen_reference.py`).
+
+Lessons from the comparison with other implementations (2026-12-21, the
+manual's "Comparison with other implementations"), each an action in a
+worklog:
+
+| # | Learned from | What we do better | Where |
+|---|---|---|---|
+| 1 | DBTrail | CI on every supported server, sanitizers, race checks | DWL#15 req. 1-3, 6 |
+| 2 | DBTrail | Randomized copy checker under random DML | DWL#15 req. 7 (queries: req. 4) |
+| 3 | DBTrail | Point-in-time reads (`AS OF`) and every row change kept | DWL#17 req. 5 |
+| 4 | DBTrail | Managed clouds: DUCKDB_SE on a replica of RDS / Aurora | DWL#16 req. 5 |
+| 5 | AliSQL | Replication crash tests | DWL#15 req. 8 |
+| 6 | AliSQL, MariaDB | Early users on real workloads (beta program) | DWL#21 req. 7 |
+| 7 | MariaDB | Joins of copied tables with InnoDB-only tables | DWL#9 item 15 |
+| 8 | MariaDB | Packages for every supported server | DWL#21 req. 6, DWL#16 |
+| 9 | Own limits | XtraBackup integration | DWL#14 req. 1-2 |
+| 10 | Own limits | Giving file space back | DWL#13 req. 3 |
+| 11 | Own limits | Upgrade path for the file format and DuckDB | DWL#22 req. 2 |
+| 12 | Own limits | History tables with `sync_binlog` other than 1: refuse or warn (decision for Marco) | DWL#17 open points |
+| 13 | Own limits | Freshness for every session, not only its own writes | DWL#9 item 14 |
+| 14 | Own limits | Binary logs kept for a stuck applier: alert and policy | DWL#13 req. 6, DWL#20 req. 8 |
+| 15 | Own limits | UPPER / LOWER, REGEXP, JSON functions, recursive CTEs | DWL#9 items 10, 11 |
+| 16 | All | A reproducible benchmark against the others, DBTrail included | DWL#15 req. 9 |
+| 17 | All | More than one developer: reviewers and contributors | Marco, in progress |
+
+AliSQL's per-key collapse of changes was considered and is already done
+(the applier collapses per primary key since DWL#4).
+
 Development order follows the table. DWL#6 must not be enabled before DWL#4:
 without the applier, DML on InnoDB does not reach DuckDB and offloaded queries
 would return stale data. Its translation code can be developed earlier, with
 offload kept off.
 
-How to build, configure and use what is implemented: `HOWTO.md` (reference)
-and `TUTORIAL.md` (step by step guide).
+How to build, configure and use what is implemented: the reference manual,
+https://tusamarco.github.io/percona-server-duckdb-se/ (source in `manual/`; `HOWTO.md` now maps
+its old sections to the manual's pages), and `TUTORIAL.md` (step by step guide).
 
 What offloaded queries can contain, against the SQL standard: the **SQL
 coverage tracker** in `duckdb-secondary-engine-design.md` (update it with

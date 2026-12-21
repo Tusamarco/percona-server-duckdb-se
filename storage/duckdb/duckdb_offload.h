@@ -40,6 +40,7 @@ struct OffloadStatus {
   unsigned long long waits{0};      // waits for the session's last commit
   unsigned long long wait_timeouts{0};
   unsigned long long decimal_reruns{0};  // ROUND runs with fewer decimals
+  unsigned long long out_of_memory{0};  // DuckDB out of memory (DWL#12)
   unsigned long long time_us{0};  // time in DuckDB of the offloaded ones
   std::string last_refusal;
 };
@@ -61,6 +62,8 @@ bool session_commit_position(THD *thd, BinlogPos *pos);
     no limit) of the session (ha_duckdb.cc). */
 bool ddl_wait_refresh(THD *thd);
 unsigned long long ddl_wait_refresh_timeout(THD *thd);
+/** duckdb_memory_limit, in bytes (ha_duckdb.cc). */
+unsigned long long memory_limit_bytes();
 /** duckdb_max_concurrent_queries, 0 resolved to max(2, cores / 4). */
 unsigned int max_concurrent_queries();
 
@@ -72,6 +75,12 @@ unsigned long long offload_wait_timeout_ms(THD *thd);
     differ from InnoDB's (and between runs). */
 enum class FloatAggregates : unsigned long { REFUSE = 0, APPROXIMATE = 1 };
 FloatAggregates float_aggregates(THD *thd);
+
+/** duckdb_grouped_spelling (ha_duckdb.cc): a grouped string whose group
+    holds spellings equal under the collation. STRICT: refused (InnoDB
+    shows the first row it meets). ANY: any of them (DWL#9, 2026-12-02). */
+enum class GroupedSpelling : unsigned long { STRICT = 0, ANY = 1 };
+GroupedSpelling grouped_spelling(THD *thd);
 
 /** duckdb_offload_min_rows of the session (ha_duckdb.cc). */
 unsigned long long offload_min_rows(THD *thd);

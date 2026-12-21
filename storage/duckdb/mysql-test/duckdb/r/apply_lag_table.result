@@ -1,0 +1,74 @@
+CREATE TABLE la (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE lb (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO la VALUES (1, 1), (2, 2);
+INSERT INTO lb VALUES (1, 1);
+ALTER TABLE la SECONDARY_LOAD;
+ALTER TABLE lb SECONDARY_LOAD;
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;
+SELECT TABLE_NAME, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+TABLE_NAME	APPLY_LAG_SECONDS
+la	0
+lb	0
+# 1. A batch for la held in the committer: la behind, lb not
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO la VALUES (3, 3);
+UPDATE la SET v = 20 WHERE id = 2;
+SELECT TABLE_NAME, APPLY_LAG_SECONDS >= 1 AS behind,
+APPLY_LAG_SECONDS = 0 AS fresh
+FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+TABLE_NAME	behind	fresh
+la	1	0
+lb	0	1
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+SELECT TABLE_NAME, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+TABLE_NAME	APPLY_LAG_SECONDS
+la	0
+lb	0
+# Rows written: an insert (1), an update (a delete and an insert, 2)
+TABLE_NAME	rows_written
+la	3
+lb	0
+# 2. Reader held after a transaction on la: lb's change is not read
+#    yet, so lb is behind too (the unread binary log counts for all)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO la VALUES (4, 4);
+INSERT INTO lb VALUES (2, 2);
+SELECT TABLE_NAME, APPLY_LAG_SECONDS >= 1 AS behind
+FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+TABLE_NAME	behind
+la	1
+lb	1
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SELECT TABLE_NAME, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+TABLE_NAME	APPLY_LAG_SECONDS
+la	0
+lb	0
+# 3. la refreshed after DDL (refresh worker held): the age of the DDL;
+#    lb keeps being applied
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+ALTER TABLE la MODIFY v BIGINT;
+INSERT INTO lb VALUES (3, 3);
+SELECT TABLE_NAME, STATE, APPLY_LAG_SECONDS >= 1 AS behind,
+APPLY_LAG_SECONDS = 0 AS fresh
+FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+TABLE_NAME	STATE	behind	fresh
+la	REFRESHING	1	0
+lb	LOADED	0	1
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+SELECT TABLE_NAME, STATE, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+TABLE_NAME	STATE	APPLY_LAG_SECONDS
+la	LOADED	0
+lb	LOADED	0
+# SELECT id, v FROM la ORDER BY id
+# SELECT id, v FROM lb ORDER BY id
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 1000;
+DROP TABLE la, lb;

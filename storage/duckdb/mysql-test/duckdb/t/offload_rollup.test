@@ -1,0 +1,133 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#9 item 5 (2026-12-08): WITH ROLLUP / ROLLUP() and GROUPING(),
+# compared with InnoDB. Most queries have no ORDER BY: MySQL's own order
+# (keys sorted under the collation, real NULLs first, a subtotal after its
+# group, the grand total last) is reproduced and compared too. CUBE and
+# GROUPING SETS: MySQL 9.7 refuses them itself (error 6033); they run in
+# DuckDB since step 5b (offload_cube).
+--source ../include/have_duckdb.inc
+CREATE TABLE ru (id INT PRIMARY KEY, k VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+  p VARCHAR(10) COLLATE utf8mb4_general_ci, j INT, e ENUM('z', 'a', 'm'),
+  d DATE, amount DECIMAL(8,2), cat INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO ru VALUES
+  (1, 'b', 'x', 2, 'a', '2024-01-05', 1.50, 1), (2, NULL, 'y ', 1, 'z', '2024-02-01', 2.00, 1),
+  (3, 'a', 'x ', NULL, 'm', '2023-12-31', 3.25, 2), (4, 'B', 'Y', 1, 'a', '2024-01-20', 4.00, 2),
+  (5, 'a', 'z', 1, NULL, NULL, 5.00, 1), (6, NULL, NULL, NULL, 'z', '2024-02-29', 6.75, 2),
+  (7, 'c', 'x', 2, 'm', '2023-06-30', NULL, 1), (8, 'a', 'z', 3, 'a', '2024-03-01', 8.00, 2);
+CREATE TABLE rc (cat INT PRIMARY KEY, label VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO rc VALUES (1, 'one'), (2, 'two');
+ALTER TABLE ru SECONDARY_LOAD;
+ALTER TABLE rc SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # One and two levels on numbers and dates, without ORDER BY (MySQL's order)
+--let $query= SELECT j, SUM(amount) AS s, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP
+--source ../include/duckdb_compare.inc
+--let $query= SELECT j, cat, SUM(amount) AS s, MIN(d) AS first_d, MAX(amount) AS mx FROM ru GROUP BY ROLLUP(j, cat)
+--source ../include/duckdb_compare.inc
+--let $query= SELECT YEAR(d) AS y, MONTH(d) AS m, COUNT(*) AS n, AVG(amount) AS a FROM ru GROUP BY YEAR(d), MONTH(d) WITH ROLLUP
+--source ../include/duckdb_compare.inc
+--let $query= SELECT cat, j, d, COUNT(DISTINCT k) AS dk, SUM(amount) AS s FROM ru GROUP BY cat, j, d WITH ROLLUP
+--source ../include/duckdb_compare.inc
+
+--echo # GROUPING() in the select list, HAVING and ORDER BY
+--let $query= SELECT j, cat, GROUPING(j) AS gj, GROUPING(cat) AS gc, GROUPING(j, cat) AS g, SUM(amount) AS s FROM ru GROUP BY j, cat WITH ROLLUP
+--source ../include/duckdb_compare.inc
+--let $query= SELECT cat, SUM(amount) AS s FROM ru GROUP BY cat WITH ROLLUP HAVING GROUPING(cat) = 1 OR SUM(amount) > 15
+--source ../include/duckdb_compare.inc
+--let $query= SELECT j, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP ORDER BY GROUPING(j) DESC, j DESC
+--source ../include/duckdb_compare.inc
+--let $query= SELECT IF(GROUPING(cat) = 1, 'total', CAST(cat AS CHAR)) AS label, SUM(amount) AS s FROM ru GROUP BY cat WITH ROLLUP
+--source ../include/duckdb_compare.inc
+
+--echo # ORDER BY on the result: ties keep MySQL's order (a real NULL group before the total)
+--let $query= SELECT j, SUM(amount) AS s FROM ru GROUP BY j WITH ROLLUP ORDER BY j
+--source ../include/duckdb_compare.inc
+--let $query= SELECT cat, SUM(amount) AS s FROM ru GROUP BY cat WITH ROLLUP ORDER BY s DESC LIMIT 2
+--source ../include/duckdb_compare.inc
+
+--echo # ENUM keys (sorted by index, as MySQL), a join, LIMIT
+--let $query= SELECT e, COUNT(*) AS n, SUM(amount) AS s FROM ru GROUP BY e WITH ROLLUP
+--source ../include/duckdb_compare.inc
+--let $query= SELECT rc.label, ru.j, SUM(ru.amount) AS s FROM ru JOIN rc ON rc.cat = ru.cat GROUP BY rc.label, ru.j WITH ROLLUP
+--source ../include/duckdb_compare.inc
+--let $query= SELECT j, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP LIMIT 3
+--source ../include/duckdb_compare.inc
+
+--echo # _ci and PAD SPACE keys: 'b' / 'B' and 'x' / 'x ' roll up together (one spelling shown)
+--let $query= SELECT k, j, SUM(amount) AS s, GROUPING(k) AS gk FROM ru GROUP BY k, j WITH ROLLUP
+--source ../include/duckdb_compare_ci.inc
+--let $query= SELECT p, COUNT(*) AS n FROM ru GROUP BY p WITH ROLLUP
+--source ../include/duckdb_compare_ci.inc
+
+--echo # Refused under STRICT: a grouped _ci string in the rollup rows; numbers still run
+SET SESSION duckdb_grouped_spelling = STRICT, use_secondary_engine = FORCED;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT k, COUNT(*) FROM ru GROUP BY k WITH ROLLUP;
+SELECT j, COUNT(*) AS n FROM ru GROUP BY j WITH ROLLUP;
+SET SESSION duckdb_grouped_spelling = DEFAULT, use_secondary_engine = ON;
+--echo # CUBE and GROUPING SETS: MySQL 9.7 runs them only in a secondary engine
+--echo # (error 6033 in the primary); in DuckDB since step 5b (offload_cube)
+SET SESSION use_secondary_engine = OFF;
+--error ER_CANNOT_EXECUTE_IN_PRIMARY
+SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
+--error ER_CANNOT_EXECUTE_IN_PRIMARY
+SELECT j, cat, COUNT(*) FROM ru GROUP BY GROUPING SETS ((j), (cat));
+SET SESSION use_secondary_engine = FORCED;
+SELECT j, cat, COUNT(*) FROM ru GROUP BY CUBE(j, cat);
+SET SESSION use_secondary_engine = ON;
+
+DROP TABLE ru, rc;
+
+--echo # Over a join (found by windmills_htap, 2026-12-08): MySQL may copy the
+--echo # joined rows into a temporary table and hand plain columns, not the
+--echo # rollup wrappers; the grouped columns are still NULL in the rollup rows
+CREATE TABLE rk (id INT PRIMARY KEY, loc INT, kind ENUM('residential', 'business', 'industry', 'public'),
+  amount DECIMAL(8,2)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE rl (id INT PRIMARY KEY, region INT, name VARCHAR(20) COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb;
+INSERT INTO rl VALUES (1, 1, 'Málaga 1'), (2, 1, 'Bretagne 2'), (3, 2, 'malaga 3'), (4, 2, 'Kiruna 4');
+INSERT INTO rk VALUES
+  (1, 1, 'residential', 10.00), (2, 1, 'business', 20.50), (3, 1, 'public', 5.25), (4, 1, 'residential', 1.00),
+  (5, 2, 'industry', 100.00), (6, 2, 'business', 7.75), (7, 2, 'residential', 3.00), (8, 3, 'public', 8.00),
+  (9, 3, 'residential', 2.50), (10, 3, 'industry', 50.00), (11, 4, 'business', 9.00), (12, 4, 'residential', 4.00),
+  (13, 4, 'residential', 6.00), (14, 1, 'industry', 70.00), (15, 2, 'public', 11.00), (16, 3, 'business', 12.00);
+ALTER TABLE rk SECONDARY_LOAD;
+ALTER TABLE rl SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $query= SELECT rl.region, rk.loc, SUM(rk.amount) AS s, COUNT(DISTINCT rk.id) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.region, rk.loc WITH ROLLUP
+--source ../include/duckdb_compare.inc
+--let $query= SELECT rl.region, rl.name, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.region, rl.name WITH ROLLUP
+--source ../include/duckdb_compare_ci.inc
+--echo # ORDER BY a grouped ENUM: MySQL sorts the rollup's output, where it is a
+--echo # string (NULL in the rollup rows), with or without a join
+--let $query= SELECT rl.region, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.region, rk.kind WITH ROLLUP ORDER BY rk.kind, rl.region
+--source ../include/duckdb_compare.inc
+--let $query= SELECT rl.name, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rl.name, rk.kind WITH ROLLUP ORDER BY n DESC, rl.name, rk.kind
+--source ../include/duckdb_compare_ci.inc
+--let $query= SELECT kind, COUNT(*) AS n FROM rk GROUP BY kind WITH ROLLUP ORDER BY kind
+--source ../include/duckdb_compare.inc
+--let $query= SELECT loc, kind, SUM(amount) AS s FROM rk GROUP BY loc, kind WITH ROLLUP ORDER BY kind DESC, loc
+--source ../include/duckdb_compare.inc
+--echo # An ENUM key over a join without ORDER BY: when MySQL copies the rows its
+--echo # order depends on the plan (by index or by string): refused then, the
+--echo # result is InnoDB's either way
+SET SESSION use_secondary_engine = OFF;
+SELECT rk.loc, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rk.loc, rk.kind WITH ROLLUP;
+SET SESSION use_secondary_engine = ON;
+SELECT rk.loc, rk.kind, COUNT(*) AS n FROM rk JOIN rl ON rl.id = rk.loc GROUP BY rk.loc, rk.kind WITH ROLLUP;
+DROP TABLE rk, rl;
+--source ../include/cleanup.inc

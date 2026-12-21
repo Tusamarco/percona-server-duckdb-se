@@ -31,8 +31,6 @@ SELECT id, TRIM(BOTH 'xy' FROM s) FROM fx ORDER BY id
 SELECT id, EXP(n), POW(n, 2) FROM fx ORDER BY id
 -- DOUBLE formatting
 SELECT id, CONCAT(f) FROM fx ORDER BY id
--- interval units with several parts
-SELECT id, DATE_ADD(ts, INTERVAL '1:30' HOUR_MINUTE) FROM fx ORDER BY id
 -- ordering by an expression of a latin1 binary collation needs weights
 -- grouping by a string expression under PAD SPACE: the value shown is
 -- ambiguous ('a' or 'a ')

@@ -1,0 +1,76 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# A large transaction (applied in pieces, one DuckDB transaction) that runs
+# DuckDB out of memory (DWL#12 step 6b, 2026-12-19): the applier rolls its
+# pieces back, waits (1, 2, 4, 8, 16, then every 30 s; state "waiting for
+# DuckDB memory ... large transaction <gtid>", counted in
+# duckdb_apply_out_of_memory_retries) and reads it again from the applied
+# position, instead of stopping. Raising the limit lets it commit, once.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--source ../include/tables_n.inc
+call mtr.add_suppression("binlog applier: DuckDB out of memory applying the large transaction");
+call mtr.add_suppression("binlog applier: DuckDB transaction of the large transaction .* rolled back");
+call mtr.add_suppression("binlog applier: DuckDB out of memory committing a batch");
+CREATE TABLE lo (id INT PRIMARY KEY, s VARCHAR(100)) SECONDARY_ENGINE = duckdb;
+INSERT INTO lo VALUES (0, 'start');
+ALTER TABLE lo SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+SET @old_mem = @@GLOBAL.duckdb_memory_limit;
+SET @old_rows = @@GLOBAL.duckdb_apply_batch_max_rows;
+SET GLOBAL duckdb_apply_batch_max_rows = 1000;
+SET SESSION debug = '+d,duckdb_small_memory_limit';
+--let $retries_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_out_of_memory_retries', Value, 1)
+--let $pieces_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_pieces', Value, 1)
+
+--echo # 2 MB, one transaction of 20,000 rows: pieces, DuckDB out of memory
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+INSERT INTO lo SELECT 1 + a.n * 1000 + b.n, CONCAT(REPEAT('y', 80), a.n * 1000 + b.n) FROM n a JOIN n b WHERE a.n < 20;
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state' AND VARIABLE_VALUE LIKE 'waiting for DuckDB memory%large transaction%';
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE AS state_code FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state_code';
+--let $retries_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_out_of_memory_retries', Value, 1)
+--disable_query_log
+--eval SELECT $retries_after - $retries_before >= 1 AS retried
+--enable_query_log
+
+--echo # The limit raised: the transaction is read again and commits once
+SET GLOBAL duckdb_memory_limit = @old_mem;
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+--let $pieces_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_pieces', Value, 1)
+--disable_query_log
+--eval SELECT $pieces_after - $pieces_before >= 20 AS pieces
+--enable_query_log
+SELECT COUNT(*), SUM(id), SUM(s LIKE 'y%') FROM lo;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id), SUM(s LIKE 'y%') FROM lo;
+
+--echo # Again, and duckdb_enable = OFF during the wait: ON reads it again
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+DELETE FROM lo WHERE id > 0;
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state' AND VARIABLE_VALUE LIKE 'waiting for DuckDB memory%';
+--source include/wait_condition.inc
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_memory_limit = @old_mem;
+SET GLOBAL duckdb_enable = ON;
+--source ../include/wait_applier.inc
+SELECT COUNT(*), SUM(id) FROM lo;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM lo;
+
+SET SESSION debug = '-d,duckdb_small_memory_limit';
+SET GLOBAL duckdb_apply_batch_max_rows = @old_rows;
+DROP TABLE lo, n;
+--source ../include/cleanup.inc

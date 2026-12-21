@@ -1,0 +1,55 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#9 step 7c (2026-12-10, gaps G4 to G6 found by windmills_htap):
+# expressions MySQL computes into a temporary table (rows copied before a
+# ROLLUP, a window's input over a join, a window function used twice) and
+# hands on as a column of it, compared with InnoDB.
+--source ../include/have_duckdb.inc
+CREATE TABLE tc (id INT PRIMARY KEY, cust INT, prod INT, share DECIMAL(5,4), premium DECIMAL(8,5))
+  SECONDARY_ENGINE = duckdb;
+CREATE TABLE tu (id INT PRIMARY KEY, loc INT, name VARCHAR(20) COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb;
+CREATE TABLE tp (id INT PRIMARY KEY, grp INT, valid_from DATE, price DECIMAL(8,5)) SECONDARY_ENGINE = duckdb;
+INSERT INTO tu VALUES (1, 10, 'Ana'), (2, 10, 'bea'), (3, 20, 'Cid'), (4, 20, 'dora'), (5, 30, 'Émile');
+INSERT INTO tc VALUES (1, 1, 1, 1.0000, 0.01000), (2, 2, 1, 0.6000, 0.00500), (3, 2, 2, 0.4000, 0.00250),
+  (4, 3, 2, 0.5000, 0.01500), (5, 3, 3, 0.3000, 0.00000), (6, 3, 1, 0.2000, 0.02000), (7, 4, 3, 1.0000, 0.00100),
+  (8, 5, 2, 1.0000, 0.00700);
+INSERT INTO tp VALUES (1, 1, '2024-01-01', 0.20000), (2, 1, '2024-07-01', 0.21000), (3, 1, '2025-01-01', 0.19500),
+  (4, 2, '2024-01-01', 0.15000), (5, 2, '2025-01-01', 0.16200), (6, 2, '2025-07-01', 0.16000);
+ALTER TABLE tc SECONDARY_LOAD;
+ALTER TABLE tu SECONDARY_LOAD;
+ALTER TABLE tp SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # ROLLUP over a join with aggregates of expressions across the tables (G4)
+--let $query= SELECT tc.prod, SUM(tc.share * tu.id) AS s, AVG(tc.premium + tu.loc) AS a FROM tc JOIN tu ON tu.id = tc.cust GROUP BY tc.prod WITH ROLLUP
+--source ../include/duckdb_compare.inc
+--let $query= SELECT tu.loc, tc.prod, SUM(tc.share * tu.loc) AS s, COUNT(*) AS n FROM tc JOIN tu ON tu.id = tc.cust GROUP BY tu.loc, tc.prod WITH ROLLUP
+--source ../include/duckdb_compare.inc
+
+--echo # A window over a join with an expression as argument (G5)
+--let $query= WITH s AS (SELECT cust, SUM(share) AS k FROM tc GROUP BY cust) SELECT s.cust, LAG(s.k + 1) OVER (ORDER BY s.cust) AS prev, SUM(s.k * tu.loc) OVER (PARTITION BY tu.loc ORDER BY s.cust) AS run FROM s JOIN tu ON tu.id = s.cust ORDER BY s.cust
+--source ../include/duckdb_compare.inc
+--let $query= SELECT tu.name, RANK() OVER (PARTITION BY tu.loc ORDER BY tc.id) AS r, tc.id * 2 + tu.id AS x FROM tc JOIN tu ON tu.id = tc.cust ORDER BY tc.id
+--source ../include/duckdb_compare.inc
+
+--echo # The same window function twice in one expression (G6)
+--let $query= SELECT id, (price - LAG(price) OVER (ORDER BY id)) / LAG(price) OVER (ORDER BY id) AS r FROM tp ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, LAG(price) OVER w AS prev, ROUND(100 * (price - LAG(price) OVER w) / LAG(price) OVER w, 2) AS pct FROM tp WINDOW w AS (PARTITION BY grp ORDER BY valid_from) ORDER BY id
+--source ../include/duckdb_compare.inc
+
+DROP TABLE tc, tu, tp;
+--source ../include/cleanup.inc

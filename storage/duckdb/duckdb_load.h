@@ -35,16 +35,42 @@ namespace duckdb_se {
   column types, renamed columns followed), and the registry gets the new load
   position. Set by the binlog reader before it runs the internal
   SECONDARY_LOAD; the load consumes it.
+
+  from (DWL#11 11c-1): where the copy stopped being applied (the DDL, or the
+  first DDL of a refresh that waited for a RENAME) and the table's names
+  since; a history copy keeps the rows purged after it as archived rows.
+
+  ops (DWL#11 11d): the refresh may change the copy in place (the
+  statement's column clauses). The load applies them only if the copy with
+  them equals the table now (else it rebuilds); took_in_place() then tells
+  the reader that nothing was rebuilt.
 */
 void request_refresh(const std::string &db, const std::string &table,
-                     const ColumnRenames &renames);
+                     const ColumnRenames &renames, const RefreshFrom &from,
+                     const ColumnOps &ops = ColumnOps(),
+                     bool in_place_only = false);
+bool took_in_place(const std::string &db, const std::string &table);
+/** DWL#11 11c-2: an in-place-only request (request_refresh(...,
+    in_place_only)) found that the copy needs a rebuild, and changed
+    nothing; the reader then queues the rebuild on the refresh worker. */
+bool rebuild_needed(const std::string &db, const std::string &table);
 /** Drops a request the load did not consume (the load failed early). */
 void cancel_refresh(const std::string &db, const std::string &table);
+
+/** The consistency check (DWL#10 step 10c): duckdb_check_copy() asks for
+    one, then runs SECONDARY_LOAD of the table in an internal session; the
+    load sees the request and compares InnoDB with the copy instead of
+    loading. Its report ends the statement as its error text, after the
+    marker kCheckReport (so the server records nothing). */
+constexpr const char *kCheckReport = "duckdb_check_copy report: ";
+void request_check(const std::string &db, const std::string &table);
+void cancel_check(const std::string &db, const std::string &table);
 
 /** An ALTER TABLE ... SECONDARY_ENGINE_ATTRIBUTE alone (DWL#8): the next
     SECONDARY_LOAD of the table applies a history_undo_days change without
     rebuilding the copy (a retain_history change still rebuilds it). */
-void request_attribute_update(const std::string &db, const std::string &table);
+void request_attribute_update(const std::string &db, const std::string &table,
+                              const RefreshFrom &from);
 void cancel_attribute_update(const std::string &db, const std::string &table);
 
 /**
@@ -63,12 +89,15 @@ bool mark_stale_in_lake(Lake::Connection &con, const std::string &db,
 /**
   Marks a copy as waiting for a refresh after a later RENAME (state
   'refresh_pending', kept across restarts, with the column renames to apply
-  then), under apply_mutex.
+  then), under apply_mutex. refreshing: the refresh is queued on the
+  applier's refresh worker instead (state 'refreshing', DWL#11 11c-2), and
+  runs again after a restart.
 */
 bool mark_refresh_pending_in_lake(Lake::Connection &con, const std::string &db,
                                   const std::string &table,
                                   const ColumnRenames &renames,
-                                  std::string *err);
+                                  const RefreshFrom &from, std::string *err,
+                                  bool refreshing = false);
 
 /** duckdb_history_check_only and duckdb_unload_history_confirm of the
     session (ha_duckdb.cc, DWL#3 step 3b). */

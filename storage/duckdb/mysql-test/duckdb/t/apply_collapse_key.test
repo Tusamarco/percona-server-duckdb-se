@@ -1,0 +1,96 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# The applier collapses the changes of a transaction and of a batch per
+# primary key. Until 2026-12-15 the key was a text that different keys
+# could share: BINARY / VARBINARY keys of one length (only the length was
+# in it), DOUBLE keys equal to 6 decimals, composite text keys holding
+# "', '". Two inserts then stopped the applier ("duplicate insert of key"),
+# and the second of two deletes was lost (a row left in DuckDB that InnoDB
+# no longer had). Each case in one transaction, then across transactions
+# of one batch.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+
+CREATE TABLE kb (id VARBINARY(16) PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO kb VALUES (0x0101, 1), (0x0202, 2), (0x0303, 3), (0x0404, 4),
+  (0x0505, 5);
+ALTER TABLE kb SECONDARY_LOAD;
+CREATE TABLE kd (id DOUBLE PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO kd VALUES (1, 1);
+ALTER TABLE kd SECONDARY_LOAD;
+CREATE TABLE kt (a VARCHAR(10), b VARCHAR(10), v INT, PRIMARY KEY (a, b))
+  SECONDARY_ENGINE = duckdb;
+INSERT INTO kt VALUES ('k', 'k', 1);
+ALTER TABLE kt SECONDARY_LOAD;
+
+--echo # One transaction: two inserts and two deletes of keys of one length
+BEGIN;
+INSERT INTO kb VALUES (0x0606, 6), (0x0707, 7);
+COMMIT;
+BEGIN;
+DELETE FROM kb WHERE id IN (0x0101, 0x0202);
+COMMIT;
+--echo # One transaction: DOUBLE keys equal to 6 decimals, -0 and 0
+INSERT INTO kd VALUES (1e-7, 2), (2e-7, 3);
+DELETE FROM kd WHERE id IN (1e-7, 2e-7);
+INSERT INTO kd VALUES (1e-7, 4), (2e-7, 5), (-0e0, 6);
+UPDATE kd SET v = 7 WHERE id = 0;
+--echo # One transaction: composite text keys that printed alike
+INSERT INTO kt VALUES ('x'', ''y', 'z', 2), ('x', 'y'', ''z', 3);
+DELETE FROM kt WHERE v IN (2, 3);
+INSERT INTO kt VALUES ('x'', ''y', 'z', 4), ('x', 'y'', ''z', 5);
+--source ../include/wait_applier.inc
+
+--let $query= SELECT v FROM kb ORDER BY v
+--source ../include/duckdb_compare.inc
+--let $query= SELECT v FROM kd ORDER BY v
+--source ../include/duckdb_compare.inc
+--let $query= SELECT a, b, v FROM kt ORDER BY v
+--source ../include/duckdb_compare.inc
+
+--echo # Across transactions of one batch (the reader held meanwhile)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO kb VALUES (0x0808, 8);
+INSERT INTO kb VALUES (0x0909, 9);
+DELETE FROM kb WHERE id = 0x0303;
+DELETE FROM kb WHERE id = 0x0404;
+INSERT INTO kd VALUES (3e-7, 8);
+INSERT INTO kd VALUES (4e-7, 9);
+DELETE FROM kd WHERE id = 1e-7;
+DELETE FROM kd WHERE id = 2e-7;
+DELETE FROM kt WHERE v = 4;
+DELETE FROM kt WHERE v = 5;
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--source ../include/wait_applier.inc
+
+--let $query= SELECT v FROM kb ORDER BY v
+--source ../include/duckdb_compare.inc
+--let $query= SELECT v FROM kd ORDER BY v
+--source ../include/duckdb_compare.inc
+--let $query= SELECT a, b, v FROM kt ORDER BY v
+--source ../include/duckdb_compare.inc
+
+SELECT VARIABLE_VALUE NOT LIKE 'error%' AS applier_running
+  FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+SET SESSION use_secondary_engine = FORCED;
+SELECT COUNT(*), SUM(v) FROM kb;
+SELECT COUNT(*), SUM(v) FROM kd;
+SELECT COUNT(*), SUM(v) FROM kt;
+SET SESSION use_secondary_engine = DEFAULT;
+
+DROP TABLE kb, kd, kt;
+--source ../include/cleanup.inc

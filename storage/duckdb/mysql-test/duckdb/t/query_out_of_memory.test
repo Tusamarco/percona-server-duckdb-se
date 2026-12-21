@@ -1,0 +1,96 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DuckDB out of memory (DWL#12 step 3, 2026-12-19). duckdb_memory_limit is
+# shared by queries and the applier. A query that runs out of memory is a
+# refusal before its first rows (ON: InnoDB answers; FORCED: an error with
+# the reason "out_of_memory: ..."), counted in duckdb_offload_out_of_memory.
+# A batch commit that runs out of memory is retried (1, 2, 4, 8, 16, then
+# every 30 s) instead of stopping the applier: state "waiting for DuckDB
+# memory", duckdb_apply_out_of_memory_retries; the copy catches up once
+# memory is free. The debug keyword duckdb_small_memory_limit allows limits
+# below 256 MB, small enough for test-sized tables.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--source ../include/tables_n.inc
+call mtr.add_suppression("binlog applier: DuckDB out of memory committing a batch");
+CREATE TABLE om (id INT PRIMARY KEY, g INT, s VARCHAR(100)) SECONDARY_ENGINE = duckdb;
+INSERT INTO om SELECT a.n * 1000 + b.n, b.n % 50, CONCAT(REPEAT('x', 60), a.n * 1000 + b.n) FROM n a JOIN n b WHERE a.n < 100;
+ALTER TABLE om SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+SET @old_mem = @@GLOBAL.duckdb_memory_limit;
+SET SESSION debug = '+d,duckdb_small_memory_limit';
+
+--echo # Below 256 MB only with the debug keyword
+SET SESSION debug = '-d,duckdb_small_memory_limit';
+--error ER_WRONG_VALUE_FOR_VAR
+SET GLOBAL duckdb_memory_limit = 8 * 1024 * 1024;
+SET SESSION debug = '+d,duckdb_small_memory_limit';
+
+--echo # 8 MB: COUNT(DISTINCT) runs out of memory, MAX fits
+SET GLOBAL duckdb_memory_limit = 8 * 1024 * 1024;
+SELECT VARIABLE_VALUE INTO @oom0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_out_of_memory';
+SELECT VARIABLE_VALUE INTO @ref0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_refused';
+--echo # ON: InnoDB answers
+SET SESSION use_secondary_engine = ON, secondary_engine_cost_threshold = 0;
+SELECT g, COUNT(DISTINCT s) FROM om GROUP BY g ORDER BY g LIMIT 3;
+SELECT VARIABLE_VALUE - @oom0 AS out_of_memory FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_out_of_memory';
+SELECT VARIABLE_VALUE - @ref0 AS refused FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_refused';
+SELECT SUBSTRING_INDEX(VARIABLE_VALUE, '. ', 1) AS last_refusal FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_last_refusal';
+--echo # FORCED: the error with the reason
+--replace_regex /\. [A-Za-z ]*Error: .*/. <DuckDB error>/
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ g, COUNT(DISTINCT s) FROM om GROUP BY g ORDER BY g LIMIT 3;
+SELECT VARIABLE_VALUE - @oom0 AS out_of_memory FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_out_of_memory';
+--echo # A query that fits still runs in DuckDB
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ MAX(id) FROM om;
+SET SESSION use_secondary_engine = DEFAULT, secondary_engine_cost_threshold = DEFAULT;
+
+--echo # 2 MB, then duckdb_enable = OFF while the applier waits for memory:
+--echo # it stops at once; at ON it reads the batch again from the applied
+--echo # position
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+INSERT INTO om SELECT 2000000 + a.n * 10 + b.n, 2, REPEAT('z', 80) FROM n a JOIN n b WHERE b.n < 10;
+let $wait_timeout= 60;
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state' AND VARIABLE_VALUE LIKE 'waiting for DuckDB memory%';
+--source include/wait_condition.inc
+SET GLOBAL duckdb_enable = OFF;
+SELECT VARIABLE_VALUE AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+SET GLOBAL duckdb_memory_limit = @old_mem;
+SET GLOBAL duckdb_enable = ON;
+--source ../include/wait_applier.inc
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM om;
+SELECT /*+ SET_VAR(use_secondary_engine = OFF) */ COUNT(*), SUM(id) FROM om;
+
+--echo # 2 MB: the applier cannot commit a batch; it waits and retries
+SET GLOBAL duckdb_memory_limit = 2 * 1024 * 1024;
+SELECT VARIABLE_VALUE INTO @retry0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_out_of_memory_retries';
+INSERT INTO om SELECT 1000000 + a.n * 10 + b.n, 1, REPEAT('y', 80) FROM n a JOIN n b WHERE b.n < 10;
+let $wait_timeout= 60;
+let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state' AND VARIABLE_VALUE LIKE 'waiting for DuckDB memory%';
+--source include/wait_condition.inc
+SELECT SUBSTRING_INDEX(VARIABLE_VALUE, ' (', 1) AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+SELECT VARIABLE_VALUE AS state_code FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state_code';
+SELECT VARIABLE_VALUE - @retry0 > 0 AS retried FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_out_of_memory_retries';
+--echo # Memory back: the batch commits, nothing lost or doubled
+SET GLOBAL duckdb_memory_limit = @old_mem;
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE AS state FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM om;
+SELECT /*+ SET_VAR(use_secondary_engine = OFF) */ COUNT(*), SUM(id) FROM om;
+
+SET SESSION debug = '-d,duckdb_small_memory_limit';
+DROP TABLE om;
+--source ../include/cleanup.inc

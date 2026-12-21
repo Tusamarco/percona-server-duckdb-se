@@ -1,0 +1,76 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#10 step 10a (2026-12-12): mysqld killed (SIGKILL) during
+# SECONDARY_LOAD (inside T1, between T1 and T2, inside T2) and during a DDL
+# refresh (which runs the load) or a change in place (DWL#11 11d); after
+# the restart no half copy is used, the load can run again, a pending
+# refresh or change completes, and the copy equals InnoDB.
+--source include/have_debug.inc
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+--echo # Expected after each interrupted load: the build table left behind is
+--echo # dropped when the lake opens (the warning proves it)
+call mtr.add_suppression("Plugin duckdb reported: 'dropped test.cl__duckdb_build: the build table of a load interrupted before its commit'");
+CREATE TABLE cl (id INT PRIMARY KEY, v INT, s VARCHAR(20)) SECONDARY_ENGINE = duckdb;
+INSERT INTO cl VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c');
+--let $query= SELECT id, v, s FROM cl ORDER BY id
+
+--let $crash_point= duckdb_crash_load_t1
+--let $crash_statement= ALTER TABLE cl SECONDARY_LOAD
+--source ../include/crash_cycle.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'cl';
+
+--let $crash_point= duckdb_crash_load_between
+--let $crash_statement= ALTER TABLE cl SECONDARY_LOAD
+--source ../include/crash_cycle.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'cl';
+
+--let $crash_point= duckdb_crash_load_t2
+--let $crash_statement= ALTER TABLE cl SECONDARY_LOAD
+--source ../include/crash_cycle.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'cl';
+
+--echo # The load runs again after three interrupted ones
+ALTER TABLE cl SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--source ../include/duckdb_compare.inc
+
+--echo # A DDL refresh killed between its two transactions: it completes at restart
+--echo # (a type change: a refresh, not a change in place)
+--let $crash_point= duckdb_crash_load_between
+--let $crash_statement= ALTER TABLE cl ADD COLUMN w INT DEFAULT 7, MODIFY v BIGINT
+--source ../include/crash_cycle.inc
+--let $wait_condition= SELECT STATE = 'LOADED' FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'cl'
+--source include/wait_condition.inc
+--let $query= SELECT id, v, s, w FROM cl ORDER BY id
+--source ../include/duckdb_compare.inc
+INSERT INTO cl VALUES (4, 4, 'd', 8);
+--source ../include/wait_applier.inc
+--source ../include/duckdb_compare.inc
+
+--echo # A change in place (DWL#11 11d) killed before its commit: the copy is
+--echo # as before the DDL, the applier reads the DDL again at restart
+--let $crash_point= duckdb_crash_in_place
+--let $crash_statement= ALTER TABLE cl ADD COLUMN x VARCHAR(5) DEFAULT 'xy', RENAME COLUMN s TO t
+--source ../include/crash_cycle.inc
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v, t, w, x FROM cl ORDER BY id
+--source ../include/duckdb_compare.inc
+--replace_regex / at [^ ]+:[0-9]+/ at <binlog position>/
+SELECT duckdb_check_copy('test.cl') AS result;
+
+DROP TABLE cl;
+--source ../include/cleanup.inc

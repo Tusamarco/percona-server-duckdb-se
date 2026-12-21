@@ -15,7 +15,8 @@
 #
 # DWL#4 (manual-test-plan.md section 18): with super_read_only=ON (a replica)
 # the refresh after DDL still runs (the guard lets the plugin's internal
-# session pass the read-only check), while user statements are refused.
+# session pass the read-only check), and so does a column change in place
+# (DWL#11 11d: the ADD COLUMN on h1), while user statements are refused.
 # The applier is paused (duckdb_enable=OFF) so that the DDL, run before
 # super_read_only is set, is read by the applier after it.
 --source ../include/have_duckdb.inc
@@ -33,6 +34,7 @@ DELETE FROM h1 WHERE id = 1;
 SET gtid_next = 'AUTOMATIC';
 --source ../include/wait_applier.inc
 --let $refreshes_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+--let $in_place_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place', Value, 1)
 --let $failures_before= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_failures', Value, 1)
 
 --echo # Applier paused: it reads the DDL after super_read_only is ON
@@ -44,9 +46,10 @@ SET GLOBAL super_read_only = ON;
 SET GLOBAL duckdb_enable = ON;
 --source ../include/wait_applier.inc
 --let $refreshes_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+--let $in_place_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place', Value, 1)
 --let $failures_after= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_failures', Value, 1)
 --disable_query_log
-eval SELECT $refreshes_after - $refreshes_before AS refreshes, $failures_after - $failures_before AS failures;
+eval SELECT $refreshes_after - $refreshes_before AS refreshes, $in_place_after - $in_place_before AS in_place, $failures_after - $failures_before AS failures;
 --enable_query_log
 SELECT @@global.super_read_only;
 

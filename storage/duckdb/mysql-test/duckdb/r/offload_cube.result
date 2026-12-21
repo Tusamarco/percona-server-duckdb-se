@@ -1,0 +1,91 @@
+CREATE TABLE cb (id INT PRIMARY KEY, loc INT, kind ENUM('residential', 'business', 'industry', 'public'),
+city VARCHAR(10) COLLATE utf8mb4_0900_ai_ci, amount DECIMAL(8,2)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE cl (id INT PRIMARY KEY, region INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO cl VALUES (1, 1), (2, 1), (3, 2), (4, 2);
+INSERT INTO cb VALUES
+(1, 1, 'residential', 'Paris', 10.00), (2, 1, 'business', 'Paris', 20.50), (3, 1, 'public', 'Köln', 5.25),
+(4, 1, 'residential', 'Köln', 1.00), (5, 2, 'industry', 'Paris', 100.00), (6, 2, 'business', NULL, 7.75),
+(7, 2, 'residential', 'Köln', 3.00), (8, 3, 'public', 'Málaga', 8.00), (9, 3, NULL, 'Málaga', 2.50),
+(10, 3, 'industry', 'Paris', 50.00), (11, 4, 'business', 'Köln', 9.00), (12, 4, 'residential', NULL, NULL);
+ALTER TABLE cb SECONDARY_LOAD;
+ALTER TABLE cl SECONDARY_LOAD;
+# InnoDB cannot run them
+SET SESSION use_secondary_engine = OFF;
+SELECT loc, COUNT(*) FROM cb GROUP BY CUBE(loc);
+ERROR HY000: 'CUBE' is not supported
+SET SESSION use_secondary_engine = ON;
+# CUBE
+# SELECT loc, kind, COUNT(*) AS n, SUM(amount) AS s, GROUPING(loc, kind) AS g FROM cb GROUP BY CUBE(loc, kind)
+loc	kind	n	s	g
+1	residential	2	11.00	0
+1	business	1	20.50	0
+1	public	1	5.25	0
+1	NULL	4	36.75	1
+2	residential	1	3.00	0
+2	business	1	7.75	0
+2	industry	1	100.00	0
+2	NULL	3	110.75	1
+3	NULL	1	2.50	0
+3	industry	1	50.00	0
+3	public	1	8.00	0
+3	NULL	3	60.50	1
+4	residential	1	NULL	0
+4	business	1	9.00	0
+4	NULL	2	9.00	1
+NULL	NULL	1	2.50	2
+NULL	residential	4	14.00	2
+NULL	business	3	37.25	2
+NULL	industry	2	150.00	2
+NULL	public	2	13.25	2
+NULL	NULL	12	217.00	3
+# SELECT cl.region, cb.loc, COUNT(DISTINCT cb.kind) AS k, MAX(cb.amount) AS m FROM cb JOIN cl ON cl.id = cb.loc GROUP BY CUBE(cl.region, cb.loc) HAVING GROUPING(cl.region) = 1 OR COUNT(*) > 2
+region	loc	k	m
+1	1	3	20.50
+1	2	3	100.00
+1	NULL	4	100.00
+2	3	2	50.00
+2	NULL	4	50.00
+NULL	1	3	20.50
+NULL	2	3	100.00
+NULL	3	2	50.00
+NULL	4	2	9.00
+NULL	NULL	4	100.00
+# GROUPING SETS, the empty set included
+# SELECT loc, kind, COUNT(*) AS n, GROUPING(loc) AS gl, GROUPING(kind) AS gk FROM cb GROUP BY GROUPING SETS ((loc), (kind), ())
+loc	kind	n	gl	gk
+1	NULL	4	0	1
+2	NULL	3	0	1
+3	NULL	3	0	1
+4	NULL	2	0	1
+NULL	NULL	1	1	0
+NULL	residential	4	1	0
+NULL	business	3	1	0
+NULL	industry	2	1	0
+NULL	public	2	1	0
+NULL	NULL	12	1	1
+# SELECT loc, kind, SUM(amount) AS s FROM cb GROUP BY GROUPING SETS ((loc, kind), (loc))
+loc	kind	s
+3	NULL	2.50
+1	residential	11.00
+2	residential	3.00
+4	residential	NULL
+1	business	20.50
+2	business	7.75
+4	business	9.00
+2	industry	100.00
+3	industry	50.00
+1	public	5.25
+3	public	8.00
+1	NULL	36.75
+2	NULL	110.75
+4	NULL	9.00
+3	NULL	60.50
+# A _ci key and a real NULL key
+# SELECT city, COUNT(*) AS n, GROUPING(city) AS g FROM cb GROUP BY CUBE(city)
+city	n	g
+NULL	2	0
+Köln	4	0
+Málaga	2	0
+Paris	4	0
+NULL	12	1
+DROP TABLE cb, cl;

@@ -258,7 +258,7 @@ reading plus the wait for the committer (1.3 to 18.5 s per run, the
 more the heavier the checkpoints). Parallel decode would shorten a phase that is
 already hidden behind the commit. To reconsider if checkpoints get
 cheaper (`duckdb_checkpoint_threshold`, DWL-12) and reading becomes the
-limit again.
+limit again. Parked in DWL#26 item 2.
 
 ### 11f: lag per table (2026-12-16, branch `duckdb-beta-dwl11`)
 

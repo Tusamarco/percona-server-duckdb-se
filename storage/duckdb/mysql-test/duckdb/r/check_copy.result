@@ -1,0 +1,102 @@
+CREATE TABLE cc (id INT PRIMARY KEY, n INT, d DECIMAL(10,3), s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci,
+e ENUM('low', 'mid', 'high'), dt DATE, f DOUBLE) SECONDARY_ENGINE = duckdb;
+INSERT INTO cc VALUES (1, 10, 1.500, 'Málaga', 'mid', '2024-01-01', 0.1), (2, NULL, -2.250, 'paris', 'low', NULL, -1e10),
+(3, 30, NULL, NULL, NULL, '1999-12-31', NULL), (4, 40, 4.000, 'PARIS ', 'high', '2024-02-29', 3.14159);
+ALTER TABLE cc SECONDARY_LOAD;
+UPDATE cc SET n = n + 1, s = 'Malaga' WHERE id = 1;
+DELETE FROM cc WHERE id = 2;
+INSERT INTO cc VALUES (5, 50, 5.125, 'Köln', 'low', '2023-06-30', 2.5);
+# Identical (the check waits for the applier itself)
+SELECT duckdb_check_copy('test.cc') AS result;
+result
+test.cc: identical, 4 rows in InnoDB and in the copy at <binlog position>
+SELECT duckdb_check_copy('cc') AS result;
+result
+test.cc: identical, 4 rows in InnoDB and in the copy at <binlog position>
+# A history copy: live rows compared, archived rows counted
+CREATE TABLE ch (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO ch VALUES (1, 'a'), (2, 'b'), (3, 'c');
+ALTER TABLE ch SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM ch WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+SELECT duckdb_check_copy('test.ch') AS result;
+result
+test.ch: identical, 2 rows in InnoDB and in the copy (1 archived rows not compared) at <binlog position>
+# A difference planted in a copy is found, with its key
+CREATE TABLE cp (id INT PRIMARY KEY, v INT, w VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO cp VALUES (1, 1, 'x'), (2, 2, 'y'), (3, 3, 'z');
+SET GLOBAL debug = '+d,duckdb_load_plant_difference';
+ALTER TABLE cp SECONDARY_LOAD;
+SET GLOBAL debug = '-d,duckdb_load_plant_difference';
+SELECT duckdb_check_copy('test.cp') AS result;
+result
+test.cp: DIFFERENT, 3 rows in InnoDB, 3 live rows in the copy; 1 InnoDB rows missing or different in the copy (first key 1), 1 copy rows not in InnoDB (first key 1) at <binlog position>
+# Repaired by loading again
+ALTER TABLE cp SECONDARY_UNLOAD;
+ALTER TABLE cp SECONDARY_LOAD;
+SELECT duckdb_check_copy('test.cp') AS result;
+result
+test.cp: identical, 3 rows in InnoDB and in the copy at <binlog position>
+# Refusals: no copy, inside a transaction, no SELECT privilege
+CREATE TABLE cn (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+SELECT duckdb_check_copy('test.cn');
+ERROR HY000: duckdb_check_copy UDF failed; test.cn has no DuckDB copy
+BEGIN;
+SELECT COUNT(*) FROM cc;
+COUNT(*)
+4
+SELECT duckdb_check_copy('test.cc');
+ERROR HY000: duckdb_check_copy UDF failed; not accepted inside a transaction
+COMMIT;
+# (outside the test database, which MTR opens to every user)
+CREATE DATABASE ccdb;
+CREATE TABLE ccdb.secret (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE ccdb.open_t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO ccdb.secret VALUES (1, 1);
+INSERT INTO ccdb.open_t VALUES (1, 1);
+ALTER TABLE ccdb.secret SECONDARY_LOAD;
+ALTER TABLE ccdb.open_t SECONDARY_LOAD;
+CREATE USER nocheck@localhost;
+GRANT SELECT ON ccdb.open_t TO nocheck@localhost;
+SELECT duckdb_check_copy('ccdb.secret');
+ERROR HY000: duckdb_check_copy UDF failed; the SELECT privilege on ccdb.secret is required
+SELECT duckdb_check_copy('ccdb.open_t') AS result;
+result
+ccdb.open_t: identical, 1 rows in InnoDB and in the copy at <binlog position>
+DROP USER nocheck@localhost;
+DROP DATABASE ccdb;
+# The applier reaches a DDL on the table while a check or a resync of it
+# waits (DWL-11, a bug fix): its refresh needs the metadata lock they hold,
+# so they stop at once and the refresh goes on (before: both waited, the
+# applier stopped for every table, up to 600 s)
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO cc VALUES (6, 60, 6.000, 'x', 'low', NULL, NULL);
+ALTER TABLE cp MODIFY v BIGINT;
+SELECT duckdb_check_copy('test.cp') AS result;
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+result
+test.cp: the binlog applier is refreshing the copy after a DDL: nothing compared; run the check again when the refresh is done
+SELECT duckdb_check_copy('test.cp') AS result;
+result
+test.cp: identical, 3 rows in InnoDB and in the copy at <binlog position>
+# The same for a resync of a history copy
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO cc VALUES (7, 70, 7.000, 'y', 'low', NULL, NULL);
+ALTER TABLE ch MODIFY v VARCHAR(20);
+ALTER TABLE ch SECONDARY_LOAD;
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+ERROR HY000: SECONDARY_LOAD of test.ch failed: the binlog applier is refreshing the copy after a DDL on the table; run the statement again when the refresh is done
+SELECT duckdb_check_copy('test.ch') AS result;
+result
+test.ch: identical, 2 rows in InnoDB and in the copy (1 archived rows not compared) at <binlog position>
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE ch SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE cc, ch, cp, cn;

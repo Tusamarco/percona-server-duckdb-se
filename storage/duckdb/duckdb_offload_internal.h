@@ -38,12 +38,18 @@
 #include "sql/table.h"
 #include "storage/duckdb/duckdb_offload.h"
 
+class PT_border;
+class Window;
+
 namespace duckdb_se {
 namespace offload {
 
 // The error a grouped string check raises in DuckDB (grouped_value).
 inline constexpr char kGroupedAmbiguous[] =
     "duckdb_offload_grouped_value_ambiguous";
+// The error an unsigned subtraction out of 0..2^64-1 raises in DuckDB
+// (unsigned_minus()), followed by MySQL's text of the expression.
+inline constexpr char kUnsignedRange[] = "duckdb_offload_unsigned_out_of_range:";
 
 // How a select-list value comes back from DuckDB (the SQL casts it).
 enum class Kind {
@@ -99,6 +105,7 @@ StrMode str_mode_cs(const CHARSET_INFO *cs);
 StrMode str_mode(const Item *item);
 bool exact_text(const Item *item, bool ordering);
 bool is_char_column(const Item *item);
+std::string blob_literal(const std::string &bytes);
 std::string pad_equal_key(const std::string &e);
 
 // duckdb_offload_functions.cc
@@ -121,6 +128,8 @@ class Generator {
   /** A grouped string is shown with an in-query check (grouped_value):
       the statement runs first, during optimization. */
   bool grouped_check() const { return m_grouped_check; }
+  // A range check of unsigned subtraction runs in the query (DWL#9 7a).
+  bool unsigned_check() const { return m_unsigned_check; }
   // duckdb_decimal_overflow=ROUND, after an overflow: DECIMAL results keep
   // at most this many decimals (-1: all).
   void set_decimal_scale_cap(int cap) { m_scale_cap = cap; }
@@ -141,6 +150,7 @@ class Generator {
   }
   bool m_decimal_wide{false};
   bool m_grouped_check{false};
+  bool m_unsigned_check{false};
   int m_scale_cap{-1};
   int m_max_scale{0};
   bool refuse_collation(const Item *item) {
@@ -153,6 +163,19 @@ class Generator {
   bool expr(Item *item, std::string *out);
   bool function(Item_func *fn, std::string *out);
   bool aggregate(Item_sum *s, std::string *out);
+  Item_sum *grouped_aggregate(Item_field *f);
+  bool aggregate_call(Item_sum *s, const std::string &over, std::string *out);
+  bool window_function(Item_sum *s, std::string *out);
+  bool window_value(Item_sum *s, Item *arg, std::string *out);
+  bool concat_text(Item *item, std::string *e);
+  bool group_concat(Item_sum *s, std::string *out);
+  bool rollup_key(Item *item, std::string *key);
+  bool unsigned_minus(Item_func *fn, std::string *out);
+  Item *temp_table_source(const Item_field *f);
+  bool interval_sql(Item *value, interval_type unit, std::string *out,
+                    bool *null_interval);
+  bool window_over(const Window *w, bool with_frame, std::string *out);
+  bool window_border(const PT_border *b, std::string *out);
   bool operands(Item_func *fn, bool ordering, unsigned from, unsigned to,
                 std::vector<std::string> *ops);
   bool numeric(Item *item, std::string *out, bool in_decimal = false);
@@ -168,6 +191,12 @@ class Generator {
   bool cast(Item_func *fn, std::string *out);
   bool order_key(Item *item, std::string *out);
   bool enum_index(Item *item, std::string *out);
+  bool combine_keyed(Query_term_set_op *t, const std::vector<Item *> &types,
+                     const std::vector<std::string> &cols,
+                     const std::vector<std::string> &operands,
+                     std::string *out);
+  bool text_key(const std::string &text, const Item *item,
+                const CHARSET_INFO *cs, std::string *out);
   bool weight_expr(Item *item, const CHARSET_INFO *cs, std::string *out);
   bool string_key(Item *item, const CHARSET_INFO *cs, bool ordering,
                   size_t max_bytes, std::string *out);
@@ -219,6 +248,9 @@ class Generator {
     bool scalar{false};      // a scalar subquery the server made a table:
                              // exactly one row (or none)
     std::set<std::string> weights;  // columns with a weight column
+    // ENUM / SET columns of a derived table that carry their index column
+    // (DWL#9, 2026-12-11).
+    std::set<std::string> indexes;
     std::vector<const Field *> pk_fields;  // base tables
   };
   // What is being printed in one query block.
@@ -235,6 +267,10 @@ class Generator {
     // Grouped string expressions under PAD SPACE (grouped on rtrim()):
     // shown with the per-group check (grouped_expression()).
     std::vector<Item *> group_pad_exprs;
+    // ROLLUP (DWL#9 item 5): each GROUP BY item and its grouping key, for
+    // grouping() and the rollup rows' NULLs.
+    std::vector<std::pair<Item *, std::string>> group_keys;
+    bool rollup{false};
     std::set<const Field *> grouped;  // GROUP BY columns
     struct Semi {
       Table_ref *nest;
@@ -261,6 +297,12 @@ class Generator {
   // semi-join nests (not visible there) and of this nest.
   table_map m_anti_others{0};
   table_map m_anti_mine{0};
+  // While the value of a ROLLUP grouping key is printed (inside its CASE
+  // WHEN grouping() ...): not wrapped again.
+  bool m_rollup_value{false};
+  // Set while a derived table's own block is printed: its ENUM / SET
+  // columns export their index there (block_sql()).
+  std::set<std::string> *m_index_out{nullptr};
   Item_field *outer_equal(Item_field *f);
   Item *derived_marker(Table_ref *e, bool *anti, bool *top);
   bool unique_match(Table_ref *e);

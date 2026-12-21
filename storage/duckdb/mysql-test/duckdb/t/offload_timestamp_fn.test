@@ -72,15 +72,16 @@ SET SESSION time_zone = '-08:00';
 --source ../include/duckdb_compare.inc
 --let $query= $q6
 --source ../include/duckdb_compare.inc
---echo # A zone with daylight saving: refused (InnoDB answers with ON)
+--echo # A zone with daylight saving: MySQL's own conversion in DuckDB since
+--echo # DWL#9 item 4 (more in offload_time_zone)
 SET SESSION time_zone = 'MET';
 --let $query= SELECT id, DATE(ts) FROM tz ORDER BY id
---source ../include/duckdb_refused.inc
---echo # SYSTEM: translated only when the system zone really is UTC (MTR runs
---echo # with TZ=GMT-3: named GMT, three hours east): refused here
+--source ../include/duckdb_compare.inc
+--echo # SYSTEM not on UTC (MTR runs with TZ=GMT-3: named GMT, three hours
+--echo # east): the same conversion
 SET SESSION time_zone = 'SYSTEM';
 --let $query= SELECT id, DATE(ts) FROM tz ORDER BY id
---source ../include/duckdb_refused.inc
+--source ../include/duckdb_compare.inc
 SET SESSION time_zone = DEFAULT;
 
 DROP TABLE tz;

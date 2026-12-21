@@ -48,8 +48,6 @@ StrMode str_mode_cs(const CHARSET_INFO *cs) {
   return needs_weight(cs) ? StrMode::WEIGHT : StrMode::REFUSE;
 }
 
-namespace {
-
 // A BLOB literal of any bytes.
 std::string blob_literal(const std::string &bytes) {
   static const char hex[] = "0123456789ABCDEF";
@@ -61,8 +59,6 @@ std::string blob_literal(const std::string &bytes) {
   }
   return out + "'::BLOB";
 }
-
-}  // namespace
 
 StrMode str_mode(const Item *item) {
   return str_mode_cs(item->collation.collation);
@@ -132,6 +128,17 @@ bool Generator::enum_index(Item *item, std::string *out) {
     return refuse("enum_index");
   const Field *f = down_cast<Item_field *>(e)->field;
   const auto info = m_info.find(f->table);
+  // A derived table's column that carries its index (block_sql()).
+  if (info != m_info.end() && info->second.derived &&
+      info->second.indexes.count(f->field_name) != 0 &&
+      m_block->tables.count(f->table) != 0) {
+    const std::string col = info->second.alias + "." +
+                            quote_ident(std::string(kIndexPrefix) +
+                                        f->field_name);
+    *out = m_block->post_group && m_block->agg_depth == 0 ? "min(" + col + ")"
+                                                          : col;
+    return false;
+  }
   if (info == m_info.end() || info->second.derived ||
       info->second.positional || info->second.scalar ||
       m_block->tables.count(f->table) == 0)
@@ -156,8 +163,9 @@ bool Generator::order_key(Item *item, std::string *out) {
 }
 
 // The weight of a string under collation cs: the weight column of a column
-// (the column's own collation must be cs), or the weight of a constant,
-// computed now with MySQL's collation code. Other expressions are refused.
+// (the column's own collation must be cs), the weight of a constant,
+// computed now with MySQL's collation code, or for any other expression
+// mysql_weight() in DuckDB (DWL#9 2b).
 bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
                             std::string *out) {
   item = item->real_item();
@@ -183,9 +191,22 @@ bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
     *out = blob_literal(collation_weight(cs, conv.ptr(), conv.length()));
     return false;
   }
-  if (item->type() != Item::FIELD_ITEM)
-    return refuse(std::string("collation:expression (") + cs->m_coll_name +
-                  ")");
+  if (item->type() != Item::FIELD_ITEM) {
+    // An expression has no weight column: mysql_weight() computes MySQL's
+    // weight in DuckDB, the same bytes a weight column holds (DWL#9 2b).
+    // The copy's text is UTF-8; it must convert to cs without loss (else
+    // the query would stop with an error, not run on InnoDB): the same
+    // character set, or utf8mb4, which holds every character.
+    const CHARSET_INFO *from = item->collation.collation;
+    if (strcmp(from->csname, cs->csname) != 0 &&
+        strcmp(cs->csname, "utf8mb4") != 0)
+      return refuse(std::string("weight_expression_charset (") +
+                    from->csname + " as " + cs->m_coll_name + ")");
+    std::string e;
+    if (expr(item, &e)) return true;
+    *out = "mysql_weight(" + e + ", " + std::to_string(cs->number) + ")";
+    return false;
+  }
   auto *f = down_cast<Item_field *>(item);
   if (f->field == nullptr) return refuse("weight_without_field");
   if (f->field->charset() != cs)
@@ -194,7 +215,17 @@ bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
   const Block *owner = m_block;
   while (owner != nullptr && owner->tables.count(f->field->table) == 0)
     owner = owner->parent;
-  if (owner == nullptr) return refuse("outer_or_other_table_column");
+  if (owner == nullptr) {
+    // A column of a temporary table of the server's plan (a window
+    // function's argument, DWL#9 1b): the statement's column it was made
+    // from.
+    if (Item_field *src = source_column(f); src != nullptr)
+      return weight_expr(src, cs, out);
+    // An expression copied into a temporary table (DWL#9 7c).
+    if (Item *src = temp_table_source(f); src != nullptr)
+      return weight_expr(src, cs, out);
+    return refuse("outer_or_other_table_column");
+  }
   const TableInfo &ti = m_info[f->field->table];
   const std::string name =
       ti.positional ? "c" + std::to_string(f->field->field_index() -
@@ -205,7 +236,46 @@ bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
     return refuse(std::string("collation:") + f->field_name + " (" +
                   cs->m_coll_name + ", copy without weights: reload it)");
   *out = ti.alias + "." + quote_ident(std::string(kWeightPrefix) + name);
+  // After GROUP BY, a column neither grouped nor in an aggregate depends on
+  // the group (ONLY_FULL_GROUP_BY): its weight is the same in every row of
+  // the group, which DuckDB wants as any_value() (found with DWL#9 7b,
+  // 2026-12-09: `GROUP BY id` then `v = 'X'` on a _ci column).
+  if (owner == m_block && m_block->post_group && m_block->agg_depth == 0 &&
+      m_block->grouped.count(f->field) == 0)
+    *out = "any_value(" + *out + ")";
   return false;
+}
+
+// The equality key of a value already in DuckDB SQL (text, e.g. a column of
+// a derived table) that MySQL's item computes, under collation cs: as
+// string_key() keys an expression, without ordering (DWL#9 2b).
+bool Generator::text_key(const std::string &text, const Item *item,
+                         const CHARSET_INFO *cs, std::string *out) {
+  switch (str_mode_cs(cs)) {
+    case StrMode::RAW:
+      *out = text;
+      return false;
+    case StrMode::PAD:
+      *out = pad_equal_key(text);
+      return false;
+    case StrMode::WEIGHT: {
+      if ((cs->state & MY_CS_BINSORT) != 0 && cs->pad_attribute != NO_PAD &&
+          (strcmp(cs->csname, "latin1") == 0 ||
+           strcmp(cs->csname, "ascii") == 0)) {
+        *out = pad_equal_key(text);
+        return false;
+      }
+      const CHARSET_INFO *from = item->collation.collation;
+      if (strcmp(from->csname, cs->csname) != 0 &&
+          strcmp(cs->csname, "utf8mb4") != 0)
+        return refuse(std::string("weight_expression_charset (") +
+                      from->csname + " as " + cs->m_coll_name + ")");
+      *out = "mysql_weight(" + text + ", " + std::to_string(cs->number) + ")";
+      return false;
+    }
+    default:
+      return refuse(std::string("collation:") + cs->m_coll_name);
+  }
 }
 
 // The key a string compares by under collation cs: its bytes (binary
@@ -286,8 +356,14 @@ bool Generator::grouped_value(const Field *field, const TableInfo &ti,
     return false;
   }
   // A join: InnoDB shows the value of the first row of the group in its
-  // join order, which we cannot reproduce. When the group holds a single
-  // stored value (no 'done' next to 'done ' or 'Done'), there is no choice
+  // join order, which we cannot reproduce. duckdb_grouped_spelling = ANY
+  // (default, DWL#9 2026-12-02): any spelling of the group, equal under the
+  // collation. STRICT: the check below.
+  if (grouped_spelling(m_thd) == GroupedSpelling::ANY) {
+    *out = "any_value(" + col + ")";
+    return false;
+  }
+  // STRICT: when the group holds a single stored value (no 'done' next to 'done ' or 'Done'), there is no choice
   // and any row's value is InnoDB's. We check that per group, in the query
   // itself (same snapshot as the result): otherwise the marker error
   // stops it. Such statements run first, during optimization; the marker

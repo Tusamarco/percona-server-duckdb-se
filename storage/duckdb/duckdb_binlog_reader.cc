@@ -18,11 +18,13 @@
 #include <strings.h>
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <exception>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "my_sys.h"
@@ -38,10 +40,12 @@
 #include "sql/mysqld.h"  // opt_bin_log, binlog_expire_logs_seconds
 #include "sql/current_thd.h"
 #include "sql/sql_thd_internal_api.h"  // create_internal_thd
+#include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_ddl.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_json.h"  // set_json_thd
 #include "storage/duckdb/duckdb_load.h"  // refresh and rename after DDL
+#include "storage/duckdb/duckdb_offload.h"  // memory_limit_bytes
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_session.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_literal
@@ -316,6 +320,54 @@ void *BinlogReader::thread_main(void *) {
   // which reads current_thd (duckdb_json.cc).
   THD *json_thd = create_internal_thd();
   set_json_thd(json_thd);
+  // DWL#11 11c-2: the refresh worker, for the rebuilds after DDL.
+  {
+    my_thread_attr_t attr;
+    if (my_thread_attr_init(&attr) == 0) {
+      reader.m_refresh_thread_started =
+          my_thread_attr_setstacksize(&attr, reader.m_stack_size) == 0 &&
+          my_thread_attr_setdetachstate(&attr, MY_THREAD_CREATE_JOINABLE) ==
+              0 &&
+          mysql_thread_create(key_thread_duckdb_reader,
+                              &reader.m_refresh_thread, &attr,
+                              refresh_worker_main, nullptr) == 0;
+      my_thread_attr_destroy(&attr);
+    }
+    if (!reader.m_refresh_thread_started)
+      DUCKDB_LOG_WARNING(
+          "binlog reader: cannot start the refresh worker; copies changed by "
+          "DDL stay 'refreshing' until the next start");
+  }
+  // DWL#11 11h: the committer. Without it every batch is refused (an
+  // error state), never committed out of order.
+  {
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_stop_committer = false;
+    reader.m_inflight_busy = false;
+    reader.m_commit_failed = false;
+    reader.m_commit_error.clear();
+    // DWL#11 11f: nothing read yet (the rows per table keep counting).
+    reader.m_filling_tables.clear();
+    reader.m_inflight_tables.clear();
+  }
+  {
+    my_thread_attr_t attr;
+    if (my_thread_attr_init(&attr) == 0) {
+      reader.m_committer_started =
+          my_thread_attr_setstacksize(&attr, reader.m_stack_size) == 0 &&
+          my_thread_attr_setdetachstate(&attr, MY_THREAD_CREATE_JOINABLE) ==
+              0 &&
+          mysql_thread_create(key_thread_duckdb_reader,
+                              &reader.m_committer_thread, &attr,
+                              committer_main, nullptr) == 0;
+      my_thread_attr_destroy(&attr);
+    }
+    if (!reader.m_committer_started) {
+      std::lock_guard<std::mutex> lk(reader.m_mutex);
+      reader.m_commit_failed = true;
+      reader.m_commit_error = "cannot start the committer thread";
+    }
+  }
   // An exception must not leave the thread: std::terminate would stop mysqld.
   // An open large transaction holds apply_mutex: we roll it back before
   // waiting in error state, or every unload would wait until the stop.
@@ -329,6 +381,32 @@ void *BinlogReader::thread_main(void *) {
     reader.fail_and_wait("internal error");
   }
   reader.abandon_large("reader stopped");
+  // The committer ends after the batch it holds (flush_on_stop() drained it
+  // on a normal stop).
+  if (reader.m_committer_started) {
+    {
+      std::lock_guard<std::mutex> lk(reader.m_mutex);
+      reader.m_stop_committer = true;
+      reader.m_commit_cv.notify_all();
+    }
+    my_thread_join(&reader.m_committer_thread, nullptr);
+    reader.m_committer_started = false;
+  }
+  // Stopped (duckdb_enable = OFF, shutdown): the server may purge again.
+  reader.release_binlog();
+  if (reader.m_refresh_thread_started) {
+    {
+      std::lock_guard<std::mutex> lk(reader.m_mutex);
+      reader.m_refresh_cv.notify_all();
+    }
+    my_thread_join(&reader.m_refresh_thread, nullptr);
+    reader.m_refresh_thread_started = false;
+  }
+  {
+    // What the worker did not run stays 'refreshing' in the lake.
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_refresh_queue.clear();
+  }
   // The lake cannot close while our connection is open.
   try {
     reader.m_con.reset();
@@ -363,6 +441,7 @@ bool BinlogReader::start(size_t stack_size, std::string *err) {
   m_stack_size = stack_size;
   m_committed = BinlogPos();
   m_position = BinlogPos();
+  m_read_at = BinlogPos();
   m_stop = false;
   m_state = "waiting for the binary log";
   const std::string expiry = expiry_warning();
@@ -393,6 +472,8 @@ void BinlogReader::stop() {
     if (!m_running) return;
     m_stop = true;
     m_cv.notify_all();
+    m_refresh_cv.notify_all();
+    m_commit_cv.notify_all();  // a committer waiting for DuckDB memory
   }
   my_thread_join(&m_thread, nullptr);
   std::lock_guard<std::mutex> lk(m_mutex);
@@ -465,11 +546,78 @@ void BinlogReader::notify_committed(const char *file, my_off_t pos) {
   }
 }
 
+// Lag: the oldest transaction committed in MySQL and not in DuckDB.
+BinlogReader::TableApply BinlogReader::table_apply(const std::string &db,
+                                                  const std::string &table,
+                                                  bool refreshing) {
+  TableApply ta;
+  const TableKey key{db, table};
+  std::lock_guard<std::mutex> lk(m_mutex);
+  if (auto it = m_table_rows.find(key); it != m_table_rows.end())
+    ta.applied_rows = it->second;
+  // Stopped or in error: unknown here; duckdb_apply_lag_seconds goes on.
+  if (!m_running || m_commit_failed || m_state.compare(0, 5, "error") == 0)
+    return ta;
+  const unsigned long long now = now_micros();
+  auto age = [now](unsigned long long since) {
+    return since != 0 && now > since
+               ? static_cast<double>(now - since) / 1e6
+               : 0.0;
+  };
+  if (refreshing) {
+    unsigned long long since = 0;
+    if (m_refresh_active.db == db && m_refresh_active.table == table)
+      since = m_refresh_active_since;
+    for (const RefreshJob &job : m_refresh_queue)
+      if (job.table.db == db && job.table.table == table &&
+          (since == 0 || (job.since != 0 && job.since < since)))
+        since = job.since;
+    if (since == 0) return ta;  // queued at the start: the DDL's time is lost
+    ta.lag_known = true;
+    ta.lag_seconds = age(since);
+    return ta;
+  }
+  ta.lag_known = true;
+  unsigned long long oldest = 0;
+  for (const auto *tables : {&m_inflight_tables, &m_filling_tables}) {
+    if (auto it = tables->find(key);
+        it != tables->end() && (oldest == 0 || it->second < oldest))
+      oldest = it->second;
+  }
+  double lag = age(oldest);
+  // Where the reader is: inside a pass m_read_at, at its start m_position.
+  const BinlogPos &read = m_position < m_read_at ? m_read_at : m_position;
+  if (read < m_committed) {
+    // Not read yet: its tables are unknown, it counts for every table. The
+    // oldest unread transaction committed after the one being read
+    // (m_read_time) and after the applier was last caught up.
+    const unsigned long long unread =
+        m_read_time > m_behind_since ? m_read_time : m_behind_since;
+    const double unread_lag = unread != 0 ? age(unread) : lag_locked();
+    if (unread_lag > lag) lag = unread_lag;
+  }
+  ta.lag_seconds = lag;
+  return ta;
+}
+
+double BinlogReader::lag_locked() const {
+  if (m_caught_up && !(m_position < m_committed)) return 0;
+  unsigned long long oldest = m_pending_since;
+  if (oldest == 0 && m_read_time > m_applied_time) oldest = m_read_time;
+  if (oldest == 0) oldest = m_behind_since;
+  const unsigned long long now = now_micros();
+  if (oldest != 0 && now > oldest)
+    return static_cast<double>(now - oldest) / 1e6;
+  return 0;
+}
+
 BinlogReader::Status BinlogReader::status() {
   std::lock_guard<std::mutex> lk(m_mutex);
   Status s;
   s.state = m_state;
-  s.position = m_position;
+  // The reading position: inside a pass, where reading has got to (the
+  // pass start m_position stays behind it until the pass ends).
+  s.position = m_position < m_read_at ? m_read_at : m_position;
   s.transactions = m_transactions;
   s.row_events = m_row_events;
   s.rows_decoded = m_rows_decoded;
@@ -480,6 +628,7 @@ BinlogReader::Status BinlogReader::status() {
   s.large_transactions = m_large_transactions;
   s.pieces = m_pieces;
   s.ddl_refreshes = m_ddl_refreshes;
+  s.ddl_in_place = m_ddl_in_place;
   s.ddl_renames = m_ddl_renames;
   s.ddl_failures = m_ddl_failures;
   s.ddl_deferred = m_ddl_deferred;
@@ -487,15 +636,22 @@ BinlogReader::Status BinlogReader::status() {
   s.purge_transactions = m_purge_transactions;
   s.applied = m_applied;
   s.applied_gtid = m_applied_gtid;
-  // Lag: the oldest transaction committed in MySQL and not in DuckDB.
-  if (!(m_caught_up && !(m_position < m_committed))) {
-    unsigned long long oldest = m_pending_since;
-    if (oldest == 0 && m_read_time > m_applied_time) oldest = m_read_time;
-    if (oldest == 0) oldest = m_behind_since;
-    const unsigned long long now = now_micros();
-    if (oldest != 0 && now > oldest)
-      s.lag_seconds = static_cast<double>(now - oldest) / 1e6;
-  }
+  s.lag_seconds = lag_locked();
+  s.time_read_us = m_time_read_us;
+  s.time_write_us = m_time_write_us;
+  s.time_commit_us = m_time_commit_us;
+  s.time_refresh_us = m_time_refresh_us;
+  s.last_batch = m_last_batch;
+  s.batch_scale = m_batch_scale;
+  s.batch_byte_closes = m_batch_byte_closes;
+  s.time_wait_commit_us = m_time_wait_commit_us;
+  s.batch_memory_max = m_batch_memory_max;
+  s.out_of_memory_retries = m_out_of_memory_retries;
+  s.refresh_queue =
+      m_refresh_queue.size() + (m_refresh_active.table.empty() ? 0 : 1);
+  if (!m_refresh_active.table.empty())
+    s.refreshing = m_refresh_active.db + "." + m_refresh_active.table;
+  s.time_refresh_worker_us = m_time_refresh_worker_us;
   auto starts = [this](const char *p) {
     return m_state.compare(0, strlen(p), p) == 0;
   };
@@ -506,6 +662,7 @@ BinlogReader::Status BinlogReader::status() {
                  : starts("committing")        ? 3
                  : starts("refreshing")        ? 4
                  : starts("error")             ? 5
+                 : starts("waiting for DuckDB memory") ? 7  // DWL#12
                                                : 6;
   s.memory_used = m_memory_used;
   s.temp_storage = m_temp_storage;
@@ -549,6 +706,7 @@ void BinlogReader::loop() {
   // We resume after the last committed batch; committed transactions are
   // never applied twice and uncommitted ones are read again.
   m_con = Lake::instance().connect(nullptr, &err);
+  if (m_con) queue_left_refreshes();
   bool failed_start =
       !m_con || read_applied_position(*m_con, &applied, &applied_gtid, &err) ||
       current_end(&end, &err);
@@ -589,6 +747,7 @@ void BinlogReader::loop() {
     }
   }
 
+  if (!failed_start) protect_binlog(start.file);
   std::unique_lock<std::mutex> lk(m_mutex);
   if (failed_start) {
     m_state = "error: " + err;
@@ -596,7 +755,10 @@ void BinlogReader::loop() {
     m_cv.wait(lk, [this] { return m_stop.load(); });
     return;
   }
+  m_reader_thread_id = std::this_thread::get_id();
+  m_filling_since = 0;
   m_position = start;
+  m_read_at = BinlogPos();
   m_applied = applied;
   m_applied_gtid = applied_gtid;
   m_batch = Batch();
@@ -619,8 +781,18 @@ void BinlogReader::loop() {
                                   : "applied position");
 
   while (!m_stop) {
+    if (m_commit_failed) {
+      // DWL#11 11h: the committer failed on the batch it was given.
+      m_state = "error: " + m_commit_error;
+      DUCKDB_LOG_ERROR("binlog applier stopped: %s", m_commit_error.c_str());
+      m_cv.wait(lk, [this] { return m_stop.load(); });
+      return;
+    }
     if (!(m_position < m_committed)) {
-      // Nothing new to read: we commit the pending batch when it is due.
+      // Nothing new to read: caught up, the configured batch limits again
+      // (DWL#11 11b).
+      m_batch_scale = 1;
+      // We commit the pending batch when it is due.
       if (m_batch.pending) {
         const auto deadline = batch_deadline();
         // wait_applied() asks for the pending batch now.
@@ -634,7 +806,7 @@ void BinlogReader::loop() {
         m_state = "committing";
         m_flush_requested = false;
         lk.unlock();
-        const bool failed = commit_pending(&err);
+        const bool failed = hand_over(&err);
         lk.lock();
         if (failed) {
           m_state = "error: " + err;
@@ -642,6 +814,16 @@ void BinlogReader::loop() {
           m_cv.wait(lk, [this] { return m_stop.load(); });
           return;
         }
+        continue;
+      }
+      // DWL#11 11h: "idle" means everything read is committed, the batch in
+      // flight too. The committer wakes us when it is done.
+      if (m_inflight_busy) {
+        m_state = "committing";
+        m_cv.wait(lk, [this] {
+          return !m_inflight_busy || m_stop.load() ||
+                 m_position < m_committed;
+        });
         continue;
       }
       m_state = "idle";
@@ -680,7 +862,21 @@ void BinlogReader::loop() {
     bool gap = false;
     std::string next;
     BinlogPos resume;
+    // Reading time: the pass minus what the reader spent on anything else
+    // (pieces, its own refreshes, waiting for the committer: DWL#11 11h);
+    // each batch handed over inside the pass adds what was read up to it.
+    {
+      std::lock_guard<std::mutex> g(m_mutex);
+      m_in_pass = true;
+      m_read_mark = std::chrono::steady_clock::now();
+      m_inner_mark = m_reader_busy_us;
+    }
     bool failed = read_file(from, end, &reached, &eof, &err);
+    {
+      std::lock_guard<std::mutex> g(m_mutex);
+      fold_read_time_locked();
+      m_in_pass = false;
+    }
     if (failed) {
       // Purged before (or while) we read it?
       const std::vector<std::string> files = binlog_files();
@@ -702,11 +898,44 @@ void BinlogReader::loop() {
                             resume, &err);
       }
     }
+    // DWL#12 step 6b: a large transaction that ran DuckDB out of memory is
+    // read again instead of stopping the applier, as a batch commit is
+    // retried (step 3). A failed piece or COMMIT has already closed the
+    // DuckDB transaction: we test the transaction, not m_large.open().
+    const bool large_oom =
+        failed && m_trx.in_pieces && is_out_of_memory_error(err);
+    const std::string large_gtid = m_trx.gtid;
     // A large transaction cut by an error or a gap is never complete: we roll
     // back what it wrote (outside m_mutex: it runs DuckDB).
     if (failed || gap) abandon_large(failed ? "reader error" : "binlog gap");
 
     lk.lock();
+    if (large_oom && !m_stop) {
+      // Its pieces are rolled back and the batch before it was committed
+      // first: the applied position is its start, so nothing is applied
+      // twice. We wait (1, 2, 4, 8, 16, then every 30 s) and read it again.
+      const unsigned attempt = ++m_large_oom_attempt;
+      const unsigned wait_s = attempt <= 5 ? 1U << (attempt - 1) : 30;
+      const std::string first = err.substr(0, err.find('\n'));
+      m_out_of_memory_retries++;
+      m_state = "waiting for DuckDB memory (retry " + std::to_string(attempt) +
+                " in " + std::to_string(wait_s) + " s): large transaction " +
+                large_gtid + ": " + first;
+      DUCKDB_LOG_WARNING(
+          "binlog applier: DuckDB out of memory applying the large transaction "
+          "%s (duckdb_memory_limit %llu MB): retry %u in %u s: %s",
+          large_gtid.c_str(), memory_limit_bytes() >> 20, attempt, wait_s,
+          first.c_str());
+      m_cv.wait_for(lk, std::chrono::seconds(wait_s),
+                    [this] { return m_stop.load(); });
+      m_trx = Trx();
+      m_table_map.clear();
+      m_table_info.clear();
+      m_position = m_applied;
+      m_batch = Batch();
+      m_batch.end = m_applied;
+      continue;
+    }
     if (failed) {
       m_state = "error: " + err;
       DUCKDB_LOG_ERROR("binlog reader stopped: %s", err.c_str());
@@ -854,8 +1083,8 @@ bool BinlogReader::handle_event(const unsigned char *data, const BinlogPos &at,
           (!Registry::instance().snapshot(ev.m_dbnam, ev.m_tblnam, &state) ||
            !state.usable()))
         return false;
-      TableInfo info;
-      if (table_info(ev, &info, err)) {
+      std::shared_ptr<const TableInfo> info;
+      if (cached_table_info(ev, &info, err)) {
         *err = ev.m_dbnam + "." + ev.m_tblnam + ": " + *err;
         return true;
       }
@@ -901,7 +1130,7 @@ bool BinlogReader::handle_event(const unsigned char *data, const BinlogPos &at,
             for (const TableName &t : targets) {
               TableState state;
               if (Registry::instance().snapshot(t.db, t.table, &state))
-                ddl_failed(t,
+                ddl_failed(*m_con, t,
                            "a change logged as a statement (binlog_format = "
                            "STATEMENT or MIXED in the writing session, GTID " +
                                m_trx.gtid +
@@ -938,6 +1167,46 @@ bool BinlogReader::handle_event(const unsigned char *data, const BinlogPos &at,
 // Builds the column description of a loaded table from its Table_map event.
 // binlog_row_metadata=FULL gives column names, signedness, charsets and the
 // primary key.
+bool BinlogReader::cached_table_info(const bev::Table_map_event &ev,
+                                     std::shared_ptr<const TableInfo> *info,
+                                     std::string *err) {
+  std::string signature;
+  signature.reserve(ev.m_dbnam.size() + ev.m_tblnam.size() + 2 +
+                    sizeof(ev.m_colcnt) + ev.m_colcnt +
+                    ev.m_field_metadata_size + ev.m_optional_metadata_len);
+  signature.append(ev.m_dbnam).push_back('\0');
+  signature.append(ev.m_tblnam).push_back('\0');
+  signature.append(reinterpret_cast<const char *>(&ev.m_colcnt),
+                   sizeof(ev.m_colcnt));
+  signature.append(reinterpret_cast<const char *>(ev.m_coltype), ev.m_colcnt);
+  signature.append(reinterpret_cast<const char *>(ev.m_field_metadata),
+                   ev.m_field_metadata_size);
+  signature.append(reinterpret_cast<const char *>(ev.m_optional_metadata),
+                   ev.m_optional_metadata_len);
+  CachedTableMap &cached = m_table_cache[ev.m_table_id.id()];
+  if (cached.info == nullptr || cached.signature != signature) {
+    auto decoded = std::make_shared<TableInfo>();
+    if (table_info(ev, decoded.get(), err)) {
+      m_table_cache.erase(ev.m_table_id.id());
+      return true;
+    }
+    // Table ids change with every DDL and table cache eviction: the cache
+    // is bounded by starting over.
+    if (m_table_cache.size() > 4096) {
+      m_table_cache.clear();
+      CachedTableMap &fresh = m_table_cache[ev.m_table_id.id()];
+      fresh.signature = std::move(signature);
+      fresh.info = std::move(decoded);
+      *info = fresh.info;
+      return false;
+    }
+    cached.signature = std::move(signature);
+    cached.info = std::move(decoded);
+  }
+  *info = cached.info;
+  return false;
+}
+
 bool BinlogReader::table_info(const bev::Table_map_event &ev, TableInfo *info,
                               std::string *err) {
   info->db = ev.m_dbnam;
@@ -1024,7 +1293,7 @@ bool BinlogReader::handle_rows(const char *buf,
   if (!ev.header()->get_is_valid()) return invalid_event("rows", at, err);
   const auto info_it = m_table_info.find(ev.table_id());
   if (info_it == m_table_info.end()) return false;  // not a loaded table
-  const TableInfo &info = info_it->second;
+  const TableInfo &info = *info_it->second;
   if (info.db == kRequestsDb && info.table == kRequestsTable) {
     // A replicated history request: applied when its transaction ends. Only
     // new rows are requests (deleting old ones is housekeeping).
@@ -1056,7 +1325,7 @@ bool BinlogReader::handle_rows(const char *buf,
     // PARTIAL_JSON in the writing session): the copy cannot rebuild the
     // value. That copy becomes stale (as after a failed refresh); the
     // applier goes on with the other tables.
-    ddl_failed(TableName{info.db, info.table},
+    ddl_failed(*m_con, TableName{info.db, info.table},
                "partial JSON update in the binary log "
                "(binlog_row_value_options = PARTIAL_JSON); keep "
                "binlog_row_value_options empty for tables with a DuckDB copy");
@@ -1078,7 +1347,7 @@ bool BinlogReader::handle_rows(const char *buf,
     const bool needs_after = ev.type() != bev::DELETE_ROWS_EVENT;
     if ((needs_before && !complete(ev.before_columns())) ||
         (needs_after && !complete(ev.after_columns()))) {
-      ddl_failed(TableName{info.db, info.table},
+      ddl_failed(*m_con, TableName{info.db, info.table},
                  "partial row image in the binary log (binlog_row_image = "
                  "MINIMAL or NOBLOB in the writing session, GTID " +
                      m_trx.gtid +
@@ -1091,7 +1360,8 @@ bool BinlogReader::handle_rows(const char *buf,
   auto changes_it = m_trx.changes.find(key);
   if (changes_it == m_trx.changes.end())
     changes_it = m_trx.changes
-                     .emplace(key, BatchTable(info, state.retain_history,
+                     .emplace(key, BatchTable(info_it->second,
+                                              state.retain_history,
                                               state.load_position))
                      .first;
   TableChanges &changes = changes_it->second.changes;
@@ -1107,19 +1377,30 @@ bool BinlogReader::handle_rows(const char *buf,
   while (pos < end) {
     bool failed = false;
     switch (ev.type()) {
+      // DWL#12 step 6: each row's size counted before it is moved.
       case bev::WRITE_ROWS_EVENT:
-        failed = decode_row(info, ev.after_columns(), &pos, end, &after, err) ||
-                 changes.insert(after, err);
+        failed = decode_row(info, ev.after_columns(), &pos, end, &after, err);
+        if (!failed) {
+          m_trx.bytes += kChangeMemory + row_memory(after);
+          failed = changes.insert(std::move(after), err);
+        }
         break;
       case bev::DELETE_ROWS_EVENT:
         failed = decode_row(info, ev.before_columns(), &pos, end, &before, err);
-        if (!failed) changes.remove(before, m_trx.purge, m_trx.commit_time);
+        if (!failed) {
+          m_trx.bytes += kChangeMemory + row_memory(before);
+          changes.remove(before, m_trx.purge, m_trx.commit_time);
+        }
         break;
       case bev::UPDATE_ROWS_EVENT:
         failed =
             decode_row(info, ev.before_columns(), &pos, end, &before, err) ||
-            decode_row(info, ev.after_columns(), &pos, end, &after, err) ||
-            changes.update(before, after, err);
+            decode_row(info, ev.after_columns(), &pos, end, &after, err);
+        if (!failed) {
+          m_trx.bytes +=
+              kChangeMemory + row_memory(before) + row_memory(after);
+          failed = changes.update(before, std::move(after), err);
+        }
         break;
       default:
         *err = "unexpected rows event type";
@@ -1140,8 +1421,24 @@ bool BinlogReader::handle_rows(const char *buf,
     m_rows_decoded += decoded;
   }
   // A transaction larger than a batch is written in pieces of that size, so
-  // memory stays bounded (4c-2). We check after whole rows events.
+  // memory stays bounded (4c-2). We check after whole rows events. Since
+  // DWL#12 step 6 a piece also closes at duckdb_apply_batch_max_bytes.
+  const unsigned long long max_bytes = m_batch_max_bytes;
   if (m_trx.rows >= m_batch_max_rows) return write_piece(err);
+  // The count at decode never subtracts rows a later change of the same key
+  // replaced: past the cap we count again exactly (walking the changes) and
+  // write a piece within 10% of the cap, so the walk runs a few times per
+  // piece, not after every rows event.
+  if (max_bytes != 0 && m_trx.bytes >= max_bytes) {
+    m_trx.bytes = changes_memory(m_trx.changes);
+    if (m_trx.bytes >= max_bytes - max_bytes / 10) {
+      {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        m_batch_byte_closes++;
+      }
+      return write_piece(err);
+    }
+  }
   return false;
 }
 
@@ -1166,6 +1463,18 @@ std::string mysql_ident(const std::string &name) {
 // stale and the reader goes on: a DDL never stops the applier.
 bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
                               std::string *err) {
+  // A refresh of one of these tables still queued or running (DWL#11
+  // 11c-2) ends first: the statement applies to the copy it builds.
+  {
+    std::vector<TableName> tables;
+    for (const auto &[from, to] : ddl.renames) {
+      tables.push_back(from);
+      tables.push_back(to);
+    }
+    for (const TableName &t : ddl.refresh) tables.push_back(t);
+    for (const TableName &t : ddl.attribute_only) tables.push_back(t);
+    wait_refreshes(tables);
+  }
   // A copy loaded (or refreshed) after this statement already has its effect.
   auto concerned = [&at](const TableName &t) {
     TableState state;
@@ -1194,7 +1503,7 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
     Registry::instance().snapshot(from.db, from.table, &before);
     std::string e;
     if (rename_in_lake(*m_con, from.db, from.table, to.db, to.table, &e)) {
-      ddl_failed(from, "rename to " + to.db + "." + to.table + " failed: " + e);
+      ddl_failed(*m_con, from, "rename to " + to.db + "." + to.table + " failed: " + e);
       continue;
     }
     DUCKDB_LOG_INFO("binlog applier: DuckDB copy of %s.%s renamed to %s.%s",
@@ -1207,74 +1516,180 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
     // The rename a deferred refresh was waiting for: the table exists again,
     // under its new name. (Its new load position then skips any refresh of
     // the same name later in this statement.)
-    if (before.refresh_pending) refresh_copy(to, ColumnRenames());
+    if (before.refresh_pending) refresh_copy(to, ColumnRenames(), at);
   }
   for (const TableName &t : ddl.refresh) {
     // After a rename the target name is in the registry, with the old load
     // position: it is refreshed too.
-    if (to_refresh(t)) refresh_copy(t, ddl.column_renames);
+    if (to_refresh(t))
+      refresh_copy(t, ddl.column_renames, at, false,
+                   ddl.in_place_candidate ? &ddl.column_ops : nullptr);
   }
   // SECONDARY_ENGINE_ATTRIBUTE alone (DWL#8): the load applies a
   // history_undo_days change as metadata, a retain_history change as a
   // refresh.
   for (const TableName &t : ddl.attribute_only)
-    if (to_refresh(t)) refresh_copy(t, ColumnRenames(), true);
+    if (to_refresh(t)) refresh_copy(t, ColumnRenames(), at, true);
   std::lock_guard<std::mutex> lk(m_mutex);
   m_state = "reading";
   return false;
 }
 
-// Rebuilds the copy of t from InnoDB through an internal SECONDARY_LOAD. The
-// load finds the table by its current name. When the reader is behind, the
-// table may have been renamed (or dropped) since the statement: then it does
-// not exist (ER_NO_SUCH_TABLE), and the refresh waits for that RENAME, which
-// is later in the binary log (a DROP has already unloaded the copy).
+// Brings the copy of t in line with a DDL. Changes in place (DWL#11 11d) and
+// attribute updates run here, on the reader: they are short. A rebuild from
+// InnoDB goes to the refresh worker (DWL#11 11c-2) and the reader goes on with
+// the other tables: the table is marked 'refreshing' first (durable, so a
+// restart runs the refresh again), which makes the reader skip its row
+// events. That loses nothing: the internal SECONDARY_LOAD holds
+// MDL_SHARED_NO_WRITE from before its position P until its registry write,
+// so every change to the table is either before P (in the load) or after the
+// registry knows P (applied as usual).
 void BinlogReader::refresh_copy(const TableName &t,
                                 const ColumnRenames &ddl_renames,
-                                bool attribute_only) {
+                                const BinlogPos &at, bool attribute_only,
+                                const ColumnOps *in_place_ops) {
   TableState state;
   if (!Registry::instance().snapshot(t.db, t.table, &state)) return;
+  // Where the copy stopped being applied (DWL#11 11c-1): this statement, or
+  // the first DDL of a refresh that waited for a RENAME (with the names the
+  // table had since). A history copy keeps the rows purged after it.
+  RefreshFrom from;
+  if (state.refresh_pending) from = decode_refresh_from(state.pending_from);
+  // The same statement again (read again after a restart, its refresh
+  // recorded before the crash): its renames are already in the pending ones.
+  const bool same_statement = state.refresh_pending && !from.empty() &&
+                              from.file == at.file && from.pos == at.pos;
   // A refresh still waiting adds this statement's renames to its own.
   const ColumnRenames renames =
-      state.refresh_pending
-          ? compose_renames(decode_renames(state.pending_renames), ddl_renames)
-          : ddl_renames;
-  {
+      !state.refresh_pending ? ddl_renames
+      : same_statement
+          ? decode_renames(state.pending_renames)
+          : compose_renames(decode_renames(state.pending_renames), ddl_renames);
+  if (from.empty()) {
+    from.file = at.file;
+    from.pos = at.pos;
+    from.names = {t};
+  }
+  const bool in_place = in_place_ops != nullptr && !state.refresh_pending;
+  if (attribute_only) {
+    run_refresh(*m_con, m_session_attached, t, renames, from, true, nullptr,
+                false);
+    return;
+  }
+  // A change in place, if the copy allows it; otherwise a rebuild, queued.
+  if (in_place && !run_refresh(*m_con, m_session_attached, t, renames, from,
+                               false, in_place_ops, false))
+    return;
+  std::string e;
+  if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, from, &e,
+                                   true)) {
+    ddl_failed(*m_con, t, "cannot record the refresh after DDL: " + e);
+    return;
+  }
+  // Killed here, the refresh is recorded but not queued: the next start
+  // queues it (queue_left_refreshes()).
+  crash_point("duckdb_crash_refresh_queued");
+  std::lock_guard<std::mutex> lk(m_mutex);
+  m_refresh_queue.push_back(RefreshJob{t, renames, from, m_trx.local_time});
+  m_refresh_cv.notify_all();
+}
+
+// Rebuilds (or changes in place, or updates the attributes of) the copy of t
+// through an internal SECONDARY_LOAD. The load finds the table by its current
+// name. When the reader is behind, the table may have been renamed (or
+// dropped) since the statement: then it does not exist (ER_NO_SUCH_TABLE),
+// and the refresh waits for that RENAME, which is later in the binary log (a
+// DROP has already unloaded the copy).
+bool BinlogReader::run_refresh(Lake::Connection &con, bool attached,
+                               const TableName &t,
+                               const ColumnRenames &renames,
+                               const RefreshFrom &from, bool attribute_only,
+                               const ColumnOps *in_place_ops, bool on_worker) {
+  if (!on_worker) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_state = "refreshing " + t.db + "." + t.table;
   }
-  if (!m_session_attached) {
-    ddl_failed(t, "refresh after DDL failed: the reader cannot run internal "
-                  "statements (not attached to the session service)");
-    return;
+  if (!attached) {
+    ddl_failed(con, t,
+               "refresh after DDL failed: the applier cannot run internal "
+               "statements (not attached to the session service)");
+    return false;
+  }
+  // After a restart the applier may meet a DDL again whose refresh a crash
+  // interrupted, before the server accepts internal sessions (it is still
+  // starting): we wait for it instead of failing, which marked the copy
+  // stale (found by DWL#10 10a, crash_load). Stopped while waiting, the
+  // refresh is recorded as pending (on the worker it already is: state
+  // 'refreshing', run again at the next start).
+  while (!m_stop && !internal_statements_available())
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  if (m_stop) {
+    std::string pe;
+    if (!on_worker &&
+        mark_refresh_pending_in_lake(con, t.db, t.table, renames, from, &pe))
+      ddl_failed(con, t, "cannot record the deferred refresh: " + pe);
+    return false;
   }
   if (attribute_only)
-    request_attribute_update(t.db, t.table);
+    request_attribute_update(t.db, t.table, from);
+  else if (in_place_ops != nullptr)
+    // DWL#11 11d: the load changes the copy in place if it can; on the
+    // reader only in place (DWL#11 11c-2: a rebuild goes to the worker).
+    request_refresh(t.db, t.table, renames, from, *in_place_ops, !on_worker);
   else
-    request_refresh(t.db, t.table, renames);
+    request_refresh(t.db, t.table, renames, from);
   std::string e;
   unsigned sql_errno = 0;
+  const auto refresh_started = std::chrono::steady_clock::now();
   const bool failed = run_internal_statements(
       {"ALTER TABLE " + mysql_ident(t.db) + "." + mysql_ident(t.table) +
        " SECONDARY_LOAD"},
       &e, &sql_errno);
+  {
+    // The worker's time is apart: the reader's reading time is its pass
+    // minus the writes, commits and refreshes made inside it.
+    std::lock_guard<std::mutex> lk(m_mutex);
+    const unsigned long long refresh_us = elapsed_micros(refresh_started);
+    if (on_worker) {
+      m_time_refresh_worker_us += refresh_us;
+    } else {
+      m_time_refresh_us += refresh_us;
+      m_reader_busy_us += refresh_us;
+    }
+  }
   cancel_refresh(t.db, t.table);  // if the load did not consume it
   cancel_attribute_update(t.db, t.table);
+  if (!failed && rebuild_needed(t.db, t.table)) return true;
   if (!failed) {
+    const bool changed_in_place = took_in_place(t.db, t.table);
     DUCKDB_LOG_INFO("binlog applier: DuckDB copy of %s.%s %s after DDL",
                     t.db.c_str(), t.table.c_str(),
-                    attribute_only ? "updated (attributes)" : "refreshed");
+                    attribute_only     ? "updated (attributes)"
+                    : changed_in_place ? "changed in place"
+                                       : "refreshed");
     // An attribute-only update is not a refresh (nothing was rebuilt when
-    // only history_undo_days changed).
+    // only history_undo_days changed), nor is a change in place.
     std::lock_guard<std::mutex> lk(m_mutex);
-    if (!attribute_only) m_ddl_refreshes++;
-    return;
+    if (changed_in_place)
+      m_ddl_in_place++;
+    else if (!attribute_only)
+      m_ddl_refreshes++;
+    return false;
+  }
+  // Unloaded (or dropped) while its refresh was queued: nothing to do.
+  TableState now;
+  if (!Registry::instance().snapshot(t.db, t.table, &now)) {
+    DUCKDB_LOG_INFO(
+        "binlog applier: the DuckDB copy of %s.%s was unloaded before its "
+        "refresh after DDL ran",
+        t.db.c_str(), t.table.c_str());
+    return false;
   }
   if (sql_errno == ER_NO_SUCH_TABLE) {
     std::string pe;
-    if (mark_refresh_pending_in_lake(*m_con, t.db, t.table, renames, &pe)) {
-      ddl_failed(t, "cannot record the deferred refresh: " + pe);
-      return;
+    if (mark_refresh_pending_in_lake(con, t.db, t.table, renames, from, &pe)) {
+      ddl_failed(con, t, "cannot record the deferred refresh: " + pe);
+      return false;
     }
     DUCKDB_LOG_INFO(
         "binlog applier: %s.%s was renamed or dropped after the statement: "
@@ -1282,14 +1697,124 @@ void BinlogReader::refresh_copy(const TableName &t,
         t.db.c_str(), t.table.c_str());
     std::lock_guard<std::mutex> lk(m_mutex);
     m_ddl_deferred++;
-    return;
+    return false;
   }
-  ddl_failed(t, "refresh after DDL failed: " + e);
+  ddl_failed(con, t, "refresh after DDL failed: " + e);
+  return false;
 }
 
-void BinlogReader::ddl_failed(const TableName &t, const std::string &why) {
+// DWL#11 11c-2: the refresh worker runs the queued rebuilds one at a time,
+// with its own DuckDB connection and session-service attachment. Started and
+// stopped with the reader thread; a refresh not run when it stops stays
+// 'refreshing' in the lake and is queued again at the next start.
+void *BinlogReader::refresh_worker_main(void *) {
+  my_thread_init();
+  BinlogReader &reader = BinlogReader::instance();
+  const bool attached = !session_thread_attach();
+  std::string err;
+  std::unique_ptr<Lake::Connection> con =
+      Lake::instance().connect(nullptr, &err);
+  try {
+    std::unique_lock<std::mutex> lk(reader.m_mutex);
+    for (;;) {
+      reader.m_refresh_cv.wait(lk, [&reader] {
+        return reader.m_stop || !reader.m_refresh_queue.empty();
+      });
+      if (reader.m_stop) break;
+      RefreshJob job = reader.m_refresh_queue.front();
+      reader.m_refresh_queue.pop_front();
+      reader.m_refresh_active = job.table;
+      reader.m_refresh_active_since = job.since;
+      lk.unlock();
+      TableState state;
+      // Unloaded, dropped or marked stale meanwhile: nothing to refresh.
+      if (Registry::instance().snapshot(job.table.db, job.table.table,
+                                        &state) &&
+          state.refreshing) {
+        DBUG_EXECUTE_IF("duckdb_hold_refresh_worker", {
+          while (!reader.m_stop &&
+                 DBUG_EVALUATE_IF("duckdb_hold_refresh_worker", true, false))
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        });
+        if (!con)
+          reader.ddl_failed(*reader.m_con, job.table,
+                            "refresh after DDL failed: " + err);
+        else
+          reader.run_refresh(*con, attached, job.table, job.renames, job.from,
+                             false, nullptr, true);
+      }
+      lk.lock();
+      reader.m_refresh_active = TableName();
+      reader.m_refresh_active_since = 0;
+      reader.m_refresh_cv.notify_all();
+    }
+  } catch (...) {
+    DUCKDB_LOG_ERROR("binlog applier: the refresh worker stopped on an error");
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_refresh_active = TableName();
+    reader.m_refresh_cv.notify_all();
+  }
+  try {
+    con.reset();
+  } catch (...) {
+  }
+  session_thread_end(attached);
+  my_thread_exit(nullptr);
+  return nullptr;
+}
+
+bool BinlogReader::refresh_busy_locked(const TableName &t) const {
+  if (m_refresh_active.db == t.db && m_refresh_active.table == t.table)
+    return true;
+  for (const RefreshJob &j : m_refresh_queue)
+    if (j.table.db == t.db && j.table.table == t.table) return true;
+  return false;
+}
+
+void BinlogReader::wait_refreshes(const std::vector<TableName> &tables) {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  m_refresh_cv.wait(lk, [&] {
+    if (m_stop) return true;
+    for (const TableName &t : tables)
+      if (refresh_busy_locked(t)) return false;
+    return true;
+  });
+}
+
+void BinlogReader::queue_left_refreshes() {
+  std::lock_guard<std::mutex> lk(m_mutex);
+  for (const auto &[db, table] : Registry::instance().refreshing_tables()) {
+    TableState state;
+    if (!Registry::instance().snapshot(db, table, &state)) continue;
+    const TableName t{db, table};
+    if (refresh_busy_locked(t)) continue;
+    DUCKDB_LOG_INFO(
+        "binlog applier: the refresh after DDL of %s.%s was not finished at "
+        "the last stop: queued again",
+        db.c_str(), table.c_str());
+    m_refresh_queue.push_back(
+        RefreshJob{t, decode_renames(state.pending_renames),
+                   decode_refresh_from(state.pending_from)});
+  }
+  m_refresh_cv.notify_all();
+}
+
+void BinlogReader::wait_all_refreshes() {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  m_refresh_cv.wait(lk, [&] {
+    return m_stop || (m_refresh_queue.empty() && m_refresh_active.table.empty());
+  });
+}
+
+void BinlogReader::ddl_failed(Lake::Connection &con, const TableName &t,
+                              const std::string &why) {
   std::string e;
-  if (mark_stale_in_lake(*m_con, t.db, t.table, &e))
+  // On the reader, a batch in flight with changes read before the DDL is
+  // committed before the copy is marked stale (DWL#11 11h). Its error, if
+  // any, stops the applier at its next pass.
+  if (std::this_thread::get_id() == m_reader_thread_id) (void)drain(&e);
+  e.clear();
+  if (mark_stale_in_lake(con, t.db, t.table, &e))
     DUCKDB_LOG_WARNING("binlog applier: cannot record %s.%s as stale: %s",
                        t.db.c_str(), t.table.c_str(), e.c_str());
   DUCKDB_LOG_ERROR(
@@ -1328,6 +1853,175 @@ bool BinlogReader::handle_payload(const char *buf,
   return false;
 }
 
+bool BinlogReader::purged_rows(const BinlogPos &from, const BinlogPos &to,
+                               const std::vector<TableName> &names,
+                               std::vector<PurgedRows> *out, std::string *err) {
+  if (from.empty() || !(from < to)) return false;
+  const auto start = std::chrono::steady_clock::now();
+  bool purge = false;
+  uint64_t commit_time = 0;
+  std::map<unsigned long long, TableInfo> tables;  // Table_map id -> info
+  const TableInfo *grouped = nullptr;  // the info of out->back()
+  auto wanted = [&names](const std::string &db, const std::string &table) {
+    return std::any_of(names.begin(), names.end(), [&](const TableName &t) {
+      return t.db == db && t.table == table;
+    });
+  };
+  // One event; a compressed transaction payload calls it for its events.
+  std::function<bool(const unsigned char *, const BinlogPos &,
+                     const bev::Format_description_event &)>
+      event = [&](const unsigned char *data, const BinlogPos &at,
+                  const bev::Format_description_event &fde) -> bool {
+    const char *buf = reinterpret_cast<const char *>(data);
+    if (fde.footer()->checksum_alg == bev::BINLOG_CHECKSUM_ALG_UNDEF) {
+      *err = "format description of " + at.file + " not read before its events";
+      return true;
+    }
+    switch (static_cast<bev::Log_event_type>(data[EVENT_TYPE_OFFSET])) {
+      case bev::GTID_LOG_EVENT:
+      case bev::GTID_TAGGED_LOG_EVENT: {
+        bev::Gtid_event ev(buf, &fde);
+        if (!ev.header()->get_is_valid()) return invalid_event("GTID", at, err);
+        purge = ev.get_tsid().get_tag().to_string() == kAvoidPurgeTag;
+        // As the reader: 0 is never an archive time.
+        commit_time = ev.original_commit_timestamp != 0
+                          ? ev.original_commit_timestamp
+                          : now_micros();
+        tables.clear();
+        grouped = nullptr;
+        return false;
+      }
+      case bev::TABLE_MAP_EVENT: {
+        if (!purge) return false;
+        bev::Table_map_event ev(buf, &fde);
+        if (!ev.header()->get_is_valid())
+          return invalid_event("Table_map", at, err);
+        if (!wanted(ev.m_dbnam, ev.m_tblnam)) return false;
+        TableInfo info;
+        if (table_info(ev, &info, err)) {
+          *err = ev.m_dbnam + "." + ev.m_tblnam + ": " + *err;
+          return true;
+        }
+        tables[ev.m_table_id.id()] = std::move(info);
+        grouped = nullptr;
+        return false;
+      }
+      case bev::DELETE_ROWS_EVENT: {
+        if (!purge || tables.empty()) return false;
+        RowsEventHeader ev(buf, &fde);
+        if (!ev.header()->get_is_valid())
+          return invalid_event("Delete_rows", at, err);
+        auto it = tables.find(ev.table_id());
+        if (it == tables.end()) return false;
+        const TableInfo &info = it->second;
+        const std::vector<uint8_t> &bits = ev.before_columns();
+        for (size_t i = 0; i < info.columns.size(); i++)
+          if (i / 8 >= bits.size() || ((bits[i / 8] >> (i % 8)) & 1) == 0) {
+            *err = "partial row image in a purge of " + info.db + "." +
+                   info.table + " before " + at.file + ":" +
+                   std::to_string(at.pos);
+            return true;
+          }
+        if (grouped != &info) {
+          out->push_back(PurgedRows{info, {}});
+          grouped = &info;
+        }
+        const std::vector<uint8_t> &rows = ev.rows();
+        const unsigned char *pos = rows.data();
+        // The event library appends one zero byte after the row data.
+        const unsigned char *end = pos + (rows.empty() ? 0 : rows.size() - 1);
+        while (pos < end) {
+          Row before;
+          if (decode_row(info, bits, &pos, end, &before, err)) return true;
+          out->back().rows.push_back(ArchivedRow{std::move(before), commit_time});
+        }
+        return false;
+      }
+      case bev::TRANSACTION_PAYLOAD_EVENT: {
+        bev::Transaction_payload_event tpe(buf, &fde);
+        if (!tpe.header()->get_is_valid())
+          return invalid_event("Transaction_payload", at, err);
+        bev::Format_description_event inner_fde(fde);
+        inner_fde.footer()->checksum_alg = bev::BINLOG_CHECKSUM_ALG_OFF;
+        bev::compression::Payload_event_buffer_istream istream(tpe);
+        bev::compression::Payload_event_buffer_istream::Buffer_ptr_t inner;
+        while (istream >> inner)
+          if (event(inner->data(), at, inner_fde)) return true;
+        if (istream.has_error()) {
+          *err = "cannot decompress the transaction payload before " +
+                 at.file + ":" + std::to_string(at.pos) + ": " +
+                 istream.get_error_str();
+          return true;
+        }
+        return false;
+      }
+      default:
+        return false;
+    }
+  };
+
+  // The files from `from` to `to`, as the reader walks them (read_file()).
+  BinlogPos at = from;
+  while (true) {
+    Binlog_file_reader reader(true /* verify checksums */);
+    if (reader.open(binlog_full_path(at.file).c_str(), at.pos)) {
+      *err = "cannot open binary log " + at.file + ": " +
+             reader.get_error_str();
+      return true;
+    }
+    const bool last = at.file == to.file;
+    while (!(last && reader.position() >= to.pos)) {
+      unsigned char *data = nullptr;
+      unsigned int length = 0;
+      if (reader.read_event_data(&data, &length)) {
+        if (!last && reader.get_error_type() == Binlog_read_error::READ_EOF)
+          break;
+        *err = "cannot read binary log " + at.file + ": " +
+               reader.get_error_str();
+        return true;
+      }
+      const BinlogPos here{at.file, reader.position()};
+      if (data[EVENT_TYPE_OFFSET] == bev::FORMAT_DESCRIPTION_EVENT) {
+        bev::Format_description_event fde(reinterpret_cast<const char *>(data),
+                                          &reader.format_description_event());
+        const bool valid = fde.header()->get_is_valid();
+        if (valid) reader.set_format_description_event(fde);
+        reader.allocator()->deallocate(data);
+        if (!valid) return invalid_event("Format_description", here, err);
+        continue;
+      }
+      const bool failed = event(data, here, reader.format_description_event());
+      reader.allocator()->deallocate(data);
+      if (failed) return true;
+    }
+    if (last) break;
+    const std::vector<std::string> files = binlog_files();
+    std::string next;
+    if (!file_after(files, at.file, &next)) {
+      *err = "no binary log after " + at.file + " in the binary log index";
+      return true;
+    }
+    if (binlog_sequence(next) != binlog_sequence(at.file) + 1) {
+      *err = "binary logs after " + at.file + " were purged";
+      return true;
+    }
+    at = BinlogPos{next, 0};
+  }
+  size_t rows = 0;
+  for (const PurgedRows &p : *out) rows += p.rows.size();
+  if (rows > 0)
+    DUCKDB_LOG_INFO(
+      "binlog applier: %zu rows purged from %s.%s while its copy waited for "
+      "its refresh, read back from %s:%llu to %s:%llu in %.1f s",
+      rows, names.empty() ? "" : names.back().db.c_str(),
+      names.empty() ? "" : names.back().table.c_str(), from.file.c_str(),
+      static_cast<unsigned long long>(from.pos), to.file.c_str(),
+      static_cast<unsigned long long>(to.pos),
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count());
+  return false;
+}
+
 bool BinlogReader::invalid_event(const char *what, const BinlogPos &at,
                                  std::string *err) {
   *err = std::string("invalid ") + what + " event before " + at.file + ":" +
@@ -1346,7 +2040,9 @@ unsigned long long BinlogReader::count_changes(const TableBatches &changes) {
       lines++;
       DUCKDB_LOG_INFO("duckdb apply: %s %s.%s key=%s %s", m_trx.gtid.c_str(),
                       table.first.first.c_str(), table.first.second.c_str(),
-                      key.first.c_str(), key.second.to_string().c_str());
+                      table.second.changes.readable_key(key.second.key_row)
+                          .c_str(),
+                      key.second.to_string().c_str());
     }
   }
   return n;
@@ -1357,6 +2053,7 @@ bool BinlogReader::write_piece(std::string *err) {
     // Batches end at transaction boundaries: the batch before this
     // transaction is committed on its own first.
     if (commit_pending(err) || m_large.begin(*m_con, err)) return true;
+    m_trx.in_pieces = true;
     {
       std::lock_guard<std::mutex> lk(m_mutex);
       m_large_transactions++;
@@ -1367,11 +2064,26 @@ bool BinlogReader::write_piece(std::string *err) {
         m_trx.gtid.c_str(), m_batch_max_rows.load());
   }
   const unsigned long long changes = count_changes(m_trx.changes);
+  const auto piece_started = std::chrono::steady_clock::now();
   if (m_large.apply(*m_con, m_trx.changes, m_debug_log, err)) return true;
+  {
+    // Counted now, not at the final commit: the pieces are written during
+    // reading passes, whose reading time excludes them.
+    std::lock_guard<std::mutex> lk(m_mutex);
+    const unsigned long long piece_us = elapsed_micros(piece_started);
+    m_time_write_us += piece_us;
+    m_reader_busy_us += piece_us;
+    // DWL#11 11f: the batch before was drained; the tables of this
+    // transaction are pending since its commit.
+    for (const auto &[key, bt] : m_trx.changes)
+      m_filling_tables.emplace(key, m_trx.local_time);
+  }
+  crash_point("duckdb_crash_large_piece");
   // The next piece is collapsed on its own, relative to the rows written so
   // far in the DuckDB transaction.
   m_trx.changes.clear();
   m_trx.rows = 0;
+  m_trx.bytes = 0;
   std::lock_guard<std::mutex> lk(m_mutex);
   m_pieces++;
   m_changes += changes;
@@ -1382,30 +2094,46 @@ bool BinlogReader::commit_large(const BinlogPos &at, std::string *err) {
   const std::string gtid = m_trx.gtid.empty() ? m_batch.last_gtid : m_trx.gtid;
   const unsigned long long changes = count_changes(m_trx.changes);
   CommitStats stats;
-  if (m_large.apply(*m_con, m_trx.changes, m_debug_log, err) ||
-      m_large.commit(*m_con, at, gtid, &stats, err))
-    return true;
+  const auto last_piece_started = std::chrono::steady_clock::now();
+  if (m_large.apply(*m_con, m_trx.changes, m_debug_log, err)) return true;
+  // stats.write_us would count every piece again (write_piece() counted
+  // them): only the last piece is added below.
+  const unsigned long long last_piece_us = elapsed_micros(last_piece_started);
+  if (m_large.commit(*m_con, at, gtid, &stats, err)) return true;
+  const unsigned long long busy_us = elapsed_micros(last_piece_started);
   const unsigned long long written =
       stats.deleted + stats.archived + stats.inserted;
   {
     std::lock_guard<std::mutex> lk(m_mutex);
+    m_time_write_us += last_piece_us;
+    m_time_commit_us += stats.commit_us;
+    m_reader_busy_us += busy_us;
+    m_last_batch = "1," + std::to_string(written) + "," +
+                   std::to_string((stats.write_us + stats.commit_us) / 1000);
     m_transactions++;
     m_changes += changes;
     m_last_gtid = m_trx.gtid;
     m_pieces++;
     m_batches++;
     m_rows_written += written;
+    for (const auto &[key, n] : stats.rows_per_table) m_table_rows[key] += n;
+    m_filling_tables.clear();
     m_archived_rows += stats.archived_rows;
     if (m_trx.purge) m_purge_transactions++;
+    m_read_at = at;
     m_applied = at;
     m_applied_gtid = gtid;
     m_applied_time = m_trx.local_time;
+    m_large_oom_attempt = 0;
+    // Drained before the first piece: nothing else is pending.
     m_pending_since = 0;
+    m_filling_since = 0;
     m_behind_since = 0;
   }
   DUCKDB_LOG_INFO("binlog applier: transaction %s applied in pieces, %llu rows "
                   "written",
                   m_trx.gtid.c_str(), written);
+  protect_binlog(at.file);
   // The batch was committed before the first piece: it starts again here.
   m_batch.end = at;
   m_batch.last_gtid = gtid;
@@ -1484,6 +2212,10 @@ bool BinlogReader::apply_requests(const BinlogPos &at, std::string *err) {
     return true;
   }
   if (commit_pending(err)) return true;
+  // A request on a copy being refreshed would find it not usable (DWL#11
+  // 11c-2): requests are rare, we wait for every refresh to end.
+  wait_all_refreshes();
+  const auto requests_started = std::chrono::steady_clock::now();
   // MTR: holds the applier before a replicated request (the function's
   // wait timeout).
   DBUG_EXECUTE_IF("duckdb_hold_history_request", {
@@ -1510,13 +2242,17 @@ bool BinlogReader::apply_requests(const BinlogPos &at, std::string *err) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_transactions++;
     m_last_gtid = m_trx.gtid;
+    m_read_at = at;
     m_applied = at;
     if (!m_trx.gtid.empty()) m_applied_gtid = m_trx.gtid;
     m_applied_time =
         m_trx.local_time != 0 ? m_trx.local_time : now_micros();
     m_pending_since = 0;
+    m_filling_since = 0;
     m_behind_since = 0;
+    m_reader_busy_us += elapsed_micros(requests_started);
   }
+  protect_binlog(at.file);
   m_last_commit = std::chrono::steady_clock::now();
   m_trx = Trx();
   return false;
@@ -1531,6 +2267,7 @@ bool BinlogReader::end_transaction(bool commit, const BinlogPos &at,
   }
   if (!m_trx.requests.empty()) return apply_requests(at, err);
   if (m_large.open()) return commit_large(at, err);
+  std::vector<TableKey> added;
   if (m_trx.relevant) {
     const unsigned long long changes = count_changes(m_trx.changes);
     {
@@ -1543,7 +2280,28 @@ bool BinlogReader::end_transaction(bool commit, const BinlogPos &at,
     // A table loaded again since its changes in the batch: those changes
     // belong to the old copy, so we commit (and skip) them first.
     if (m_batch.reloaded(m_trx.changes) && commit_pending(err)) return true;
-    if (m_batch.add(std::move(m_trx.changes), err)) return true;
+    // DWL#12 step 6: the batch is handed over before this transaction would
+    // take it past duckdb_apply_batch_max_bytes, so a batch stays within the
+    // cap (a transaction above it came in pieces).
+    const unsigned long long max_bytes = m_batch_max_bytes;
+    // The counts only grow (collapsed changes are not subtracted): past the
+    // cap we count both again exactly, so a batch of repeatedly changed rows
+    // is not closed early, and close it within 10% of the cap, so the walk
+    // runs a few times per batch, not at every transaction.
+    if (max_bytes != 0 && m_batch.transactions > 0 &&
+        m_batch.bytes + m_trx.bytes > max_bytes) {
+      m_batch.bytes = changes_memory(m_batch.tables);
+      m_trx.bytes = changes_memory(m_trx.changes);
+      if (m_batch.bytes + m_trx.bytes > max_bytes - max_bytes / 10) {
+        {
+          std::lock_guard<std::mutex> lk(m_mutex);
+          m_batch_byte_closes++;
+        }
+        if (hand_over(err)) return true;
+      }
+    }
+    if (m_batch.add(std::move(m_trx.changes), err, &added)) return true;
+    m_batch.bytes += m_trx.bytes;
   }
   // Every committed transaction moves the position, relevant or not.
   m_batch.end = at;
@@ -1553,11 +2311,25 @@ bool BinlogReader::end_transaction(bool commit, const BinlogPos &at,
     std::lock_guard<std::mutex> lk(m_mutex);
     const unsigned long long t =
         m_trx.local_time != 0 ? m_trx.local_time : now_micros();
+    // With a batch in flight, m_pending_since stays its oldest transaction
+    // until the committer is done; m_filling_since is this batch's.
     if (m_pending_since == 0) m_pending_since = t;
+    if (m_filling_since == 0) m_filling_since = t;
+    // DWL#11 11f: only tables new to the batch, once per batch.
+    for (TableKey &key : added) m_filling_tables.emplace(std::move(key), t);
     m_batch_last_time = t;
+    m_read_at = at;
   }
   m_trx = Trx();
-  return maybe_commit(false, err);
+  const bool failed = maybe_commit(false, err);
+  // Tests: hold the reader inside its pass, after this transaction (and its
+  // batch, when it was committed).
+  DBUG_EXECUTE_IF("duckdb_hold_reader_after_trx", {
+    while (!m_stop && DBUG_EVALUATE_IF("duckdb_hold_reader_after_trx", true,
+                                       false))
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  });
+  return failed;
 }
 
 std::chrono::steady_clock::time_point BinlogReader::batch_deadline() const {
@@ -1566,16 +2338,59 @@ std::chrono::steady_clock::time_point BinlogReader::batch_deadline() const {
   return m_last_commit + kPositionCommitInterval;
 }
 
+bool BinlogReader::behind() {
+  std::lock_guard<std::mutex> lk(m_mutex);
+  return m_read_at < m_committed;
+}
+
+// DWL#11 11b: caught up, a batch closes at duckdb_apply_batch_max_trx /
+// _rows or after _delay_ms, as configured. Behind (more committed binary log
+// than read), the delay would close batches long before their size (on
+// thebeast, 2026-12-14: 4,768 transactions against a limit of 50,000), and
+// every batch pays a DuckDB commit: we close on size only, and the size
+// limits double after each batch, up to kMaxBatchScale times the configured
+// ones. A batch stays open at most kMaxBatchScale times the delay, so DuckDB
+// still moves on when the backlog grows slowly. Caught up again, the
+// configured limits come back.
 bool BinlogReader::maybe_commit(bool force, std::string *err) {
   if (!m_batch.pending) return false;
-  if (!force && m_batch.transactions < m_batch_max_trx &&
-      m_batch.rows < m_batch_max_rows &&
-      std::chrono::steady_clock::now() < batch_deadline())
+  if (force) return commit_pending(err);
+  const unsigned scale = m_batch_scale;
+  const bool full = m_batch.transactions >= m_batch_max_trx * scale ||
+                    m_batch.rows >= m_batch_max_rows * scale;
+  const auto now = std::chrono::steady_clock::now();
+  if (!full && now < batch_deadline()) return false;
+  const bool is_behind = behind();
+  if (!full && is_behind && m_batch.transactions > 0 &&
+      now < m_batch.first + std::chrono::milliseconds(m_batch_max_delay_ms *
+                                                      kMaxBatchScale))
     return false;
-  return commit_pending(err);
+  if (hand_over(err)) return true;
+  if (!is_behind)
+    m_batch_scale = 1;
+  else if (full && scale < kMaxBatchScale)
+    m_batch_scale = scale * 2;
+  return false;
+}
+
+void BinlogReader::fold_read_time_locked() {
+  if (!m_in_pass) return;
+  const auto now = std::chrono::steady_clock::now();
+  const unsigned long long pass_us = static_cast<unsigned long long>(
+      std::chrono::duration_cast<std::chrono::microseconds>(now - m_read_mark)
+          .count());
+  const unsigned long long inner_now = m_reader_busy_us;
+  const unsigned long long inner = inner_now - m_inner_mark;
+  if (pass_us > inner) m_time_read_us += pass_us - inner;
+  m_read_mark = now;
+  m_inner_mark = inner_now;
 }
 
 bool BinlogReader::commit_pending(std::string *err) {
+  return hand_over(err) || drain(err);
+}
+
+bool BinlogReader::hand_over(std::string *err) {
   if (!m_batch.pending) return false;
   // Settings SECONDARY_LOAD required that are dynamic: changed later, the
   // guarantees they give stop holding, so the applier stops with the
@@ -1607,23 +2422,231 @@ bool BinlogReader::commit_pending(std::string *err) {
             sync_binlog_period);
     }
   }
-  CommitStats stats;
-  if (commit_batch(*m_con, m_batch, m_debug_log, &stats, err)) return true;
+  // One batch in flight: the previous one must be committed first.
+  if (drain(err)) return true;
+  const BinlogPos end = m_batch.end;
+  const std::string last_gtid = m_batch.last_gtid;
   {
     std::lock_guard<std::mutex> lk(m_mutex);
-    if (m_batch.transactions > 0) m_batches++;
-    m_rows_written += stats.deleted + stats.archived + stats.inserted;
-    m_archived_rows += stats.archived_rows;
-    m_applied = m_batch.end;
-    m_applied_gtid = m_batch.last_gtid;
-    m_applied_time = m_batch_last_time;
-    m_pending_since = 0;
-    m_behind_since = 0;
+    m_inflight = std::move(m_batch);
+    m_inflight_last_time = m_batch_last_time;
+    m_inflight_busy = true;
+    m_inflight_tables = std::move(m_filling_tables);
+    m_filling_tables.clear();
+    // What reading the next batch has added so far counts as reading.
+    fold_read_time_locked();
+    m_filling_since = 0;
+    m_commit_cv.notify_all();
   }
-  m_batch.clear();
+  // The next batch starts where this one ends (Batch::clear() keeps them).
+  m_batch = Batch();
+  m_batch.end = end;
+  m_batch.last_gtid = last_gtid;
   m_last_commit = std::chrono::steady_clock::now();
   sample_memory();
   return false;
+}
+bool BinlogReader::drain(std::string *err) {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  if (m_inflight_busy) {
+    const auto started = std::chrono::steady_clock::now();
+    m_commit_cv.wait(lk, [this] { return !m_inflight_busy; });
+    const unsigned long long waited = elapsed_micros(started);
+    m_time_wait_commit_us += waited;
+    m_reader_busy_us += waited;
+  }
+  if (m_commit_failed) {
+    *err = m_commit_error;
+    return true;
+  }
+  return false;
+}
+
+void *BinlogReader::committer_main(void *) {
+  my_thread_init();
+  BinlogReader &reader = BinlogReader::instance();
+  try {
+    reader.committer_loop();
+  } catch (...) {
+    std::lock_guard<std::mutex> lk(reader.m_mutex);
+    reader.m_commit_failed = true;
+    reader.m_commit_error = "internal error in the committer";
+    reader.m_inflight_busy = false;
+    reader.m_commit_cv.notify_all();
+    reader.m_cv.notify_all();
+  }
+  my_thread_end();
+  my_thread_exit(nullptr);
+  return nullptr;
+}
+
+void BinlogReader::committer_loop() {
+  std::string err;
+  // Its own connection: the reader keeps its own for sampling, DDL and
+  // large transactions (it drains before writing anything itself).
+  std::unique_ptr<Lake::Connection> con =
+      Lake::instance().connect(nullptr, &err);
+  std::unique_lock<std::mutex> lk(m_mutex);
+  for (;;) {
+    m_commit_cv.wait(lk,
+                     [this] { return m_inflight_busy || m_stop_committer; });
+    if (!m_inflight_busy) break;
+    lk.unlock();
+    // MTR: holds a batch in flight while the reader reads the next one.
+    DBUG_EXECUTE_IF("duckdb_hold_committer", {
+      while (!m_stop &&
+             DBUG_EVALUATE_IF("duckdb_hold_committer", true, false))
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    });
+    const unsigned long long bytes = batch_memory(m_inflight);
+    CommitStats stats;
+    bool failed = false;
+    if (!con) {
+      failed = true;
+      err = "the committer has no DuckDB connection: " + err;
+    } else {
+      crash_point("duckdb_crash_batch_read");
+      // DWL#12 step 3: DuckDB out of memory (queries hold it) is not the
+      // batch's fault. The transaction was rolled back and the batch is
+      // unchanged, so we wait and commit it again: 1, 2, 4, 8, 16, then
+      // every 30 seconds, until it fits or the applier stops. Other errors
+      // stop the applier.
+      for (unsigned attempt = 1;; attempt++) {
+        stats = CommitStats();
+        failed = commit_batch(*con, m_inflight, m_debug_log, &stats, &err);
+        if (!failed || !is_out_of_memory_error(err)) break;
+        const unsigned wait_s = attempt <= 5 ? 1u << (attempt - 1) : 30u;
+        const std::string first = err.substr(0, err.find('\n'));
+        DUCKDB_LOG_WARNING(
+            "binlog applier: DuckDB out of memory committing a batch of %llu "
+            "transactions (duckdb_memory_limit %llu MB): retry %u in %u s: "
+            "%s",
+            static_cast<unsigned long long>(m_inflight.transactions),
+            memory_limit_bytes() >> 20, attempt, wait_s, first.c_str());
+        std::unique_lock<std::mutex> wl(m_mutex);
+        m_out_of_memory_retries++;
+        m_state = "waiting for DuckDB memory (retry " +
+                  std::to_string(attempt) + " in " + std::to_string(wait_s) +
+                  " s): " + first.substr(0, 200);
+        if (m_commit_cv.wait_for(wl, std::chrono::seconds(wait_s), [this] {
+              return m_stop.load() || m_stop_committer;
+            }))
+          break;  // stopping: the batch is read again at the next start
+        // The reader sets its own state again once the batch is committed.
+      }
+      if (!failed) crash_point("duckdb_crash_batch_committed");
+    }
+    if (!failed) protect_binlog(m_inflight.end.file);
+    lk.lock();
+    if (failed) {
+      m_commit_failed = true;
+      m_commit_error = err;
+    } else {
+      m_time_write_us += stats.write_us;
+      m_time_commit_us += stats.commit_us;
+      if (bytes > m_batch_memory_max) m_batch_memory_max = bytes;
+      // A commit of the applied position alone (transactions on tables
+      // without a copy, at most once a minute or when a query asks for it)
+      // is not a batch: neither counted nor shown as the last one. Its time
+      // stays in time_commit_us.
+      if (m_inflight.transactions > 0) {
+        m_last_batch =
+            std::to_string(m_inflight.transactions) + "," +
+            std::to_string(m_inflight.rows) + "," +
+            std::to_string((stats.write_us + stats.commit_us) / 1000);
+        m_batches++;
+      }
+      m_rows_written += stats.deleted + stats.archived + stats.inserted;
+      m_archived_rows += stats.archived_rows;
+      for (const auto &[key, n] : stats.rows_per_table)
+        m_table_rows[key] += n;
+      m_inflight_tables.clear();
+      m_applied = m_inflight.end;
+      m_applied_gtid = m_inflight.last_gtid;
+      m_applied_time = m_inflight_last_time;
+      // The oldest transaction not applied is now in the batch being filled.
+      m_pending_since = m_filling_since;
+      m_behind_since = 0;
+    }
+    // The rows are freed outside m_mutex; the reader may hand over the next
+    // batch as soon as we say we are done.
+    TableBatches done = std::move(m_inflight.tables);
+    m_inflight.clear();
+    m_inflight_busy = false;
+    m_commit_cv.notify_all();
+    m_cv.notify_all();
+    lk.unlock();
+    done.clear();
+    lk.lock();
+  }
+  lk.unlock();
+  con.reset();
+}
+
+unsigned long long BinlogReader::batch_memory(const Batch &batch) {
+  return changes_memory(batch.tables);
+}
+
+unsigned long long BinlogReader::changes_memory(const TableBatches &tables) {
+  // libstdc++ keeps strings of up to 15 bytes inside the object.
+  auto value_bytes = [](const Value &v) {
+    unsigned long long b = sizeof(Value);
+    if (v.s.capacity() > 15) b += v.s.capacity() + 1;
+    if (v.w.capacity() > 15) b += v.w.capacity() + 1;
+    return b;
+  };
+  auto row_bytes = [&value_bytes](const Row &row) {
+    unsigned long long b = (row.capacity() - row.size()) * sizeof(Value);
+    for (const Value &v : row) b += value_bytes(v);
+    return b;
+  };
+  unsigned long long bytes = 0;
+  for (const auto &[key, bt] : tables) {
+    for (const auto &[k, kc] : bt.changes.changes()) {
+      // Map node and bucket: about two pointers and the hash besides.
+      bytes += sizeof(KeyChange) + 32 + (k.capacity() > 15 ? k.capacity() : 0);
+      bytes += row_bytes(kc.key_row) + row_bytes(kc.live_row);
+      for (const ArchivedRow &a : kc.archived_rows)
+        bytes += sizeof(ArchivedRow) + row_bytes(a.row);
+    }
+  }
+  return bytes;
+}
+
+void BinlogReader::protect_binlog(const std::string &file) {
+  std::lock_guard<std::mutex> guard_lock(m_guard_mutex);
+  if (file.empty() || file == m_purge_guard_file) return;
+  char name[FN_REFLEN];
+  mysql_bin_log.make_log_name(name, file.c_str());
+  auto *guard = new Log_info();
+  // The name as the index holds it, which is what purge compares.
+  if (mysql_bin_log.find_log_pos(guard, name, /*need_lock_index=*/true) !=
+      0) {
+    // Already purged: the reader reports the gap when it gets there. The
+    // earlier file stays protected meanwhile.
+    delete guard;
+    return;
+  }
+  // No THD: the purge warning names thread 0.
+  guard->thread_id = 0;
+  // The new file first, then the old one released: never a moment without.
+  mysql_bin_log.register_log_info(guard);
+  Log_info *old = m_purge_guard;
+  m_purge_guard = guard;
+  m_purge_guard_file = file;
+  if (old != nullptr) {
+    mysql_bin_log.unregister_log_info(old);
+    delete old;
+  }
+}
+
+void BinlogReader::release_binlog() {
+  std::lock_guard<std::mutex> guard_lock(m_guard_mutex);
+  if (m_purge_guard == nullptr) return;
+  mysql_bin_log.unregister_log_info(m_purge_guard);
+  delete m_purge_guard;
+  m_purge_guard = nullptr;
+  m_purge_guard_file.clear();
 }
 
 void BinlogReader::sample_memory() {

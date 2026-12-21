@@ -26,6 +26,7 @@
 #include "sql/sql_class.h"
 #include "sql/sql_show.h"  // schema_table_store_record
 #include "sql/table.h"     // ST_FIELD_INFO, ST_SCHEMA_TABLE
+#include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_progress.h"
 #include "storage/duckdb/duckdb_registry.h"
@@ -47,7 +48,9 @@ enum Column {
   LOAD_GTID_SET,
   REFRESH_ROWS_DONE,
   REFRESH_ROWS_TOTAL,
-  HISTORY_UNDO_DAYS
+  HISTORY_UNDO_DAYS,
+  APPLY_LAG_SECONDS,
+  APPLIED_ROWS
 };
 
 ST_FIELD_INFO fields[] = {
@@ -72,6 +75,12 @@ ST_FIELD_INFO fields[] = {
      MY_I_S_MAYBE_NULL | MY_I_S_UNSIGNED, nullptr, 0},
     // DWL#8: days history requests on it can be undone (0: none).
     {"HISTORY_UNDO_DAYS", 11, MYSQL_TYPE_LONG, 0, MY_I_S_UNSIGNED, nullptr, 0},
+    // DWL#11 11f: age of the oldest change not yet in the copy (NULL:
+    // applier stopped or in error, stale, refresh queued at the start); rows
+    // written in it since the server started.
+    {"APPLY_LAG_SECONDS", 12, MYSQL_TYPE_DOUBLE, 0, MY_I_S_MAYBE_NULL, nullptr,
+     0},
+    {"APPLIED_ROWS", 21, MYSQL_TYPE_LONGLONG, 0, MY_I_S_UNSIGNED, nullptr, 0},
     {nullptr, 0, MYSQL_TYPE_NULL, 0, 0, nullptr, 0}};
 
 void store(TABLE *table, Column c, const std::string &s) {
@@ -105,8 +114,9 @@ int fill_rows(THD *thd, TABLE *table) {
     store(table, TABLE_SCHEMA, l.db);
     store(table, TABLE_NAME, l.table);
     LoadProgress p;
+    // Queued on the refresh worker (DWL#11 11c-2) or being refreshed.
     const bool refreshing =
-        load_progress(l.db, l.table, &p) && p.refresh;
+        l.state.refreshing || (load_progress(l.db, l.table, &p) && p.refresh);
     store(table, STATE,
           l.state.stale             ? "STALE"
           : refreshing              ? "REFRESHING"
@@ -140,6 +150,20 @@ int fill_rows(THD *thd, TABLE *table) {
     table->field[HISTORY_UNDO_DAYS]->set_notnull();
     table->field[HISTORY_UNDO_DAYS]->store(
         static_cast<longlong>(l.state.undo_days), true);
+    const BinlogReader::TableApply ta = BinlogReader::instance().table_apply(
+        l.db, l.table, refreshing || l.state.refresh_pending);
+    if (l.state.stale || !ta.lag_known) {
+      table->field[APPLY_LAG_SECONDS]->set_null();
+    } else {
+      table->field[APPLY_LAG_SECONDS]->set_notnull();
+      // Milliseconds are enough: as duckdb_apply_lag_seconds (%.3f).
+      table->field[APPLY_LAG_SECONDS]->store(
+          static_cast<double>(static_cast<long long>(ta.lag_seconds * 1000)) /
+          1000);
+    }
+    table->field[APPLIED_ROWS]->set_notnull();
+    table->field[APPLIED_ROWS]->store(
+        static_cast<longlong>(ta.applied_rows), true);
     if (schema_table_store_record(thd, table)) return 1;
   }
   return 0;

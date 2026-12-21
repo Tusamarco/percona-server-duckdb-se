@@ -1,0 +1,142 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#11 step 11d (2026-12-13): ADD / DROP / RENAME / MODIFY COLUMN change
+# the copy in place (ALTER TABLE in DuckDB) when the copy with the
+# statement's change equals the table: weight and ENUM index columns follow
+# their column, existing rows get the default, archived rows of a history
+# copy keep NULL. Everything else refreshes the copy as before: a type
+# change, NOT NULL, a default MySQL computes, a reader behind a later DDL.
+# Each case checked with duckdb_check_copy() and the counters
+# duckdb_apply_ddl_in_place / duckdb_apply_ddl_refreshes.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--let $pos_regex= / at [^ ]+:[0-9]+/ at <binlog position>/
+
+CREATE TABLE ip (id INT PRIMARY KEY, n INT, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci,
+  e ENUM('low', 'mid', 'high')) SECONDARY_ENGINE = duckdb;
+INSERT INTO ip VALUES (1, 10, 'Málaga', 'mid'), (2, NULL, 'paris', 'low'), (3, 30, NULL, NULL);
+ALTER TABLE ip SECONDARY_LOAD;
+
+--let $in_place0= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place', Value, 1)
+--let $refresh0= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+
+--echo # In place: ADD with a default (existing rows get it)
+ALTER TABLE ip ADD COLUMN c INT NOT NULL DEFAULT 7;
+INSERT INTO ip VALUES (4, 40, 'Köln', 'high', 8);
+--echo # a weighted string with a default, an ENUM with its index
+ALTER TABLE ip ADD COLUMN s2 VARCHAR(10) COLLATE utf8mb4_0900_ai_ci DEFAULT 'Ab';
+ALTER TABLE ip ADD COLUMN e2 ENUM('x', 'y') DEFAULT 'y', ADD COLUMN z INT,
+  ADD COLUMN l ENUM('été', 'ete2') CHARACTER SET latin1 DEFAULT 'été';
+INSERT INTO ip VALUES (5, 50, 'PARIS', 'low', 9, 'aB', 'x', 1, 'ete2');
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ip') AS result;
+--let $query= SELECT id, c, s2, e2, z FROM ip WHERE s2 = 'ab' ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT e2, l, COUNT(*) FROM ip GROUP BY e2, l ORDER BY e2, l
+--source ../include/duckdb_compare.inc
+
+--echo # In place: RENAME (with its weight column), CHANGE, MODIFY that keeps the type
+ALTER TABLE ip RENAME COLUMN s TO city;
+ALTER TABLE ip CHANGE COLUMN n amount INT;
+ALTER TABLE ip MODIFY amount INT DEFAULT 5 COMMENT 'kept';
+UPDATE ip SET city = 'lyon', amount = amount + 1 WHERE id = 2;
+--echo # DROP (with its index column), and in one statement with an ADD
+ALTER TABLE ip DROP COLUMN e;
+ALTER TABLE ip DROP COLUMN z, ADD COLUMN k CHAR(3) DEFAULT 'abc';
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ip') AS result;
+--let $query= SELECT id, city, amount, k FROM ip WHERE city LIKE 'P%' ORDER BY city, id
+--source ../include/duckdb_compare.inc
+
+--let $in_place1= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place', Value, 1)
+--let $refresh1= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+--disable_query_log
+--eval SELECT $in_place1 - $in_place0 AS changed_in_place, $refresh1 - $refresh0 AS refreshed
+--enable_query_log
+
+--echo # Refreshed: a type change, NULL to NOT NULL, defaults MySQL computes
+ALTER TABLE ip MODIFY amount BIGINT;
+UPDATE ip SET amount = 0 WHERE amount IS NULL;
+ALTER TABLE ip MODIFY amount BIGINT NOT NULL;
+ALTER TABLE ip ADD COLUMN ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+ALTER TABLE ip ADD COLUMN nd INT NOT NULL;
+ALTER TABLE ip ADD COLUMN g INT AS (amount + 1) STORED;
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ip') AS result;
+--let $in_place2= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place', Value, 1)
+--let $refresh2= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+--disable_query_log
+--eval SELECT $in_place2 - $in_place1 AS changed_in_place, $refresh2 - $refresh1 AS refreshed
+--enable_query_log
+
+--echo # A history copy: archived rows keep NULL in an added column, as a refresh gives them
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE ih (id INT PRIMARY KEY, v VARCHAR(10) COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO ih VALUES (1, 'a'), (2, 'b'), (3, 'c');
+ALTER TABLE ih SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM ih WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+ALTER TABLE ih ADD COLUMN c INT DEFAULT 3;
+ALTER TABLE ih RENAME COLUMN v TO w;
+INSERT INTO ih VALUES (4, 'D', 4);
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ih') AS result;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, w, c FROM ih ORDER BY id;
+SELECT COUNT(*) FROM ih WHERE w = 'd';
+SET SESSION duckdb_history_scope = LIVE, use_secondary_engine = ON;
+--let $in_place3= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place', Value, 1)
+--disable_query_log
+--eval SELECT $in_place3 - $in_place2 AS changed_in_place
+--enable_query_log
+
+--echo # The reader behind two ALTERs: the first finds the table changed again
+--echo # and refreshes, nothing stops
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO ip (id, amount, nd) VALUES (6, 60, 1);
+ALTER TABLE ip ADD COLUMN a1 INT DEFAULT 1;
+INSERT INTO ip (id, amount, nd, a1) VALUES (7, 70, 1, 2);
+ALTER TABLE ip ADD COLUMN a2 INT DEFAULT 2;
+INSERT INTO ip (id, amount, nd, a1, a2) VALUES (8, 80, 1, 3, 4);
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+--source ../include/wait_applier.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ip') AS result;
+--let $in_place4= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_in_place', Value, 1)
+--let $refresh4= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+--disable_query_log
+--eval SELECT $in_place4 = $in_place3 AS none_in_place, $refresh4 > $refresh2 AS refreshed
+--enable_query_log
+SELECT VARIABLE_VALUE AS reader_state FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE ip, ih;
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.ih';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--source ../include/cleanup.inc

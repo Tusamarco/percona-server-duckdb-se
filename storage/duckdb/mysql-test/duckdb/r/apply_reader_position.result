@@ -1,0 +1,21 @@
+CREATE TABLE rp (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO rp VALUES (1, 1);
+ALTER TABLE rp SECONDARY_LOAD;
+SET @saved_trx = @@GLOBAL.duckdb_apply_batch_max_trx;
+SET GLOBAL duckdb_apply_batch_max_trx = 1;
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO rp VALUES (2, 2);
+INSERT INTO rp VALUES (3, 3);
+# the reader applies the first insert, then is held inside its pass
+# reader position not behind the applied position
+# the reader goes on
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+SET GLOBAL duckdb_apply_batch_max_trx = @saved_trx;
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM rp ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+SET SESSION use_secondary_engine = ON;
+DROP TABLE rp;

@@ -1,0 +1,37 @@
+duckdb_apply_batch_max_bytes	0	68719476736	1073741824
+duckdb_apply_batch_max_delay_ms	10	60000	1000
+duckdb_apply_batch_max_rows	1000	100000000	100000
+duckdb_apply_batch_max_trx	1	1000000	1000
+duckdb_apply_debug_log	0	0	OFF
+duckdb_apply_gap_action	0	0	STOP
+duckdb_apply_start_position	0	0	
+duckdb_checkpoint_threshold	1048576	68719476736	268435456
+duckdb_data_path	0	0	
+duckdb_ddl_wait_refresh	0	0	ON
+duckdb_ddl_wait_refresh_timeout	0	31536000	0
+duckdb_decimal_overflow	0	0	FALLBACK
+duckdb_discard_stale_copy	0	0	
+duckdb_enable	0	0	ON
+duckdb_encryption	0	0	OFF
+duckdb_executor_stack_size	2097152	67108864	8388608
+duckdb_executor_threads	0	65536	0
+duckdb_grouped_spelling	0	0	ANY
+duckdb_history_check_only	0	0	OFF
+duckdb_history_request_wait_timeout	0	86400	300
+duckdb_history_scope	0	0	LIVE
+duckdb_history_undo	0	0	ON
+duckdb_history_undo_max_retention_days	1	3650	1
+duckdb_lane_history_size	0	1073741824	1048576
+duckdb_max_concurrent_queries	0	65536	0
+duckdb_memory_limit	0	18446744073709551615	536870912
+duckdb_offload_float_aggregates	0	0	APPROXIMATE
+duckdb_offload_min_rows	0	18446744073709551615	1000000
+duckdb_offload_wait_applied	0	0	ON
+duckdb_offload_wait_timeout_ms	0	3600000	5000
+duckdb_query_lane	0	0	AUTO
+duckdb_short_queries_reserved	1	65536	1
+duckdb_short_query_cost	0	18446744073709551615	0
+duckdb_short_query_time	0	86400000	500
+duckdb_threads	0	65536	1
+duckdb_tmp_path	0	0	
+duckdb_unload_history_confirm	0	0	OFF

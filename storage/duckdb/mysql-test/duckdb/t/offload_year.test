@@ -1,0 +1,89 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#9 step 7a (2026-12-09, gaps G2 / G3 found by windmills_htap): YEAR
+# (a column, YEAR()) as a number, compared with InnoDB. MySQL types it
+# BIGINT UNSIGNED: + * / DIV % and unary minus run; a subtraction below 0
+# raises error 1690 on the rows MySQL evaluates. DuckDB checks the range
+# and stops on such a row: InnoDB answers (ON), FORCED is a refusal, FULL
+# scope gets error 1690. A YEAR column's text is zero-filled ("0000"), in
+# a set operation's result too; a YEAR expression's is not.
+--source ../include/have_duckdb.inc
+CREATE TABLE ty (id INT PRIMARY KEY, y YEAR, d DATE) SECONDARY_ENGINE = duckdb;
+INSERT INTO ty VALUES (1, 0, '2024-05-01'), (2, 1901, '1901-01-01'), (3, 2155, NULL),
+  (4, NULL, '2000-02-29'), (5, 2024, '2024-12-31'), (6, 1999, '1999-07-15');
+ALTER TABLE ty SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # Arithmetic on a YEAR column and on YEAR()
+--let $query= SELECT id, y + 0, y * 2, y / 2, -y, y - y, y DIV 3, y % 7 FROM ty ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, YEAR(d) + 1, YEAR(d) * 2, YEAR(d) / 3, YEAR(d) DIV 3, YEAR(d) % 7, -YEAR(d), YEAR(d) - 1.5, YEAR(d) + 0.5e0 FROM ty ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, YEAR(d) - YEAR(d), YEAR(d) - 1901, y - 0, CAST(y AS SIGNED) - 2000, CAST(YEAR(d) AS SIGNED) - 2000 FROM ty ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT YEAR(d) - 1900 AS age, COUNT(*) AS n FROM ty WHERE d IS NOT NULL GROUP BY YEAR(d) - 1900 ORDER BY age
+--source ../include/duckdb_compare.inc
+
+--echo # CAST and CONCAT: a column zero-filled, an expression not
+--let $query= SELECT id, CAST(y AS SIGNED), CAST(y AS UNSIGNED), CAST(y AS DECIMAL(6,1)), CAST(y AS DOUBLE), CAST(y AS CHAR), CAST(y AS CHAR(2)), CAST(YEAR(d) AS CHAR), CAST(YEAR(d) AS DECIMAL(6,1)) FROM ty ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, CONCAT(y, ''), CONCAT(y, '-', id), CONCAT('y=', YEAR(d)) FROM ty ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # Set operations: the result column is a YEAR column (zero-filled)
+--let $query= SELECT y FROM ty UNION ALL SELECT YEAR(d) FROM ty ORDER BY 1
+--source ../include/duckdb_compare.inc
+--let $query= SELECT YEAR(d) FROM ty UNION ALL SELECT y FROM ty ORDER BY 1
+--source ../include/duckdb_compare.inc
+--let $query= SELECT YEAR(d) AS yr FROM ty UNION SELECT y FROM ty ORDER BY 1
+--source ../include/duckdb_compare.inc
+--let $query= SELECT yr, SUM(a) AS s FROM (SELECT YEAR(d) AS yr, 1 AS a FROM ty UNION ALL SELECT y, 0 FROM ty WHERE y IS NOT NULL) e GROUP BY yr WITH ROLLUP
+--source ../include/duckdb_compare.inc
+
+--echo # A subtraction below 0: InnoDB answers under ON (error 1690), FORCED
+--echo # refuses, the rows in range run
+SET SESSION use_secondary_engine = FORCED;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, YEAR(d) - 2000 FROM ty ORDER BY id;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, y - 1 FROM ty ORDER BY id;
+SET SESSION use_secondary_engine = ON;
+--error ER_DATA_OUT_OF_RANGE
+SELECT id, YEAR(d) - 2000 FROM ty ORDER BY id;
+--error ER_DATA_OUT_OF_RANGE
+SELECT id, 2000 - YEAR(d) FROM ty ORDER BY id;
+--let $query= SELECT id, YEAR(d) - 1999, y - 1901 FROM ty WHERE id IN (5, 6) ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--echo # FULL scope (only DuckDB): error 1690 with MySQL's text
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE tyh (id INT PRIMARY KEY, y YEAR, d DATE) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO tyh SELECT * FROM ty;
+ALTER TABLE tyh SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+SET SESSION duckdb_history_scope = FULL;
+--error ER_DATA_OUT_OF_RANGE
+SELECT id, YEAR(d) - 2000 FROM tyh ORDER BY id;
+SELECT id, YEAR(d) - 1900 FROM tyh ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE, duckdb_unload_history_confirm = ON;
+ALTER TABLE tyh SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE tyh;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+
+DROP TABLE ty;
+--source ../include/cleanup.inc

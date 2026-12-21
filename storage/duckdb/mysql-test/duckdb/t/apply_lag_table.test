@@ -1,0 +1,99 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#11 11f: INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS and
+# APPLIED_ROWS. A table's lag is the age of its oldest change not yet in
+# DuckDB; the binary log not read yet counts for every table (its tables
+# are unknown), so the lag is never under-reported. A table being
+# refreshed after DDL shows the age of the DDL.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+CREATE TABLE la (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE lb (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO la VALUES (1, 1), (2, 2);
+INSERT INTO lb VALUES (1, 1);
+ALTER TABLE la SECONDARY_LOAD;
+ALTER TABLE lb SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $max_delay= `SELECT @@GLOBAL.duckdb_apply_batch_max_delay_ms`
+SET GLOBAL duckdb_apply_batch_max_delay_ms = 200;
+SELECT TABLE_NAME, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+--let $rows_a= `SELECT APPLIED_ROWS FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'la'`
+--let $rows_b= `SELECT APPLIED_ROWS FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'lb'`
+
+--echo # 1. A batch for la held in the committer: la behind, lb not
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO la VALUES (3, 3);
+UPDATE la SET v = 20 WHERE id = 2;
+--let $wait_condition= SELECT VARIABLE_VALUE = 'committing' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--sleep 1.5
+SELECT TABLE_NAME, APPLY_LAG_SECONDS >= 1 AS behind,
+  APPLY_LAG_SECONDS = 0 AS fresh
+  FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source ../include/wait_applier.inc
+SELECT TABLE_NAME, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+--echo # Rows written: an insert (1), an update (a delete and an insert, 2)
+--disable_query_log
+--eval SELECT TABLE_NAME, APPLIED_ROWS - IF(TABLE_NAME = 'la', $rows_a, $rows_b) AS rows_written FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME
+--enable_query_log
+
+--echo # 2. Reader held after a transaction on la: lb's change is not read
+--echo #    yet, so lb is behind too (the unread binary log counts for all)
+SET GLOBAL debug = '+d,duckdb_hold_reader_after_trx';
+INSERT INTO la VALUES (4, 4);
+INSERT INTO lb VALUES (2, 2);
+--sleep 1.5
+SELECT TABLE_NAME, APPLY_LAG_SECONDS >= 1 AS behind
+  FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+SET GLOBAL debug = '-d,duckdb_hold_reader_after_trx';
+--source ../include/wait_applier.inc
+SELECT TABLE_NAME, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+
+--echo # 3. la refreshed after DDL (refresh worker held): the age of the DDL;
+--echo #    lb keeps being applied
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+ALTER TABLE la MODIFY v BIGINT;
+--let $wait_condition= SELECT VARIABLE_VALUE = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_refresh_queue'
+--source include/wait_condition.inc
+INSERT INTO lb VALUES (3, 3);
+--source ../include/wait_applier.inc
+--sleep 1.5
+SELECT TABLE_NAME, STATE, APPLY_LAG_SECONDS >= 1 AS behind,
+  APPLY_LAG_SECONDS = 0 AS fresh
+  FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+--let $wait_condition= SELECT STATE = 'LOADED' FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'la'
+--source include/wait_condition.inc
+SELECT TABLE_NAME, STATE, APPLY_LAG_SECONDS FROM information_schema.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+
+--let $query= SELECT id, v FROM la ORDER BY id
+--source ../include/duckdb_compare.inc
+--let $query= SELECT id, v FROM lb ORDER BY id
+--source ../include/duckdb_compare.inc
+
+--eval SET GLOBAL duckdb_apply_batch_max_delay_ms = $max_delay
+DROP TABLE la, lb;
+--source ../include/cleanup.inc

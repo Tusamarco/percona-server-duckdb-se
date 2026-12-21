@@ -26,6 +26,17 @@ namespace duckdb_se {
 /** Column renames of a refresh: (old name, new name), in order. */
 using ColumnRenames = std::vector<std::pair<std::string, std::string>>;
 
+/** One column clause of an ALTER TABLE (DWL#11 11d), in statement order:
+    ADD [COLUMN] c, DROP [COLUMN] c, RENAME COLUMN a TO b, MODIFY c (and
+    CHANGE a b: RENAME a b, then MODIFY b). */
+struct ColumnOp {
+  enum class Kind { ADD, DROP, RENAME, MODIFY };
+  Kind kind;
+  std::string name;
+  std::string new_name;  // RENAME only
+};
+using ColumnOps = std::vector<ColumnOp>;
+
 /** A table named by a statement, with the default database applied. */
 struct TableName {
   std::string db;
@@ -48,6 +59,11 @@ struct DdlStatement {
   std::vector<std::pair<TableName, TableName>> renames;
   /** Column renames of the refreshed table (old name, new name). */
   ColumnRenames column_renames;
+  /** The refreshed table's column clauses (DWL#11 11d) and whether every
+      change of the statement is one of them: then the copy may be changed
+      in place instead of rebuilt (the load decides, the table open). */
+  ColumnOps column_ops;
+  bool in_place_candidate{false};
   /** Tables whose only change is SECONDARY_ENGINE_ATTRIBUTE (DWL#8): the
       load decides whether a rebuild is needed (retain_history) or only
       metadata (history_undo_days). */
@@ -90,6 +106,22 @@ ColumnRenames compose_renames(const ColumnRenames &first,
 /** Renames as text, for lake.__mysql.tables.pending_renames, and back. */
 std::string encode_renames(const ColumnRenames &renames);
 ColumnRenames decode_renames(std::string_view text);
+
+/**
+  Where a copy stopped being applied before its refresh (a binary log
+  position) and the names its table had since then (DWL#11 11c-1): the
+  refresh reads that range for the table's purges, whose rows are no longer
+  in InnoDB and must become archived rows of the new copy.
+*/
+struct RefreshFrom {
+  std::string file;
+  unsigned long long pos{0};
+  std::vector<TableName> names;
+  bool empty() const { return file.empty(); }
+};
+/** For lake.__mysql.tables.pending_from, and back (empty if invalid). */
+std::string encode_refresh_from(const RefreshFrom &from);
+RefreshFrom decode_refresh_from(std::string_view text);
 
 }  // namespace duckdb_se
 
