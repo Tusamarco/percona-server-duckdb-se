@@ -23,6 +23,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,6 +41,7 @@
 #include "sql/mysqld.h"  // opt_bin_log, binlog_expire_logs_seconds
 #include "sql/current_thd.h"
 #include "sql/sql_thd_internal_api.h"  // create_internal_thd
+#include "storage/duckdb/duckdb_backup.h"  // restore_position
 #include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_ddl.h"
 #include "storage/duckdb/duckdb_history_requests.h"
@@ -101,6 +103,8 @@ unsigned long long now_micros() {
           .count());
 }
 
+}  // namespace
+
 // All binary logs live in the directory of the current one; we keep names
 // without directory and build the full path only to open a file.
 std::string binlog_full_path(const std::string &base) {
@@ -119,6 +123,8 @@ std::vector<std::string> binlog_files() {
   for (const std::string &f : list) files.push_back(binlog_base_name(f.c_str()));
   return files;
 }
+
+namespace {
 
 bool in_index(const std::vector<std::string> &files, const std::string &file) {
   for (const std::string &f : files)
@@ -500,7 +506,10 @@ bool BinlogReader::wait_applied(const BinlogPos &pos, THD *thd,
   // Done when the applied position reaches pos, or when the reader has read
   // past pos and has nothing pending (only binlog headers after its last
   // commit, which do not move the applied position).
-  while (m_applied < pos && !(m_caught_up && !(m_position < pos))) {
+  // While a backup's segment is replayed, positions name the source's files:
+  // never reached.
+  while (m_replaying ||
+         (m_applied < pos && !(m_caught_up && !(m_position < pos)))) {
     if (!m_running || m_state.compare(0, 5, "error") == 0 ||
         m_state.compare(0, 4, "idle:") == 0) {
       *not_running = true;
@@ -663,6 +672,7 @@ BinlogReader::Status BinlogReader::status() {
                  : starts("refreshing")        ? 4
                  : starts("error")             ? 5
                  : starts("waiting for DuckDB memory") ? 7  // DWL#12
+                 : starts("restoring backup")  ? 8  // DWL#14
                                                : 6;
   s.memory_used = m_memory_used;
   s.temp_storage = m_temp_storage;
@@ -690,6 +700,213 @@ bool BinlogReader::initial_position(BinlogPos *pos, std::string *err) {
   return false;
 }
 
+bool BinlogReader::restore_position(const BinlogPos &applied,
+                                    const BinlogPos &end, RestorePlan *plan,
+                                    std::string *err) {
+  *plan = RestorePlan();
+  bool found = false;
+  BackupCut cut;
+  if (read_backup_cut(*m_con, &found, &cut, err)) return true;
+  if (!found) return false;
+  const std::vector<std::string> files = binlog_files();
+  if (files.empty()) {
+    *err = "cannot read the binary log index";
+    return true;
+  }
+  const bool replaying = cut.state == "replaying";
+  const std::string dir = segment_dir();
+  bool has_segment = false;
+  SegmentManifest manifest;
+  if (read_segment_manifest(dir, &has_segment, &manifest, err)) return true;
+  // Without its segment the copy cannot be placed: a binary log of this
+  // server with the name of the copy's position is another file (a restored
+  // server numbers its logs again), so we never resume there by name.
+  if (!has_segment) {
+    *err = "the DuckDB copy is a backup taken at " + cut.position.file + ":" +
+           std::to_string(cut.position.pos) +
+           " (duckdb_backup_begin), but the lake directory has no binary log "
+           "segment (binlog_segment): restore it with the copy, or run "
+           "duckdb_backup_end after the InnoDB backup next time";
+    return true;
+  }
+  if (!(manifest.start.file == cut.position.file &&
+        manifest.start.pos == cut.position.pos)) {
+    *err = "the binary log segment in " + dir + " starts at " +
+           manifest.start.file + ":" + std::to_string(manifest.start.pos) +
+           ", the DuckDB copy is at " + cut.position.file + ":" +
+           std::to_string(cut.position.pos) +
+           ": they come from different backups";
+    return true;
+  }
+  plan->dir = dir;
+  if (replaying) {
+    // A restart during the replay: we go on from the last committed batch.
+    if (!in_index(files, cut.restart_file)) {
+      *err = "binary log " + cut.restart_file +
+             ", where the applier goes on after the backup's replay, is not "
+             "in the binary log index";
+      return true;
+    }
+    plan->from = applied;
+    plan->stop = cut.stop;
+    plan->restart_file = cut.restart_file;
+  } else {
+    if (!(applied.file == cut.position.file &&
+          applied.pos == cut.position.pos)) {
+      *err = "the DuckDB copy's applied position " + applied.file + ":" +
+             std::to_string(applied.pos) + " is not its backup position " +
+             cut.position.file + ":" + std::to_string(cut.position.pos);
+      return true;
+    }
+    // The oldest binary log of this server whose starting set the segment
+    // reaches exactly: InnoDB's point (a file XtraBackup copied may already
+    // hold some of the backup's last transactions: then the replay stops
+    // before them and the applier reads them here).
+    std::string last_why;
+    for (const std::string &f : files) {
+      std::string x;
+      std::string read_err;
+      if (binlog_gtids_before(binlog_full_path(f), &x, &read_err)) {
+        DUCKDB_LOG_WARNING("binlog applier: %s", read_err.c_str());
+        continue;
+      }
+      // Tests: InnoDB's point inside the segment (MTR cannot restore InnoDB
+      // at a point between duckdb_backup_begin and duckdb_backup_end).
+      DBUG_EXECUTE_IF("duckdb_restore_x_from_file", {
+        std::ifstream in(Lake::instance().path() + "/debug_restore_x");
+        std::getline(in, x);
+      });
+      bool matched = false;
+      BinlogPos stop;
+      std::string why;
+      if (match_segment(dir, manifest, x, applied, &matched, &stop, &why, err))
+        return true;
+      if (matched) {
+        plan->from = applied;
+        plan->stop = stop;
+        plan->restart_file = f;
+        break;
+      }
+      last_why = f + " starts at '" + x + "': " + why;
+    }
+    if (plan->restart_file.empty()) {
+      *err = "the DuckDB copy was backed up at " + cut.position.file + ":" +
+             std::to_string(cut.position.pos) +
+             " (duckdb_backup_begin), but its binary log segment reaches no "
+             "binary log of this server exactly (" +
+             last_why +
+             "): InnoDB was restored from another backup than the copy. "
+             "Restore the copy and the InnoDB backup of the same backup, or "
+             "reload the copies (history copies cannot be reloaded)";
+      return true;
+    }
+    // Recorded before anything is applied: a restart resumes the replay
+    // instead of reading this server's files of the same names.
+    std::lock_guard<std::mutex> guard(Lake::instance().apply_mutex());
+    if (m_con->run("UPDATE lake.__mysql.backup_cut SET state = 'replaying', "
+                   "stop_file = " +
+                       quote_literal(plan->stop.file) +
+                       ", stop_pos = " + std::to_string(plan->stop.pos) +
+                       ", restart_file = " + quote_literal(plan->restart_file),
+                   err))
+      return true;
+  }
+  for (const auto &f : manifest.files)
+    if (!(f.first < plan->from.file) && !(plan->stop.file < f.first))
+      plan->files.push_back(f.first);
+  plan->replay = true;
+  DUCKDB_LOG_INFO(
+      "binlog applier: restored backup: replaying its binary log segment "
+      "from %s:%llu to %s:%llu, then going on at %s",
+      plan->from.file.c_str(), plan->from.pos, plan->stop.file.c_str(),
+      plan->stop.pos, plan->restart_file.c_str());
+  return false;
+}
+
+bool BinlogReader::replay_segment(const RestorePlan &plan, std::string *err) {
+  {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    m_replaying = true;
+    m_state = "restoring backup: replaying binary log segment";
+    m_reader_thread_id = std::this_thread::get_id();
+    m_filling_since = 0;
+    m_position = plan.from;
+    m_read_at = BinlogPos();
+    m_applied = plan.from;
+    m_applied_gtid.clear();
+    m_batch = Batch();
+    m_batch.end = plan.from;
+    m_last_commit = std::chrono::steady_clock::now();
+  }
+  m_segment_dir = plan.dir;
+  bool failed = false;
+  BinlogPos from = plan.from;
+  for (size_t i = 0; i < plan.files.size() && !m_stop; ++i) {
+    if (plan.files[i] != from.file) continue;
+    BinlogPos reached;
+    bool eof = false;
+    // read_file() stops at plan.stop in its file and reads other files to
+    // their end.
+    if (read_file(from, plan.stop, &reached, &eof, err)) {
+      failed = true;
+      break;
+    }
+    if (m_stop || from.file == plan.stop.file) break;
+    if (!eof || i + 1 >= plan.files.size()) {
+      *err = "binary log segment file " + from.file + " ended early";
+      failed = true;
+      break;
+    }
+    from = BinlogPos{plan.files[i + 1], 0};
+  }
+  if (!failed && !m_stop && m_trx.in_pieces) {
+    *err = "the binary log segment ends inside transaction " + m_trx.gtid;
+    failed = true;
+  }
+  if (failed) abandon_large("reader error");
+  if (!failed && !m_stop) failed = hand_over(err) || drain(err);
+  m_segment_dir.clear();
+  {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    m_replaying = false;
+  }
+  return failed;
+}
+
+bool BinlogReader::finish_restore(const RestorePlan &plan, std::string *err) {
+  const BinlogPos restart{plan.restart_file, 0};
+  {
+    std::lock_guard<std::mutex> guard(Lake::instance().apply_mutex());
+    // Load positions of the old log mean nothing in the new one: a later
+    // name would make the applier skip the new log's changes.
+    if (m_con->execute(
+            [&](duckdb_connection c, std::string *e) {
+              if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
+              if (write_applied_position(c, restart, "", e) ||
+                  run_sql(c, "DELETE FROM lake.__mysql.backup_cut", e) ||
+                  run_sql(c,
+                          "UPDATE lake.__mysql.tables SET load_binlog_file "
+                          "= NULL, load_binlog_pos = NULL",
+                          e) ||
+                  run_sql(c, "COMMIT", e)) {
+                std::string ignored;
+                run_sql(c, "ROLLBACK", &ignored);
+                return true;
+              }
+              return false;
+            },
+            err))
+      return true;
+  }
+  Registry::instance().forget_old_log_positions(BinlogPos());
+  DUCKDB_LOG_INFO(
+      "binlog applier: restored backup: binary log segment replayed up to "
+      "%s:%llu; applying from %s (%s can be removed)",
+      plan.stop.file.c_str(), plan.stop.pos, plan.restart_file.c_str(),
+      plan.dir.c_str());
+  return false;
+}
+
 void BinlogReader::loop() {
   // We wait until the server has opened (and recovered) the binary log.
   {
@@ -710,6 +927,23 @@ void BinlogReader::loop() {
   bool failed_start =
       !m_con || read_applied_position(*m_con, &applied, &applied_gtid, &err) ||
       current_end(&end, &err);
+  // DWL#14: a restored backup replays its binary log segment up to InnoDB's
+  // point, then goes on in this server's binary log, never in the source's.
+  if (!failed_start && !applied.empty()) {
+    RestorePlan plan;
+    failed_start = restore_position(applied, end, &plan, &err);
+    if (!failed_start && plan.replay) {
+      failed_start = replay_segment(plan, &err);
+      // Stopped meanwhile: the marker stays 'replaying', the next start
+      // resumes from the last committed batch.
+      if (!failed_start && m_stop) return;
+      if (!failed_start) failed_start = finish_restore(plan, &err);
+      if (!failed_start) {
+        applied = BinlogPos{plan.restart_file, 0};
+        applied_gtid.clear();
+      }
+    }
+  }
   if (!failed_start) {
     if (!applied.empty()) {
       start = applied;
@@ -963,9 +1197,12 @@ void BinlogReader::loop() {
 bool BinlogReader::read_file(const BinlogPos &from, const BinlogPos &end,
                              BinlogPos *reached, bool *eof, std::string *err) {
   Binlog_file_reader reader(true /* verify checksums */);
-  if (reader.open(binlog_full_path(from.file).c_str(), from.pos)) {
-    *err = "cannot open binary log " + from.file + ": " +
-           reader.get_error_str();
+  // DWL#14: a backup's segment is read from its own directory.
+  const std::string path = m_segment_dir.empty()
+                               ? binlog_full_path(from.file)
+                               : m_segment_dir + "/" + from.file;
+  if (reader.open(path.c_str(), from.pos)) {
+    *err = "cannot open binary log " + path + ": " + reader.get_error_str();
     return true;
   }
   const bool active = from.file == end.file;

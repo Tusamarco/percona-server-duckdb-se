@@ -45,6 +45,7 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_apply_time_wait_commit_us`](#duckdb_apply_time_wait_commit_us) | Integer | Global |
 | [`duckdb_apply_time_write_us`](#duckdb_apply_time_write_us) | Integer | Global |
 | [`duckdb_apply_transactions_read`](#duckdb_apply_transactions_read) | Integer | Global |
+| [`duckdb_backup_state`](#duckdb_backup_state) | Integer | Global |
 | [`duckdb_enabled`](#duckdb_enabled) | Boolean | Global |
 | [`duckdb_executor_queue_length`](#duckdb_executor_queue_length) | Integer | Global |
 | [`duckdb_executor_queue_wait_us`](#duckdb_executor_queue_wait_us) | Integer | Global |
@@ -243,7 +244,7 @@ Applier state ([Troubleshooting](../operations/troubleshooting.md)).
 
 Type: Integer. Scope: Global.
 
-The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory.
+The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory, 8 restoring a backup (replaying its binary log segment).
 
 ### `duckdb_apply_refresh_queue` {#duckdb_apply_refresh_queue}
 
@@ -310,6 +311,12 @@ Time spent writing batches in DuckDB (deletes, archive marks, appends), in micro
 Type: Integer. Scope: Global.
 
 Transactions read that change loaded tables.
+
+### `duckdb_backup_state` {#duckdb_backup_state}
+
+Type: Integer. Scope: Global.
+
+An online backup begun with `duckdb_backup_begin` and not ended yet: `begun <time> into <directory>, binary logs held from <file>`; empty when none is pending ([Backup and restore](../operations/backup.md#xtrabackup)).
 
 ### `duckdb_enabled` {#duckdb_enabled}
 

@@ -655,6 +655,8 @@ bool compare_history_structure(
 
 }  // namespace
 
+std::string gtid_executed_set() { return executed_gtid_set(); }
+
 void request_refresh(const std::string &db, const std::string &table,
                      const ColumnRenames &renames, const RefreshFrom &from,
                      const ColumnOps &ops, bool in_place_only) {

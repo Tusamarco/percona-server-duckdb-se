@@ -191,8 +191,11 @@ code, is listed here; each point links to where it can be checked.
 
 - Young: beta since late 2026, one developer working with an AI assistant,
   no production use yet, no CI, no sanitizer or randomized query testing.
-- XtraBackup does not cover the DuckDB copy: a consistent backup needs the
-  copy closed (see [Backups](../architecture/storage.md#backups)). The file
+- XtraBackup does not copy the DuckDB copy itself: an online backup takes
+  two plugin functions around XtraBackup (the copy, then the binary log
+  written meanwhile, replayed at restore); CLONE and a logical backup of
+  history tables are not available yet
+  (see [Backup and restore](../operations/backup.md)). The file
   format follows the embedded DuckDB version (see
   [Upgrading](../install/upgrading.md)), and the file does not shrink by
   itself.

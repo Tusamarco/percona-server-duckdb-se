@@ -35,6 +35,7 @@ duckdb_apply_time_refresh_worker_us	0
 duckdb_apply_time_wait_commit_us	0
 duckdb_apply_time_write_us	0
 duckdb_apply_transactions_read	0
+duckdb_backup_state	
 duckdb_enabled	ON
 duckdb_executor_queue_length	0
 duckdb_executor_queue_wait_us	0

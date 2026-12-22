@@ -63,6 +63,12 @@ operation.
   one refresh at a time, and the table is answered by InnoDB until it is
   done. Column changes that keep the other columns as they are change the
   copy in place instead (see [DDL](../using/ddl.md)).
+- XtraBackup does not back up the copy by itself: an online backup runs
+  `duckdb_backup_begin` before XtraBackup and `duckdb_backup_end` after it,
+  with no DDL on tables with a copy meanwhile (XtraBackup's default
+  `--lock-ddl=ON`). `CLONE INSTANCE` of the copy, XtraBackup handling the
+  copy by itself and a logical backup of history tables are not available
+  yet (see [Backup and restore](backup.md)).
 
 ## Replicas
 

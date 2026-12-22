@@ -57,6 +57,9 @@ bool rebuild_needed(const std::string &db, const std::string &table);
 /** Drops a request the load did not consume (the load failed early). */
 void cancel_refresh(const std::string &db, const std::string &table);
 
+/** The server's gtid_executed, as SELECT @@GLOBAL.gtid_executed prints it. */
+std::string gtid_executed_set();
+
 /** The consistency check (DWL#10 step 10c): duckdb_check_copy() asks for
     one, then runs SECONDARY_LOAD of the table in an internal session; the
     load sees the request and compares InnoDB with the copy instead of

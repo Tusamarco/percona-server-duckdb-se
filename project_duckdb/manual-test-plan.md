@@ -1705,10 +1705,74 @@ Linux with cgroup v2 and the `cpu` controller delegated to the user
 | 5 | start it with `systemd-run --user --scope -p CPUQuota=300% mysqld ... --loose-duckdb_threads=8 --loose-duckdb_executor_threads=8` | the plugin loads (`INFORMATION_SCHEMA.PLUGINS` ACTIVE); `@@GLOBAL.duckdb_threads` and `@@GLOBAL.duckdb_executor_threads` are 3; the error log has five warnings per variable starting with `duckdb_threads LOWERED` / `duckdb_executor_threads LOWERED` (from 8 to 3, value in use differs from the configuration, why, why not an error, how to fix); `SET GLOBAL duckdb_threads = 4;` gives ERROR 1231 |
 | 6 | in a container (`docker run --cpus=4 ...` on a larger host), if one is at hand | `4 CPUs available (CPU affinity <host CPUs>, cgroup CPU quota 4)` |
 
+## 53. Online backup with XtraBackup and restore (DWL-14 step 14b, 2026-12-22)
+
+Replaces the steps of 14a (backup with no writes): the two functions now
+bracket XtraBackup while writes go on. On a throwaway instance with
+`gtid_mode = ON`, `secure_file_priv` set to a directory that holds the
+backup directory (for example `/backups`), and Percona XtraBackup 9.7
+(tested: 9.7.2-3). The user needs `BACKUP_ADMIN`, `FILE`,
+`TRANSACTION_GTID_TAG`, `SYSTEM_VARIABLES_ADMIN` and
+`DUCKDB_HISTORY_READER`. Setup: a history table and a purge log in InnoDB,
+so that the restored server knows how many rows were archived up to
+XtraBackup's point:
+
+```sql
+CREATE DATABASE shop;
+CREATE TABLE shop.orders (id INT PRIMARY KEY, amount DECIMAL(10,2), created DATE)
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE '{"retain_history": true}';
+INSERT INTO shop.orders WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 1000)
+  SELECT n, n * 1.5, '2020-01-01' + INTERVAL n DAY FROM s;
+ALTER TABLE shop.orders SECONDARY_LOAD;
+CREATE TABLE shop.purge_log (id INT AUTO_INCREMENT PRIMARY KEY, purged INT);
+```
+
+The write load (in another shell, stopped with Ctrl-C): an insert every
+0.2 s and, every tenth time, a tagged purge of the two oldest live rows
+that logs its row count in the same transaction:
+
+```bash
+M="mysql -uroot -S <socket>"
+n=100000
+while true; do
+  n=$((n + 1))
+  $M -e "INSERT INTO shop.orders VALUES ($n, $n * 1.5, CURDATE())"
+  if [ $((n % 10)) = 0 ]; then
+    $M -e "SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge'; BEGIN;
+           DELETE FROM shop.orders ORDER BY id LIMIT 2;
+           INSERT INTO shop.purge_log (purged) VALUES (ROW_COUNT()); COMMIT;"
+  fi
+  sleep 0.2
+done
+```
+
+`FULL` below is `SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */
+COUNT(*) FROM shop.orders`; `LIVE` is `SELECT COUNT(*) FROM shop.orders`;
+`PURGED` is `SELECT COALESCE(SUM(purged), 0) FROM shop.purge_log`.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | before the load: `LIVE`, `FULL`, `PURGED` | 1000, 1000, 0 |
+| 2 | start the write load | `LIVE` grows; `FULL - LIVE = PURGED` (once the applier caught up) |
+| 3 | `mkdir /backups/b1/duckdb`; `SELECT duckdb_backup_begin('/backups/b1/duckdb');` | `backup begun at <file>:<pos>: /backups/b1/duckdb/repository.duckdb (N bytes). Run the InnoDB backup now (XtraBackup), then SELECT duckdb_backup_end(...)`; the same line in the error log; `SHOW GLOBAL STATUS LIKE 'duckdb_backup_state'` shows `begun <time> into /backups/b1/duckdb, binary logs held from <file>` |
+| 4 | the same `duckdb_backup_begin` again | `... holds a backup already` |
+| 5 | `xtrabackup --backup --target-dir=/backups/b1/innodb ...`, the load still running | completes; `xtrabackup_binlog_info` shows XtraBackup's file, position and GTID set X; the target directory has no `duckdb_data` |
+| 6 | `SELECT duckdb_backup_end('/backups/b1/duckdb');` | `binary log segment <file>:<pos> to <file>:<pos> (n files, N bytes): /backups/b1/duckdb/binlog_segment ...`; `binlog_segment/` holds the binary log files and `manifest`; `duckdb_backup_state` empty |
+| 7 | stop the load | |
+| 8 | `xtrabackup --prepare` and `--copy-back` into a new, empty data directory; `mkdir <datadir>/duckdb_data`; `rsync -av /backups/b1/duckdb/repository.duckdb /backups/b1/duckdb/binlog_segment <datadir>/duckdb_data/`; start a mysqld on the new data directory (the original server stopped, or on another port and socket) | the error log has `restored backup: replaying its binary log segment from <P> to <S>, then going on at binlog.<n>` and `restored backup: binary log segment replayed up to <S>; applying from binlog.<n> (... can be removed)`; `duckdb_apply_reader_state` is `idle` |
+| 9 | `LIVE`, `FULL`, `PURGED`; `SELECT duckdb_check_copy('shop.orders');` | `FULL - LIVE = PURGED` (the archived rows are exactly the purges InnoDB has at X); `identical, LIVE rows in InnoDB and in the copy (... archived rows not compared)` |
+| 10 | new writes on the restored server: the load for a few seconds | `FULL - LIVE = PURGED` again; `duckdb_check_copy` identical |
+| 11 | `rm -r <datadir>/duckdb_data/binlog_segment` | |
+| 12 | stop it; put back only `repository.duckdb` of the backup (no segment); start | `duckdb_apply_reader_state` is `error: the DuckDB copy is a backup taken at ... but the lake directory has no binary log segment ...`; queries run on InnoDB |
+| 13 | on the original server: a backup in the wrong order: begin into `/backups/b2/duckdb`, end, then 20 seconds of load, then XtraBackup into `/backups/b2/innodb`; restore it as in step 8 | applier in `error: ... its binary log segment reaches no binary log of this server exactly (...: the segment ends before that set ...)` |
+| 14 | on the original server: begin into `/backups/b3/duckdb`; `ALTER TABLE shop.orders ADD COLUMN note INT`; end | refused: `a table with a DuckDB copy was changed by DDL ...` or `DDL on a table with a DuckDB copy during the backup: ...`; `duckdb_backup_state` empty |
+| 15 | sysbench-tpcc with history tables (the DWL-11 R6 setup: `--duckdb_history=orders,order_line,history`, `--enable_purge=yes --purge_tag=on`, aged schema), steps 3-8 during its `run`; then `sysbench ./tpcc_duckdb.lua $O --threads=1 duckdb_check` against the restored server | `duckdb_check PASSED` (live tables identical, archived rows equal to the purge log) |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |
 |---|---|---|---|---|
+| 2026-12-22 | clang-21, C++23, debug | 53 steps 1-3 and 5-8 with XtraBackup 9.7.2-3 (throwaway instance xbinst, port 3399; MTR backup_restore) | pass after fixes | cut at binlog.000001:18671, XtraBackup copied no `duckdb_data`, restored copy live 700 / FULL 1000 while the original had 601 / 1001 after the post-backup writes; new writes applied; check identical (651 rows, 350 archived). Second round after the fix: GTID set with two server UUIDs, restored at binlog.000007, identical. Fixed: reading the Previous_gtids event without the format description event decoded the checksum as data (debug assertion in Gtid_set); a restore without any binary log file writes an empty Previous_gtids (the server counts the GTIDs as purged), so the rule compares Previous_gtids plus gtid_purged, as GTID sets (found by MTR backup_restore). Steps 4, 9, 10 by MTR (4, 9) or not yet (10) |
 | 2026-11-27 | clang-21, C++23, debug | 43 steps 1-2 (throwaway instance); query slots by hand before MTR query_slots | pass after a fix | planted 5 MB duckdb_temp_999_1_storage.tmp removed at startup, keep_me.txt kept; with duckdb_max_concurrent_queries = 1 one query ran, two waited with the processlist text, KILL of a FORCED waiter gave the interrupted error, counters waits / wait_us right. Fixed (found by MTR query_slots): a query with use_secondary_engine = ON killed while waiting (or while DuckDB computed its first rows) was retried on InnoDB and answered, because the statement cleanup clears KILL QUERY before the server's retry check; now a fatal error, never retried |
 | 2026-11-17 | clang-21, C++23, debug | 42, function review against DuckDB (throwaway instance; MTR offload_functions, offload_refusals) | pass after fixes | fn 28/28 identical and offloaded, refusals 11/11; every earlier list unchanged (6b refusal TRUNCATE now translated, replaced by EXP); TPC-H 19 of 22 (Q7, Q8, Q9). Found by the edge values: DuckDB substring / left / right with 0 or negative values, lpad with an empty pad (error), greatest skipping NULL, sqrt / ln domain (NaN, -inf), extract(microsecond) including seconds, upper('ß'), ascii (code point): guarded or refused; MySQL computes dates down to year 0 (first guard said 1000); the parser builds LOCATE with the string first; constants inside these functions took the date type of an enclosing comparison; the binary-equality rule first also changed GROUP BY keys (TPC-H regression, caught, limited to comparisons) |
 | 2026-11-17 | clang-21, C++23, debug | 41, grouped CHAR in joins (throwaway instance; MTR offload_grouped_char) | pass | 3/3 identical (latin1_bin, utf8mb4_bin, trailing spaces from load and binary log), VARCHAR and _ci refused 2/2, PAD_CHAR_TO_FULL_LENGTH refused; every earlier list unchanged; TPC-H 16 of 22 (Q4, Q5, Q10, Q12 added). Found: PAD_CHAR_TO_FULL_LENGTH was not handled (CHAR results without padding), now refused |

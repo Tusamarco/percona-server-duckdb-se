@@ -119,7 +119,8 @@ logs from that position on must still exist (see
 !!! warning "History tables"
     For tables with `retain_history`, the lake holds the only copy of the
     archived rows: they are no longer in InnoDB. Include the lake in every
-    backup of a server with history tables.
+    backup of a server with history tables
+    ([Backup and restore](../operations/backup.md)).
 
 To read the copies with DuckDB itself while mysqld is stopped (for example
 to export them to Parquet), see

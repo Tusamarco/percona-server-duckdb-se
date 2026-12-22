@@ -1,0 +1,55 @@
+call mtr.add_suppression("Plugin duckdb reported: 'DuckDB repository directory .* is inside secure_file_priv");
+CREATE TABLE bd (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO bd VALUES (1, 1), (2, 2), (3, 3);
+ALTER TABLE bd SECONDARY_LOAD;
+# 1. InnoDB's point inside the segment
+SELECT duckdb_backup_begin('BK1') LIKE 'backup begun at binlog.%' AS begun;
+begun
+1
+INSERT INTO bd VALUES (4, 4);
+INSERT INTO bd VALUES (5, 5);
+SELECT duckdb_backup_end('BK1') LIKE 'binary log segment binlog.% to binlog.%' AS ended;
+ended
+1
+# restart: --debug=d,duckdb_restore_x_from_file
+Pattern "binlog applier: restored backup: binary log segment replayed up to binlog.[0-9]+:[0-9]+; applying from binlog.000001" found
+# The copy has row 4, not row 5 (after InnoDB's point)
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM bd ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+SET SESSION use_secondary_engine = DEFAULT;
+# We bring the copy back to InnoDB's rows
+ALTER TABLE bd SECONDARY_UNLOAD;
+ALTER TABLE bd SECONDARY_LOAD;
+# SELECT id, v FROM bd ORDER BY id
+# 2. mysqld killed during the replay
+SELECT duckdb_backup_begin('BK2') LIKE 'backup begun at binlog.%' AS begun;
+begun
+1
+INSERT INTO bd VALUES (6, 6);
+UPDATE bd SET v = 20 WHERE id = 2;
+DELETE FROM bd WHERE id = 1;
+INSERT INTO bd VALUES (7, 7);
+SELECT duckdb_backup_end('BK2') LIKE 'binary log segment binlog.% to binlog.%' AS ended;
+ended
+1
+# The replay commits one transaction per batch; the committer holds the first
+# restart: --debug=d,duckdb_hold_committer --loose-duckdb-apply-batch-max-trx=1
+SET GLOBAL debug = '+d,duckdb_crash_batch_committed';
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+# Killed after the replay's first batch; the next start resumes the replay
+# restart
+# (A start that did not resume would stop: the applied position is past the cut)
+# SELECT id, v FROM bd ORDER BY id
+SELECT duckdb_check_copy('bd') LIKE '%identical, 6 rows%' AS identical;
+identical
+1
+# The restored server goes on
+INSERT INTO bd VALUES (8, 8);
+# SELECT id, v FROM bd ORDER BY id
+# Cleanup
+DROP TABLE bd;

@@ -1,0 +1,204 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 steps 14a and 14b: duckdb_backup_begin() and duckdb_backup_end(),
+# and the restore of their copy and binary log segment; DDL during a backup
+# is refused. A restored server
+# starts with InnoDB at the backup's point and a new binary log; we simulate
+# it with the server's own InnoDB, its binary logs removed and the backup put
+# in the lake directory. The copy is at duckdb_backup_begin's position; the
+# replay of the segment brings it to InnoDB's point, then the applier goes
+# on in the new binary log. Writes between begin and end reach the copy
+# through the replay only; a segment that does not reach InnoDB's point, or
+# a copy without its segment, stops the applier with an error.
+# (XtraBackup itself is tested by hand: manual test plan section 53.)
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader: the DuckDB copy .* backup");
+call mtr.add_suppression("Plugin duckdb reported: 'DuckDB repository directory .* is inside secure_file_priv");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+
+CREATE TABLE bk (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO bk VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6);
+ALTER TABLE bk SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM bk WHERE id <= 2;
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+--let $full= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk
+--eval $full
+
+--let $datadir= `SELECT @@datadir`
+--let $lake= $datadir/duckdb_data
+--let $bk1= $MYSQLTEST_VARDIR/tmp/duckdb_bk1
+--let $bk2= $MYSQLTEST_VARDIR/tmp/duckdb_bk2
+--let $bk3= $MYSQLTEST_VARDIR/tmp/duckdb_bk3
+--let $bk4= $MYSQLTEST_VARDIR/tmp/duckdb_bk4
+--mkdir $bk1
+--mkdir $bk2
+--mkdir $bk3
+--mkdir $bk4
+
+--echo # Refused: a relative path, a missing directory, outside secure_file_priv
+--error ER_UDF_ERROR
+SELECT duckdb_backup_begin('relative/dir');
+--error ER_UDF_ERROR
+SELECT duckdb_backup_begin('/no/such/duckdb/dir');
+--replace_regex /secure_file_priv \(.*\)/secure_file_priv (SECURE_FILE_PRIV)/
+--error ER_UDF_ERROR
+SELECT duckdb_backup_begin('/');
+
+--echo # Refused without BACKUP_ADMIN and FILE
+CREATE USER bk_user@localhost;
+GRANT SELECT ON *.* TO bk_user@localhost;
+--connect (con_bk, localhost, bk_user,,test)
+--replace_result $bk1 BK1
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_begin('$bk1')
+--replace_result $bk1 BK1
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_end('$bk1')
+--disconnect con_bk
+--connection default
+DROP USER bk_user@localhost;
+
+--echo # duckdb_backup_end without a backup begun
+--replace_result $bk1 BK1
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_end('$bk1')
+
+--echo # A backup with nothing written meanwhile
+--replace_result $bk1 BK1
+--eval SELECT duckdb_backup_begin('$bk1') LIKE 'backup begun at binlog.%' AS begun
+--file_exists $bk1/repository.duckdb
+SELECT VARIABLE_VALUE LIKE 'begun % binary logs held from binlog.%' AS pending
+  FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_backup_state';
+--echo # Another directory for the end, or a directory holding a backup: refused
+--replace_result $bk1 BK1 $bk2 BK2
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_end('$bk2')
+--replace_result $bk1 BK1
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_begin('$bk1')
+--replace_result $bk1 BK1
+--eval SELECT duckdb_backup_end('$bk1') LIKE 'binary log segment binlog.% to binlog.%' AS ended
+--file_exists $bk1/binlog_segment/manifest
+SELECT VARIABLE_VALUE = '' AS nothing_pending
+  FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_backup_state';
+
+--echo # Restore: InnoDB at the backup's point, no binary logs, the backup in the lake
+--source include/shutdown_mysqld.inc
+--remove_files_wildcard $datadir binlog.*
+--remove_files_wildcard $lake repository.duckdb*
+--copy_file $bk1/repository.duckdb $lake/repository.duckdb
+--mkdir $lake/binlog_segment
+--copy_files_wildcard $bk1/binlog_segment $lake/binlog_segment *
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE = 'idle' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--let SEARCH_FILE= $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let SEARCH_PATTERN= binlog applier: restored backup: binary log segment replayed up to binlog.[0-9]+:[0-9]+; applying from binlog.000001
+--source include/search_pattern.inc
+--echo # The copy keeps its archived rows and equals InnoDB
+--eval $full
+SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%2 archived%' AS identical;
+--force-rmdir $lake/binlog_segment
+
+--echo # An online backup: the writes between begin and end reach the copy
+--echo # through the replay of the segment
+--replace_result $bk2 BK2
+--eval SELECT duckdb_backup_begin('$bk2') LIKE 'backup begun at binlog.%' AS begun
+INSERT INTO bk VALUES (7, 7);
+UPDATE bk SET v = 30 WHERE id = 3;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM bk WHERE id = 4;
+SET gtid_next = 'AUTOMATIC';
+--replace_result $bk2 BK2
+--eval SELECT duckdb_backup_end('$bk2') LIKE 'binary log segment binlog.% to binlog.%' AS ended
+--source include/shutdown_mysqld.inc
+--remove_files_wildcard $datadir binlog.*
+--remove_files_wildcard $lake repository.duckdb*
+--copy_file $bk2/repository.duckdb $lake/repository.duckdb
+--mkdir $lake/binlog_segment
+--copy_files_wildcard $bk2/binlog_segment $lake/binlog_segment *
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE = 'idle' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--let $query= SELECT id, v FROM bk ORDER BY id
+--source ../include/duckdb_compare.inc
+--eval $full
+SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%3 archived%' AS identical;
+--echo # The restored server goes on: its changes reach the copy
+INSERT INTO bk VALUES (8, 8);
+--source ../include/wait_applier.inc
+--source ../include/duckdb_compare.inc
+--force-rmdir $lake/binlog_segment
+
+--echo # DDL on a table with a copy during the backup: duckdb_backup_end refuses
+--echo # (the registry changed, or the DDL is in the segment: either message)
+--replace_result $bk4 BK4
+--eval SELECT duckdb_backup_begin('$bk4') LIKE 'backup begun at binlog.%' AS begun
+ALTER TABLE bk ADD COLUMN note INT;
+--replace_regex /UDF failed; .*/UDF failed; DDL during the backup refused/
+--replace_result $bk4 BK4
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_end('$bk4')
+SELECT VARIABLE_VALUE = '' AS nothing_pending
+  FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_backup_state';
+ALTER TABLE bk DROP COLUMN note;
+--let $wait_condition= SELECT STATE = 'LOADED' FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'bk'
+--source include/wait_condition.inc
+--source ../include/wait_applier.inc
+--force-rmdir $bk4
+
+--echo # Writes after the end: the segment does not reach InnoDB's point
+--replace_result $bk3 BK3
+--eval SELECT duckdb_backup_begin('$bk3') LIKE 'backup begun at binlog.%' AS begun
+--replace_result $bk3 BK3
+--eval SELECT duckdb_backup_end('$bk3') LIKE 'binary log segment binlog.% to binlog.%' AS ended
+INSERT INTO bk VALUES (9, 9);
+--source ../include/wait_applier.inc
+--source include/shutdown_mysqld.inc
+--remove_files_wildcard $datadir binlog.*
+--remove_files_wildcard $lake repository.duckdb*
+--copy_file $bk3/repository.duckdb $lake/repository.duckdb
+--mkdir $lake/binlog_segment
+--copy_files_wildcard $bk3/binlog_segment $lake/binlog_segment *
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE LIKE 'error:%reaches no binary log of this server exactly%the segment ends before that set%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+
+--echo # A copy without its segment: the applier stops
+--source include/shutdown_mysqld.inc
+--force-rmdir $lake/binlog_segment
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE LIKE 'error:%has no binary log segment%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+
+--echo # Cleanup: a fresh repository, the table without a copy
+--source include/shutdown_mysqld.inc
+--force-rmdir $lake
+--source include/start_mysqld.inc
+DROP TABLE bk;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+--force-rmdir $bk1
+--force-rmdir $bk2
+--force-rmdir $bk3
+--source ../include/cleanup.inc
