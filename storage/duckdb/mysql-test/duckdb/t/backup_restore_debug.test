@@ -1,0 +1,118 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 step 14b, debug build: the restore's replay of the binary log
+# segment (backup_restore.test simulates the restore the same way).
+# 1. InnoDB's point inside the segment: XtraBackup's point is between
+#    duckdb_backup_begin and duckdb_backup_end. MTR restores the server's own
+#    InnoDB, so the debug point duckdb_restore_x_from_file gives the replay a
+#    point inside the segment; the replay stops there, and the transaction
+#    after it is not applied (the restored server never had it).
+# 2. mysqld killed during the replay: the next start resumes the replay
+#    after the last committed batch (marker state 'replaying'), and the copy
+#    equals InnoDB.
+--source include/have_debug.inc
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'DuckDB repository directory .* is inside secure_file_priv");
+
+CREATE TABLE bd (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO bd VALUES (1, 1), (2, 2), (3, 3);
+ALTER TABLE bd SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--let $datadir= `SELECT @@datadir`
+--let $lake= $datadir/duckdb_data
+--let $bk1= $MYSQLTEST_VARDIR/tmp/duckdb_bkd1
+--let $bk2= $MYSQLTEST_VARDIR/tmp/duckdb_bkd2
+--mkdir $bk1
+--mkdir $bk2
+
+--echo # 1. InnoDB's point inside the segment
+--replace_result $bk1 BK1
+--eval SELECT duckdb_backup_begin('$bk1') LIKE 'backup begun at binlog.%' AS begun
+INSERT INTO bd VALUES (4, 4);
+--let $x= `SELECT REPLACE(@@GLOBAL.gtid_executed, '\n', '')`
+INSERT INTO bd VALUES (5, 5);
+--replace_result $bk1 BK1
+--eval SELECT duckdb_backup_end('$bk1') LIKE 'binary log segment binlog.% to binlog.%' AS ended
+--exec echo "$x" > $lake/debug_restore_x
+--source include/shutdown_mysqld.inc
+--remove_files_wildcard $datadir binlog.*
+--remove_files_wildcard $lake repository.duckdb*
+--copy_file $bk1/repository.duckdb $lake/repository.duckdb
+--mkdir $lake/binlog_segment
+--copy_files_wildcard $bk1/binlog_segment $lake/binlog_segment *
+--let $restart_parameters= restart: --debug=d,duckdb_restore_x_from_file
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE = 'idle' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--let SEARCH_FILE= $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let SEARCH_PATTERN= binlog applier: restored backup: binary log segment replayed up to binlog.[0-9]+:[0-9]+; applying from binlog.000001
+--source include/search_pattern.inc
+--echo # The copy has row 4, not row 5 (after InnoDB's point)
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, v FROM bd ORDER BY id;
+SET SESSION use_secondary_engine = DEFAULT;
+--echo # We bring the copy back to InnoDB's rows
+ALTER TABLE bd SECONDARY_UNLOAD;
+ALTER TABLE bd SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v FROM bd ORDER BY id
+--source ../include/duckdb_compare.inc
+--remove_file $lake/debug_restore_x
+--force-rmdir $lake/binlog_segment
+
+--echo # 2. mysqld killed during the replay
+--replace_result $bk2 BK2
+--eval SELECT duckdb_backup_begin('$bk2') LIKE 'backup begun at binlog.%' AS begun
+INSERT INTO bd VALUES (6, 6);
+UPDATE bd SET v = 20 WHERE id = 2;
+DELETE FROM bd WHERE id = 1;
+INSERT INTO bd VALUES (7, 7);
+--replace_result $bk2 BK2
+--eval SELECT duckdb_backup_end('$bk2') LIKE 'binary log segment binlog.% to binlog.%' AS ended
+--source include/shutdown_mysqld.inc
+--remove_files_wildcard $datadir binlog.*
+--remove_files_wildcard $lake repository.duckdb*
+--copy_file $bk2/repository.duckdb $lake/repository.duckdb
+--mkdir $lake/binlog_segment
+--copy_files_wildcard $bk2/binlog_segment $lake/binlog_segment *
+--echo # The replay commits one transaction per batch; the committer holds the first
+--let $restart_parameters= restart: --debug=d,duckdb_hold_committer --loose-duckdb-apply-batch-max-trx=1
+--source include/start_mysqld.inc
+--source include/expect_crash.inc
+SET GLOBAL debug = '+d,duckdb_crash_batch_committed';
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source include/wait_until_disconnected.inc
+--echo # Killed after the replay's first batch; the next start resumes the replay
+--let $restart_parameters= restart
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE = 'idle' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--echo # (A start that did not resume would stop: the applied position is past the cut)
+--source ../include/duckdb_compare.inc
+SELECT duckdb_check_copy('bd') LIKE '%identical, 6 rows%' AS identical;
+--echo # The restored server goes on
+INSERT INTO bd VALUES (8, 8);
+--source ../include/wait_applier.inc
+--source ../include/duckdb_compare.inc
+
+--echo # Cleanup
+--force-rmdir $lake/binlog_segment
+DROP TABLE bd;
+--force-rmdir $bk1
+--force-rmdir $bk2
+--source ../include/cleanup.inc

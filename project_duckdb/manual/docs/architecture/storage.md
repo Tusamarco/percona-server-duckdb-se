@@ -26,7 +26,7 @@ Inside the file:
 lake.<mysql_schema>.<table>         one table per loaded MySQL table
 lake.__mysql.tables                 the registry of copies
 lake.__mysql.applied_position       the binary log position applied, with its GTID
-lake.__mysql.backup_cut             the cut of the last duckdb_backup_begin
+lake.__mysql.backup_cut             in a backup copy only: its cut and replay state
 lake.__mysql.history_requests       the history maintenance requests
 lake.__mysql.undo_<id>              undo data of a history update request
 ```
@@ -56,7 +56,7 @@ resolved directory while the repository is open.
 |---|---|
 | `lake.__mysql.tables` | One row per copy: database and table name, `retain_history`, state (for example `loaded`, `stale`, `refreshing`, `diverged`), the GTID set and binary log position at load, the primary key columns, the columns with a weight column, the column definitions at load, the history undo window, and the data of a pending refresh. The plugin keeps an in-memory cache of it, read when the repository opens. |
 | `lake.__mysql.applied_position` | One row: the binary log file and position, the GTID of the last applied transaction, and the time of the commit. The applier writes it in the same DuckDB transaction as each batch's data. |
-| `lake.__mysql.backup_cut` | At most one row: the GTID set and the applied position of the last [`duckdb_backup_begin`](../reference/functions.md#duckdb_backup_begin), and its time. In a restored copy it tells the applier where to start; the applier then removes it ([Backup and restore](../operations/backup.md#restore-rule)). |
+| `lake.__mysql.backup_cut` | Empty, except in the copy written by [`duckdb_backup_begin`](../reference/functions.md#duckdb_backup_begin): one row with the applied position and the GTID set of the copy, its time, and the replay state (`cut`, or `replaying` with the replay's end and the file where the applier goes on). In a restored copy it makes the applier replay the backup's binary log segment; the applier removes it when the replay is done ([Backup and restore](../operations/backup.md#restore-rule)). |
 | `lake.__mysql.history_requests` | The log of history maintenance requests ([History requests](history-requests.md)), shown by `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`. |
 | `lake.__mysql.undo_<id>` | The old values of an undoable history update request, until its undo window ends. |
 
@@ -214,10 +214,13 @@ it exists. The applied position is inside the file, so the copies and their
 position always match. The spill directory holds nothing to back up.
 
 A restored server starts with InnoDB at the backup's point and a new binary
-log, so the copy must be at exactly that point.
+log, so the copy must reach exactly that point.
 [`duckdb_backup_begin`](../reference/functions.md#duckdb_backup_begin)
-records that point (the cut: GTID set and applied position) in the table
-`lake.__mysql.backup_cut` and copies the checkpointed file; at the first
-start after a restore the applier starts at the binary log file that begins
-at the cut's GTID set. The procedures, with XtraBackup or a plain file copy,
+copies the checkpointed file with a cut marker (its applied position and
+GTID set) in `lake.__mysql.backup_cut`;
+[`duckdb_backup_end`](../reference/functions.md#duckdb_backup_end), after
+the InnoDB backup, copies the binary log written meanwhile. At the first
+start after a restore the applier replays that binary log segment up to
+InnoDB's point, then goes on at the binary log file of the restored server
+that begins there. The procedures, with XtraBackup or a plain file copy,
 are in [Backup and restore](../operations/backup.md).

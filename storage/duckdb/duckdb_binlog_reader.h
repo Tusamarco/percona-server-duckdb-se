@@ -49,6 +49,27 @@ class Table_map_event;
 
 namespace duckdb_se {
 
+/** The full path of a binary log named without directory. */
+std::string binlog_full_path(const std::string &base);
+/** The binary logs in the index, oldest first, without directory; empty if
+    the index cannot be read. */
+std::vector<std::string> binlog_files();
+
+/**
+  DWL#14 14b: what the start of a restored backup does. The applier replays
+  the backup's binary log segment (`dir`, files named as on the source) from
+  `from` to `stop`, then goes on at the start of `restart_file`, a binary log
+  of this server.
+*/
+struct RestorePlan {
+  bool replay{false};
+  std::string dir;
+  std::vector<std::string> files;
+  BinlogPos from;
+  BinlogPos stop;
+  std::string restart_file;
+};
+
 /**
   DWL#4 steps 4a to 4c-1: follows the binary log after each sync, assembles
   the transactions that touch loaded tables, decodes their rows and collapses
@@ -277,16 +298,25 @@ class BinlogReader {
   bool current_end(BinlogPos *pos, std::string *err);
   bool initial_position(BinlogPos *pos, std::string *err);
   /**
-    DWL#14 14a: when `applied` is no longer in the binary log and the lake's
-    backup cut marker names it, this is a restored backup. *restart is the
-    start of the newest binary log whose Previous_gtids equal the cut's GTID
-    set (written after the restore); it becomes the applied position, the
-    marker and the old log's load positions are cleared. true with *err when
-    the marker matches but no binary log starts at the cut (InnoDB and the
-    copy come from different points).
+    DWL#14: a lake with a backup cut marker is a restored backup (the live
+    lake never keeps the marker). With its binary log segment in the lake
+    directory, *plan says what to replay: the oldest binary log of this
+    server whose starting GTID set the segment reaches exactly gives the
+    stop and where to go on; the marker records them ('replaying') before
+    anything is applied, so a restart resumes the replay. A copy restored
+    on its own server with its binary logs (no segment, its position still
+    in the binary log) just drops the marker. true with *err otherwise: no
+    segment, a segment of another backup, or no binary log the segment
+    reaches (InnoDB and the copy come from different points).
   */
   bool restore_position(const BinlogPos &applied, const BinlogPos &end,
-                        bool *restored, BinlogPos *restart, std::string *err);
+                        RestorePlan *plan, std::string *err);
+  /** Applies the plan's segment through the normal event path. */
+  bool replay_segment(const RestorePlan &plan, std::string *err);
+  /** After the replay: the applied position moves to the plan's restart
+      file, the marker and the old log's load positions go, in one DuckDB
+      transaction. */
+  bool finish_restore(const RestorePlan &plan, std::string *err);
   bool read_file(const BinlogPos &from, const BinlogPos &end,
                  BinlogPos *reached, bool *eof, std::string *err);
   /**
@@ -420,6 +450,12 @@ class BinlogReader {
   bool m_flush_requested{false};
   /** Idle with nothing pending: all read changes are committed (m_mutex). */
   bool m_caught_up{false};
+  /** DWL#14: replaying a backup's binary log segment (m_mutex). Positions
+      then name the source's files: wait_applied() never takes them as
+      reached. */
+  bool m_replaying{false};
+  /** While replaying: the directory read_file() opens files in. */
+  std::string m_segment_dir;
   std::atomic<bool> m_debug_log{false};
   std::atomic<unsigned long long> m_batch_max_trx{1000};
   std::atomic<unsigned long long> m_batch_max_rows{100000};

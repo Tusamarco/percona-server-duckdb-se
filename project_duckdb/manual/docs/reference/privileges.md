@@ -84,7 +84,7 @@ GRANT SELECT, DELETE, UPDATE ON shop.orders_h TO 'dba'@'localhost';
 | A purge (`SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge'`) | `TRANSACTION_GTID_TAG` plus one of `SYSTEM_VARIABLES_ADMIN`, `SESSION_VARIABLES_ADMIN` or `REPLICATION_APPLIER`; requires `gtid_mode = ON`. See [History, purge and scope](../using/history.md). |
 | Read [`INFORMATION_SCHEMA.DUCKDB_TABLES`](information-schema.md#duckdb_tables) and [`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests) | `PROCESS`. Without it the tables are empty, as InnoDB's INFORMATION_SCHEMA tables. |
 | [`duckdb_check_copy`](functions.md#duckdb_check_copy) | `SELECT` on the table. |
-| [`duckdb_backup_begin`](functions.md#duckdb_backup_begin) | `BACKUP_ADMIN` and `FILE`; the target directory inside `secure_file_priv`. |
+| [`duckdb_backup_begin`](functions.md#duckdb_backup_begin), [`duckdb_backup_end`](functions.md#duckdb_backup_end) | `BACKUP_ADMIN` and `FILE`; the target directory inside `secure_file_priv`. |
 | Global plugin variables (`SET GLOBAL duckdb_...`, including the command variables `duckdb_apply_start_position` and `duckdb_discard_stale_copy`) | `SYSTEM_VARIABLES_ADMIN` (or `SUPER`), as for any global variable. |
 | Session plugin variables and `SET_VAR` hints | None, except `duckdb_history_scope = FULL` (above). [`duckdb_query_lane`](variables.md#duckdb_query_lane) needs no privilege. |
 | `SET sql_log_bin = 0` (loads and GRANTs on replicas) | `SYSTEM_VARIABLES_ADMIN` or `SESSION_VARIABLES_ADMIN`, as in the server. |

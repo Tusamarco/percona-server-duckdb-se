@@ -1,13 +1,14 @@
 # Functions
 
-The plugin registers seven loadable functions when it is loaded, and removes
+The plugin registers eight loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
 | Function | Result | Purpose |
 |---|---|---|
 | [`duckdb_check_copy`](#duckdb_check_copy) | string | Compare a copy with InnoDB, row by row. |
-| [`duckdb_backup_begin`](#duckdb_backup_begin) | string | Copy the DuckDB repository at a backup's cut, for a backup with XtraBackup. |
+| [`duckdb_backup_begin`](#duckdb_backup_begin) | string | Start an online backup: copy the DuckDB repository and hold the binary logs. |
+| [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup: copy the binary log segment for the restore. |
 | [`duckdb_history_count`](#duckdb_history_count) | integer | Count the rows a history DELETE or UPDATE would change. |
 | [`duckdb_history_delete`](#duckdb_history_delete) | string | Delete archived rows of a history table. |
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
@@ -81,45 +82,92 @@ is a bug. After a crash, run it for the tables that matter once
 duckdb_backup_begin('/absolute/backup/directory')
 ```
 
-Takes the cut of a backup on a server where nothing commits, and copies the
-DuckDB repository there. The InnoDB backup (Percona XtraBackup) is taken
-right after, still with no writes, so InnoDB and the copy share the cut. The
-procedure, the restore and the check at the first start are in
+Starts an online backup: copies the DuckDB repository into the directory, at
+the applier's position, and holds the binary logs from there against purge.
+Percona XtraBackup runs next, then
+[`duckdb_backup_end`](#duckdb_backup_end) with the same directory. The
+procedure and the restore are in
 [Backup and restore](../operations/backup.md#xtrabackup).
 
 ```sql
 SELECT duckdb_backup_begin('/backups/2026-12-22/duckdb');
--- backup cut at binlog.000042:1537, GTID set '3e11fa47-...:1-5402':
--- /backups/2026-12-22/duckdb/repository.duckdb (1323008 bytes). Take the
--- InnoDB backup now, with no writes, and restore this file as
--- repository.duckdb in the lake directory
+-- backup begun at binlog.000042:1537: /backups/2026-12-22/duckdb/repository.duckdb
+-- (1323008 bytes). Run the InnoDB backup now (XtraBackup), then
+-- SELECT duckdb_backup_end('/backups/2026-12-22/duckdb')
 ```
 
-How it works: the function reads the end of the binary log and
-`gtid_executed`, and waits (up to 60 seconds) until the applier has applied
-everything up to that end. Then, with the applier held: it checks that
-nothing committed meanwhile, records the cut (`gtid_executed` and the
-applied position) in `lake.__mysql.backup_cut`, checkpoints the repository,
-copies `repository.duckdb` to the directory (as `repository.duckdb.tmp`,
-synced to disk, then renamed) and checks again that nothing committed.
-Offloaded queries go on meanwhile; the applier waits for the copy. The line
-is also written to the error log.
+How it works: with the applier held, the function reads the applied
+position P, records a cut marker (P and `gtid_executed`) in
+`lake.__mysql.backup_cut`, checkpoints the repository, copies
+`repository.duckdb` to the directory (as `repository.duckdb.tmp`, synced to
+disk, then renamed) and removes the marker again: only the copy keeps it.
+It then registers a hold on P's binary log file, so that no binary log from
+P on is purged until `duckdb_backup_end`. Writes and offloaded queries go
+on; the applier waits for the copy and catches up after. The backup stays
+pending in memory
+([`duckdb_backup_state`](status.md#duckdb_backup_state)); a new
+`duckdb_backup_begin` replaces a pending one (with a warning in the error
+log). The line is also written to the error log.
 
 - **Argument**: one constant string, an existing directory given as an
   absolute path, inside `secure_file_priv`. It must not hold a
-  `repository.duckdb` already.
+  `repository.duckdb` or a `binlog_segment` already.
 - **Result**: a string, the line above.
 - **Privileges**: `BACKUP_ADMIN` and `FILE`.
 - **Errors**: inside a transaction; without the privileges ("the
   BACKUP_ADMIN and FILE privileges are required"); the binary log disabled;
   the repository closed; a relative or missing directory ("'<dir>' is not
   an existing directory (absolute path)"); outside `secure_file_priv`, or
-  `secure_file_priv` NULL; a `repository.duckdb` already in the directory
-  ("... exists already"); the applier not running, or behind for more than
-  60 seconds ("... try again"); a commit while the function worked
-  ("transactions were committed meanwhile: duckdb_backup_begin needs a
-  server where nothing commits ..."; the partial copy is removed); a
+  `secure_file_priv` NULL; a backup already in the directory ("... holds a
+  backup already"); another `duckdb_backup_begin` or `duckdb_backup_end`
+  running; no applied position yet; a copy being refreshed after a DDL
+  ("try again when INFORMATION_SCHEMA.DUCKDB_TABLES shows it LOADED"); a
   checkpoint that left the WAL not empty ("try again").
+
+## duckdb_backup_end
+
+```sql
+duckdb_backup_end('/absolute/backup/directory')
+```
+
+Ends the online backup begun with
+[`duckdb_backup_begin`](#duckdb_backup_begin) into the same directory, after
+the InnoDB backup: copies the binary log from the copy's position to the
+current end into `<directory>/binlog_segment`, and releases the hold. At
+restore, the applier replays this segment up to InnoDB's point
+([Backup and restore](../operations/backup.md#restore-rule)).
+
+```sql
+SELECT duckdb_backup_end('/backups/2026-12-22/duckdb');
+-- binary log segment binlog.000042:1537 to binlog.000043:52310 (2 files,
+-- 1210442 bytes): /backups/2026-12-22/duckdb/binlog_segment. Restore it
+-- with the InnoDB backup: repository.duckdb and binlog_segment into the
+-- lake directory
+```
+
+How it works: the function waits (up to 60 seconds) until the applier has
+applied everything committed up to the current end E, and checks that no
+table with a copy was changed by DDL, loaded, unloaded or dropped since
+`duckdb_backup_begin`. It copies each binary log file from P's file to E's
+(the last one up to E) into `binlog_segment.tmp`, checks that no event in
+the range is DDL on a table with a copy, writes a `manifest` (start, end,
+the server's `gtid_purged`, each file and its size), syncs and renames the
+directory to `binlog_segment`, and releases the hold. The line is also
+written to the error log.
+
+- **Argument**: the directory given to `duckdb_backup_begin`.
+- **Result**: a string, the line above.
+- **Privileges**: `BACKUP_ADMIN` and `FILE`.
+- **Errors**: as for `duckdb_backup_begin` (transaction, privileges,
+  directory); no backup pending ("no backup begun: run duckdb_backup_begin
+  first (a backup begun before a restart of mysqld cannot be ended)");
+  another directory than the begin's ("the backup was begun into ..., not
+  ..."); `binlog_segment` already in the directory; the applier not
+  running, or behind for more than 60 seconds ("... try again", the backup
+  stays pending); a table with a copy changed meanwhile, or DDL on one in
+  the range ("take the backup again (XtraBackup with --lock-ddl=ON)": the
+  backup is ended, its hold released); P's binary log file no longer in
+  the index.
 
 ## History maintenance functions
 

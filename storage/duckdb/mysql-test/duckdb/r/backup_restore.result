@@ -1,4 +1,4 @@
-call mtr.add_suppression("Plugin duckdb reported: 'binlog reader: the DuckDB copy was backed up at GTID set .* but no binary log starts at that set");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader: the DuckDB copy .* backup");
 call mtr.add_suppression("Plugin duckdb reported: 'DuckDB repository directory .* is inside secure_file_priv");
 GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
 CREATE TABLE bk (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
@@ -23,17 +23,35 @@ CREATE USER bk_user@localhost;
 GRANT SELECT ON *.* TO bk_user@localhost;
 SELECT duckdb_backup_begin('BK1');
 ERROR HY000: duckdb_backup_begin UDF failed; the BACKUP_ADMIN and FILE privileges are required
+SELECT duckdb_backup_end('BK1');
+ERROR HY000: duckdb_backup_end UDF failed; the BACKUP_ADMIN and FILE privileges are required
 DROP USER bk_user@localhost;
-# The cut, on a server where nothing commits
-SELECT duckdb_backup_begin('BK1') LIKE 'backup cut at binlog.%' AS taken;
-taken
+# duckdb_backup_end without a backup begun
+SELECT duckdb_backup_end('BK1');
+ERROR HY000: duckdb_backup_end UDF failed; no backup begun: run duckdb_backup_begin first (a backup begun before a restart of mysqld cannot be ended)
+# A backup with nothing written meanwhile
+SELECT duckdb_backup_begin('BK1') LIKE 'backup begun at binlog.%' AS begun;
+begun
 1
-# A second backup into the same directory is refused
+SELECT VARIABLE_VALUE LIKE 'begun % binary logs held from binlog.%' AS pending
+FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_backup_state';
+pending
+1
+# Another directory for the end, or a directory holding a backup: refused
+SELECT duckdb_backup_end('BK2');
+ERROR HY000: duckdb_backup_end UDF failed; the backup was begun into BK1, not 'BK2'
 SELECT duckdb_backup_begin('BK1');
-ERROR HY000: duckdb_backup_begin UDF failed; BK1/repository.duckdb exists already
-# Restore: InnoDB at the cut, no binary logs, the copy of the cut
+ERROR HY000: duckdb_backup_begin UDF failed; 'BK1' holds a backup already (repository.duckdb or binlog_segment)
+SELECT duckdb_backup_end('BK1') LIKE 'binary log segment binlog.% to binlog.%' AS ended;
+ended
+1
+SELECT VARIABLE_VALUE = '' AS nothing_pending
+FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_backup_state';
+nothing_pending
+1
+# Restore: InnoDB at the backup's point, no binary logs, the backup in the lake
 # restart
-Pattern "binlog applier: restored backup: the copy was cut at binlog.[0-9]+:[0-9]+, GTID set .*, which is where binlog.000001 starts" found
+Pattern "binlog applier: restored backup: binary log segment replayed up to binlog.[0-9]+:[0-9]+; applying from binlog.000001" found
 # The copy keeps its archived rows and equals InnoDB
 SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk;
 full_rows
@@ -41,21 +59,57 @@ full_rows
 SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%2 archived%' AS identical;
 identical
 1
-# The restored server goes on: its changes reach the copy
+# An online backup: the writes between begin and end reach the copy
+# through the replay of the segment
+SELECT duckdb_backup_begin('BK2') LIKE 'backup begun at binlog.%' AS begun;
+begun
+1
 INSERT INTO bk VALUES (7, 7);
 UPDATE bk SET v = 30 WHERE id = 3;
 SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM bk WHERE id = 4;
 SET gtid_next = 'AUTOMATIC';
+SELECT duckdb_backup_end('BK2') LIKE 'binary log segment binlog.% to binlog.%' AS ended;
+ended
+1
+# restart
 # SELECT id, v FROM bk ORDER BY id
 SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk;
 full_rows
 7
-# A copy from another point than InnoDB: the applier refuses to start
-SELECT duckdb_backup_begin('BK2') LIKE 'backup cut at binlog.%' AS taken;
-taken
+SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%3 archived%' AS identical;
+identical
 1
+# The restored server goes on: its changes reach the copy
 INSERT INTO bk VALUES (8, 8);
+# SELECT id, v FROM bk ORDER BY id
+# DDL on a table with a copy during the backup: duckdb_backup_end refuses
+# (the registry changed, or the DDL is in the segment: either message)
+SELECT duckdb_backup_begin('BK4') LIKE 'backup begun at binlog.%' AS begun;
+begun
+1
+ALTER TABLE bk ADD COLUMN note INT;
+SELECT duckdb_backup_end('BK4');
+ERROR HY000: duckdb_backup_end UDF failed; DDL during the backup refused
+SELECT VARIABLE_VALUE = '' AS nothing_pending
+FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_backup_state';
+nothing_pending
+1
+ALTER TABLE bk DROP COLUMN note;
+# Writes after the end: the segment does not reach InnoDB's point
+SELECT duckdb_backup_begin('BK3') LIKE 'backup begun at binlog.%' AS begun;
+begun
+1
+SELECT duckdb_backup_end('BK3') LIKE 'binary log segment binlog.% to binlog.%' AS ended;
+ended
+1
+INSERT INTO bk VALUES (9, 9);
+# restart
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+applier_stopped
+1
+# A copy without its segment: the applier stops
 # restart
 SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
 WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';

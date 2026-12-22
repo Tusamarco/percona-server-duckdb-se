@@ -35,7 +35,7 @@
 #include "sql/mysqld.h"  // mysql_real_data_home, opt_secure_file_priv
 #include "sql/sql_class.h"  // THD::is_killed
 #include "storage/duckdb/duckdb_applier.h"
-#include "storage/duckdb/duckdb_backup.h"  // backup_cut_create_sql
+#include "storage/duckdb/duckdb_backup.h"  // backup_cut_sql
 #include "storage/duckdb/duckdb_executor.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_mysql_functions.h"
@@ -453,7 +453,7 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
       run(history_requests_create_sql(), &msg) ||
       run_all(history_requests_migration_sql(), &msg) ||
       run(applied_position_create_sql(), &msg) ||
-      run(backup_cut_create_sql(), &msg) ||
+      run_all(backup_cut_sql(), &msg) ||
       // From now on DuckDB can read and write files only inside the lake
       // directory and cannot reach the network. The lake directory holds
       // everything DuckDB needs: repository.duckdb and its WAL, and tmp/

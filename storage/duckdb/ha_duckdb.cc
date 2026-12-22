@@ -1076,6 +1076,11 @@ int show_reader_state(THD *, SHOW_VAR *var, char *buff) {
 }
 
 // Monitoring (2026-11-20): numbers PMM / Prometheus collect as they are.
+// DWL#14: a backup begun and not ended (duckdb_backup_end), or empty.
+int show_backup_state(THD *, SHOW_VAR *var, char *buff) {
+  return show_text(var, buff, backup_state());
+}
+
 int show_reader_state_code(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().state_code);
 }
@@ -1561,6 +1566,8 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_SCOPE_GLOBAL},
     {"duckdb_applied_gtid", reinterpret_cast<char *>(&show_applied_gtid),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_backup_state", reinterpret_cast<char *>(&show_backup_state),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {nullptr, nullptr, SHOW_LONG, SHOW_SCOPE_GLOBAL}};
 
 // clean_up() destroys the binary log (mysql_bin_log.cleanup()) before
@@ -1685,8 +1692,8 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
   // Backup of the copies (DWL#14).
   if (register_backup_functions(reg_srv)) {
     DUCKDB_LOG_ERROR(
-        "cannot register the function duckdb_backup_begin. Plugin not "
-        "loaded.");
+        "cannot register the functions duckdb_backup_begin and "
+        "duckdb_backup_end. Plugin not loaded.");
     return fail();
   }
   if (srv_encryption) {

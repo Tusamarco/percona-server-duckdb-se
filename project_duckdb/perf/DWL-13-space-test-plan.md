@@ -31,7 +31,7 @@ the tests are suggestions.
    `duckdb_checkpoint_threshold = 256M` (the default). Save them:
 
    ```bash
-   mysql -e "SHOW GLOBAL VARIABLES LIKE 'duckdb%'" > settings.txt
+   mysql -e "SHOW GLOBAL VARIABLES LIKE 'duckdb%'" | tee -a settings.txt
    ```
 
 5. **Workload**: sysbench-tpcc with `--duckdb=on` (as in the DWL-11
@@ -39,7 +39,46 @@ the tests are suggestions.
    **Purges need aged data**: on a fresh schema they delete nothing.
    Age it first with a plain load until
    `SELECT MIN(m) FROM (SELECT MIN(no_o_id) m FROM new_orders1 GROUP BY no_w_id, no_d_id) t`
-   is past about 3050.
+   is past about 3050 (step "age" in the tests below).
+6. **Shell variables used by every step** (one shell per test; the
+   sampler's shell needs them too). The same data size for all tests:
+
+   ```bash
+   cd sysbench-tpcc/duckdb
+   export OUT=/opt/results/duckdb
+   export MYSQL_PWD=dba
+   export LAKE=/opt/mysql_instances/duck97/data/duckdb_data/
+   export O="--mysql-host=127.0.0.1 --mysql-port=3306  --mysql-user=dba --mysql-password=dba --mysql-db=tpcc --db-driver=mysql --tables=10 --scale=2 --report-interval=1  --histogram --report_csv=yes  --stats_format=csv --db-ps-mode=disable --mysql-ssl=preferred --duckdb=on"
+   M="mysql -udba -h127.0.0.1 -N -B"
+   TABLES=10                              # the --tables of $O, used by the loops below
+   R=$OUT/dwl13-results; mkdir -p $R
+   ```
+
+7. **Privileges** of `dba`, besides what sysbench needs:
+   `DUCKDB_HISTORY_READER` (FULL scope, test C) and
+   `DUCKDB_HISTORY_ADMIN` plus `DELETE` on `tpcc` (test D):
+
+   ```sql
+   GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO dba@'127.0.0.1';
+   ```
+
+8. **Two helpers** used below, in the test's shell:
+
+   ```bash
+   # The applier has applied everything: no lag left
+   wait_idle() {
+     until [ "$($M -e "SELECT VARIABLE_VALUE FROM performance_schema.global_status
+                WHERE VARIABLE_NAME = 'duckdb_apply_lag_bytes'")" = "0" ]; do sleep 5; done
+   }
+   # Ages the schema: plain load (no purge) in 10-minute runs until purges
+   # can delete (new_orders1 past o_id 3050 in every district)
+   age() {
+     until [ "$($M -e "SELECT MIN(m) FROM (SELECT MIN(no_o_id) m FROM tpcc.new_orders1
+                GROUP BY no_w_id, no_d_id) t")" -gt 3050 ]; do
+       sysbench ./tpcc_duckdb.lua $O "$@" --threads=64 --time=600 run 2>&1 | tee -a $R/age-$TEST.out
+     done
+   }
+   ```
 
 ## 1. The two measurements used by every test
 
@@ -47,16 +86,16 @@ the tests are suggestions.
 effect on the load). Leave it running in a `screen` for the whole test:
 
 ```bash
-M="mysql -h <host> -P <port> -u <user> -p<password> -N -B"
-LAKE=<lake dir>; OUT=~/dwl13-results/sizes.csv; mkdir -p $(dirname $OUT)
-echo "time,file_bytes,wal_bytes,dir_bytes,wal_status_bytes,rows_written" > $OUT
+# the variables of 0.6; TEST is the test's letter
+CSV=$R/sizes-$TEST.csv
+echo "time,file_bytes,wal_bytes,dir_bytes,wal_status_bytes,rows_written" | tee -a $CSV
 while true; do
   F=$(stat -c %s $LAKE/repository.duckdb)
   W=$(stat -c %s $LAKE/repository.duckdb.wal 2>/dev/null || echo 0)
   D=$(du -sb $LAKE | cut -f1)
   S=$($M -e "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='duckdb_wal_bytes'")
-  R=$($M -e "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='duckdb_apply_rows_written'")
-  echo "$(date +%F_%T),$F,$W,$D,$S,$R" >> $OUT
+  ROWS=$($M -e "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='duckdb_apply_rows_written'")
+  echo "$(date +%F_%T),$F,$W,$D,$S,$ROWS" | tee -a $CSV
   sleep 300
 done
 ```
@@ -66,13 +105,30 @@ engine is OFF for a few seconds: offloaded queries run on InnoDB
 meanwhile, FULL scope queries fail, the applier waits and catches up):
 
 ```bash
-$M -e "SET GLOBAL duckdb_enable = OFF"     # closes the file, checkpoints the WAL
-duckdb -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
-           SELECT now(), * FROM pragma_database_size();
-           SELECT schema_name, table_name, estimated_size
-             FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY 3 DESC;" \
-  >> ~/dwl13-results/free-$(date +%F).txt
-$M -e "SET GLOBAL duckdb_enable = ON"
+# snapshot <label>: one file per snapshot, $R/free-<test>-<label>.txt.
+# With HIST=1 it also counts, per history table, all rows and archived rows
+# (tests C and D), and the median order id of the archived order lines.
+snapshot() {
+  local F=$R/free-$TEST-$1.txt Q=""
+  if [ "$HIST" = 1 ]; then
+    for t in orders order_line history; do for i in $(seq 1 $TABLES); do
+      Q="$Q SELECT '$t$i' AS tbl, COUNT(*) AS all_rows, COUNT(__archived_at) AS archived FROM lake.tpcc.$t$i UNION ALL"
+    done; done
+    Q="${Q% UNION ALL} ORDER BY tbl;"
+    for i in $(seq 1 $TABLES); do
+      Q="$Q SELECT 'order_line$i' AS tbl, median(ol_o_id) AS archived_median_o_id
+              FROM lake.tpcc.order_line$i WHERE __archived_at IS NOT NULL;"
+    done
+  fi
+  $M -e "SET GLOBAL duckdb_enable = OFF"     # closes the file, checkpoints the WAL
+  ls -l $LAKE | tee -a $F
+  duckdb -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
+             SELECT now(), * FROM pragma_database_size();
+             SELECT schema_name, table_name, estimated_size
+               FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY 3 DESC;
+             $Q" | tee -a $F
+  $M -e "SET GLOBAL duckdb_enable = ON"
+}
 ```
 
 `pragma_database_size()` gives `total_blocks`, `used_blocks`,
@@ -90,41 +146,219 @@ back to the file system.
 | D | History requests | 1 hour, after C | `duckdb_history_delete` of a large share of the archived rows (for example the oldest half): free blocks after, and after `duckdb_history_undo_max_retention_days` expires the undo copy (or with undo OFF) |
 | E | Offline compaction trial | 1 hour, after C or D | The size a compacted copy would have, and how long it takes (below) |
 
-### Test A, step by step
+Order: A, then B on A's data; C on a fresh schema, then D and E on C's
+data. Every test runs in a `screen` (the 3-day tests outlive a login),
+with the variables and helpers of 0.6-0.8 in its shell (`TEST=<letter>`),
+and the sampler 1a in a `screen` of its own
+(started at the step that says so, stopped with Ctrl-C at the end of the
+test).
+
+### Test A: continuous writes, no history (3 days)
+
+TPC-C only inserts, so without purges the data never stops growing and
+the question "does the file stop growing" has no answer. A runs with
+**untagged purges** (`--enable_purge=yes`, `--purge_tag` off): they reach
+DuckDB as plain deletes, the data size levels off, and we see whether
+DuckDB reuses the deleted rows' blocks. `--purge_weight=10` is a first
+guess to balance the new orders (weight 10 of 23); if `order_line1`
+still grows a lot from one day to the next, raise it for the next run.
 
 ```bash
-# fresh schema, loaded, then the sampler (1a) in another screen
+TEST=A HIST=0
+# 1. Fresh schema, the copies loaded, the schema aged (purges can delete)
 sysbench ./tpcc_duckdb.lua $O cleanup
 sysbench ./tpcc_duckdb.lua $O --threads=32 prepare
 sysbench ./tpcc_duckdb.lua $O --threads=10 duckdb_load
-# snapshot 1b once now (day 0)
-sysbench ./tpcc_duckdb.lua $O --threads=64 --time=259200 --report-interval=60 run > A-sysbench.out
-# snapshot 1b once a day, and at the end
+age
+wait_idle
+$M -e "SHOW GLOBAL VARIABLES LIKE 'duckdb%'" | tee -a $R/settings-A.txt
+# 2. Sampler 1a in another screen (TEST=A), then the day-0 snapshot
+snapshot day0
+$M -e "SELECT COUNT(*) FROM tpcc.order_line1" | tee -a $R/rows-A-day0.txt
+# 3. The load, 3 days
+sysbench ./tpcc_duckdb.lua $O --threads=64 --enable_purge=yes --purge_weight=10 \
+  --time=259200 run 2>&1 | tee -a $R/A-sysbench.out &
+# 4. Once a day while it runs (day1, day2):
+snapshot day1
+$M -e "SELECT COUNT(*) FROM tpcc.order_line1" | tee -a $R/rows-A-day1.txt
+# 5. At the end: wait for the applier, last snapshot, check the copies
+wait
+wait_idle
+snapshot end
+$M -e "SELECT COUNT(*) FROM tpcc.order_line1" | tee -a $R/rows-A-end.txt
+sysbench ./tpcc_duckdb.lua $O --threads=1 duckdb_check 2>&1 | tee -a $R/A-check.out
+tail -2 $R/A-check.out                 # must say: duckdb_check PASSED
+# 6. Stop the sampler (Ctrl-C in its screen)
 ```
 
-### Test E, the compaction trial (engine OFF for the whole copy)
+### Test B: unload and reload a large copy (1 hour, on A's data)
+
+No load runs during B, so every change in the file comes from the unload
+and the load.
 
 ```bash
+TEST=B HIST=0
+# 1. Sampler 1a in another screen (TEST=B); the applier idle
+wait_idle
+# 2. Before: the biggest copy is the first line of duckdb_tables() in the
+#    snapshot (estimated_size); below it is order_line1, change it if not
+snapshot before
+T=tpcc.order_line1
+$M -e "SELECT COUNT(*) FROM $T" | tee -a $R/rows-B.txt
+# 3. Unload
+time $M -e "ALTER TABLE $T SECONDARY_UNLOAD"
+snapshot after-unload
+# 4. Load again
+time $M -e "ALTER TABLE $T SECONDARY_LOAD"
+wait_idle
+snapshot after-reload
+# 5. A second cycle: do the free blocks get reused again, or does the
+#    file grow at each cycle?
+time $M -e "ALTER TABLE $T SECONDARY_UNLOAD"
+snapshot after-unload2
+time $M -e "ALTER TABLE $T SECONDARY_LOAD"
+wait_idle
+snapshot after-reload2
+# 6. Check the copy, stop the sampler
+$M -e "SELECT duckdb_check_copy('$T')" | tee -a $R/B-check.txt
+```
+
+The numbers to read: file size (`ls -l` at the top of each snapshot) and
+`free_blocks`, in the five snapshots.
+
+### Test C: history, writes with tagged purges (3 days)
+
+```bash
+TEST=C HIST=1
+OH="$O --duckdb_history=orders,order_line,history"
+# 1. Fresh schema; history copies loaded before any purge, so every purged
+#    row is archived; the schema aged without purges
+sysbench ./tpcc_duckdb.lua $OH --duckdb_unload_history=on duckdb_unload
+sysbench ./tpcc_duckdb.lua $OH cleanup
+sysbench ./tpcc_duckdb.lua $OH --threads=32 prepare
+sysbench ./tpcc_duckdb.lua $OH --threads=10 duckdb_load
+O="$OH" age                            # age() uses $O
+wait_idle
+$M -e "SHOW GLOBAL VARIABLES LIKE 'duckdb%'" | tee -a $R/settings-C.txt
+# 2. Sampler 1a in another screen (TEST=C), then the day-0 snapshot
+#    (archived counts are 0 here)
+snapshot day0
+# 3. The load with tagged purges, 3 days
+sysbench ./tpcc_duckdb.lua $OH --threads=64 --enable_purge=yes --purge_tag=on \
+  --time=259200 run 2>&1 | tee -a $R/C-sysbench.out &
+# 4. Once a day while it runs (day1, day2)
+snapshot day1
+# 5. At the end
+wait
+wait_idle
+snapshot end
+sysbench ./tpcc_duckdb.lua $OH --threads=1 duckdb_check 2>&1 | tee -a $R/C-check.out
+tail -2 $R/C-check.out                 # must say: duckdb_check PASSED
+# 6. Stop the sampler
+```
+
+Bytes per archived row, from two snapshots: (file size growth, or better
+`used_blocks` growth x `block_size`) divided by the growth of the
+archived counts. Live rows change too (new orders, purges), so we also
+read the `estimated_size` of each table.
+
+`duckdb_unload` in step 1 deletes the archived rows of an earlier run
+(`--duckdb_unload_history=on`): skip it on a server that never had
+history copies of `tpcc`.
+
+### Test D: history requests (1 hour, after C)
+
+We delete about half of the archived order lines with
+`duckdb_history_delete`: tables 1-5 with an undo window (the rows are
+marked, the space is given back when the request becomes final), tables
+6-10 without undo (`duckdb_history_undo = OFF`, the rows are deleted at
+once). No load runs during D.
+
+```bash
+TEST=D HIST=1
+# 1. Sampler 1a in another screen (TEST=D); the applier idle; before
+wait_idle
+snapshot before
+# 2. The cut per table: the median order id of the archived order lines,
+#    at the end of free-D-before.txt (archived_median_o_id); write it as
+#    MED[1] ... MED[10]:
+MED=(_ <med1> <med2> <med3> <med4> <med5> <med6> <med7> <med8> <med9> <med10>)
+# 3. Tables 1-5 with an undo window of 1 day (no reload of the copy)
+for i in 1 2 3 4 5; do
+  $M -e "ALTER TABLE tpcc.order_line$i SECONDARY_ENGINE_ATTRIBUTE =
+         '{\"retain_history\": true, \"history_undo_days\": 1}'"
+done
+# 4. The requests: archived rows only (force FALSE), local
+for i in $(seq 1 $TABLES); do
+  U=""; [ $i -gt 5 ] && U="SET SESSION duckdb_history_undo = OFF;"
+  time $M -e "$U SELECT duckdb_history_delete(
+     'DELETE FROM tpcc.order_line$i WHERE ol_o_id < ${MED[$i]}', FALSE)" \
+     | tee -a $R/D-requests.txt
+done
+cat $R/D-requests.txt                  # request ids and rows deleted
+snapshot after-delete
+# 5. Tables 1-5: make their requests final now (as at the end of the undo
+#    window), with the ids of step 4
+for id in <ids of tables 1-5>; do
+  $M -e "SELECT duckdb_history_undo_purge($id)" | tee -a $R/D-requests.txt
+done
+snapshot after-final
+# 6. Check, stop the sampler
+sysbench ./tpcc_duckdb.lua $O --duckdb_history=orders,order_line,history \
+  --threads=1 duckdb_check 2>&1 | tee -a $R/D-check.out
+```
+
+`duckdb_check` compares the archived rows with the purge log, so it
+reports the order lines deleted in step 4 as missing: expected; the LIVE
+comparisons must still be identical.
+
+The numbers to read: `used_blocks`, `free_blocks` and the file size in
+the three snapshots, for tables 1-5 (undo) and 6-10 (no undo) through
+their `estimated_size`.
+
+### Test E: the offline compaction trial (1 hour, after C or D)
+
+The engine is OFF for the whole copy: offloaded queries run on InnoDB
+meanwhile, FULL scope queries fail, the applier catches up after.
+
+```bash
+TEST=E HIST=1
+# 1. No load; the applier idle; before
+wait_idle
+snapshot before
+# 2. The copy into a new file on another disk
 $M -e "SET GLOBAL duckdb_enable = OFF"
 time duckdb -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
                 ATTACH '/<other disk>/compact.duckdb' AS compact;
                 COPY FROM DATABASE lake TO compact;"
 $M -e "SET GLOBAL duckdb_enable = ON"
-ls -l $LAKE/repository.duckdb /<other disk>/compact.duckdb
+# 3. The sizes and the free blocks of the compacted file
+ls -l $LAKE/repository.duckdb /<other disk>/compact.duckdb | tee -a $R/E-sizes.txt
+duckdb -c "ATTACH '/<other disk>/compact.duckdb' AS compact (READ_ONLY);
+           SELECT * FROM pragma_database_size();" | tee -a $R/E-sizes.txt
+# 4. Delete the trial file
+rm /<other disk>/compact.duckdb
 ```
 
 This only measures. **Do not put `compact.duckdb` in place of the lake**:
 the swap is what DWL-13 has to design and test (row counts and
-`duckdb_check_copy` before and after). Delete the trial file afterwards.
+`duckdb_check_copy` before and after).
 
 ## 3. What to send back
 
-- `sizes.csv` of each test and the daily `free-*.txt` files.
-- `settings.txt`, the sysbench `run` line and the data size
-  (`--tables`, `--scale`).
-- Test B: the four numbers (file size and free blocks, after unload and
-  after reload).
-- Test E: the time of the copy and the two file sizes.
+The whole `$OUT/dwl13-results` directory (`/opt/results/duckdb/dwl13-results`):
+
+- `sizes-<test>.csv` and the snapshots `free-<test>-<label>.txt` of each
+  test.
+- `settings-A.txt`, `settings-C.txt`, the sysbench `run` lines and the
+  data size (`--tables`, `--scale`), and `A-sysbench.out`,
+  `C-sysbench.out`.
+- `rows-A-*.txt` (does the data level off?), the `*-check.out` /
+  `B-check.txt` results.
+- Tests B and D: the times of the unloads, loads and requests (the
+  `time` output, copied from the screen).
+- Test D: `D-requests.txt`. Test E: `E-sizes.txt` and the time of the
+  copy.
 - Anything odd in the error log (`grep -i duckdb` on it).
 
 Results go to `project_duckdb/perf/results-<date>-dwl13-space.txt`,

@@ -71,6 +71,11 @@ the hot backup of a source (14b), CLONE (14d).
    history) written to Parquet (or CSV) with DuckDB's `COPY ... TO`, for
    other tools; privileges as for reading the table (FULL scope needs
    `DUCKDB_HISTORY_READER`).
+8. **Logical backup and restore, added 2026-12-22** (Marco): tables with
+   a copy backed up and restored with a logical tool (mydumper /
+   myloader), history included: the archived rows dumped with the live
+   ones, and restored into the DuckDB copy, never into InnoDB as live
+   rows.
 
 ## Dependent Tasks
 
@@ -183,6 +188,24 @@ checks as `adopt_history_from`.
 **14g. Import and export** (requirements 6 and 7): independent of the
 rest, can go first or last.
 
+**14h. Logical backup and restore of history tables (requirement 8,
+mydumper / myloader), added 2026-12-22.** After 14b, built on 14g's
+export and history import. To design:
+
+- dump: archived rows are read only under FULL scope (the dump user needs
+  `DUCKDB_HISTORY_READER`, the session `duckdb_history_scope = FULL`;
+  mydumper sets session variables from its configuration file); whether
+  `__archived_at` is visible (an open question of the design doc) or the
+  archived rows go to separate files;
+- consistency: FULL reads run in DuckDB, outside InnoDB's snapshot; the
+  dump is consistent only if the copy is at mydumper's snapshot (writes
+  stopped, or a wait for the applier at the snapshot's GTID set);
+- restore: live rows through InnoDB (the applier follows), archived rows
+  into the copy with their `__archived_at` (14g's history import, with
+  its checks); myloader alone would insert archived rows into InnoDB as
+  live rows: refused or documented as wrong;
+- classic tables need nothing: their copy is reloaded from InnoDB.
+
 #### Decisions (Marco, 2026-12-21)
 
 1. Hot backup: the binlog segment (14b).
@@ -249,6 +272,167 @@ section 53 with real XtraBackup (results log 2026-12-22). Docs: manual
 `reference/privileges.md`, `architecture/storage.md`, `config/lake.md`,
 `operations/limitations.md`, `about/comparison.md`; design doc section
 "History retention" and the readiness table.
+
+### Design note 14b: hot backup with the binary log segment (2026-12-22, for Marco's review)
+
+#### Facts checked
+
+- XtraBackup 9.7 gets its consistent point X by `FLUSH NO_WRITE_TO_BINLOG
+  BINARY LOGS` then one read of `performance_schema.log_status` (binary
+  log file and position, `gtid_executed`, InnoDB LSN together) (pxb-docs
+  9.7, "How Percona XtraBackup works"). With `binlog_order_commits = ON`
+  (required by the plugin) X is a prefix of the binary log: every
+  transaction before X in the binary log is in the backup, none after.
+- `--lock-ddl=ON` (default) blocks DDL from the start of the backup to the
+  end; `--lock-ddl=REDUCED` allows DDL during the copy. DML never blocked.
+- The reader can already hold binary logs against purge with a registered
+  `Log_info` (`protect_binlog`); a backup can hold its own the same way.
+- A restored server (14a test) gets a new server UUID and writes new
+  binary logs after the file XtraBackup copied; names can collide with
+  the source's (the source's `binlog.000003` and the copied
+  `binlog.000003` are different files).
+
+#### Flow
+
+1. `duckdb_backup_begin('<dir>')`: as in 14a but without the "nothing
+   commits" check. Under `apply_mutex`: the cut marker gets the applied
+   position P and kind `online`; `CHECKPOINT`; copy, sync, rename. The
+   binary log file of P and every later one are held against purge until
+   step 3 (a second registered `Log_info`). The applier waits for the
+   copy (as in 14a); InnoDB commits go on.
+2. XtraBackup runs, as usual (X after P).
+3. `duckdb_backup_end('<dir>')`, right after XtraBackup: copies the binary
+   log files from P's file to the active one (the active one up to its
+   committed end, which is after X) into `<dir>/binlog_segment/`, synced,
+   with a manifest (file names, sizes, end position, checksum), and
+   releases the hold. The result names the range and the size.
+
+At restore the user copies `<dir>` into the lake directory (`rsync -av`):
+`repository.duckdb` and `binlog_segment/`.
+
+4. At the first start (extends 14a's `restore_position`): the marker is
+   `online` and the applied position P is not in the binary log.
+   - X is read from the restored server, not given by the user: the
+     oldest file of its binary log index starts at X (its Previous_gtids
+     plus `gtid_purged`, as in 14a). Not "gtid_executed now": a restored
+     server that kept the source's `server_uuid` gives its new
+     transactions the same GTIDs as the source's later ones.
+   - The applier reads the segment from P, through the normal event path
+     (same batches, purges archived, applied position in the same DuckDB
+     transaction), and stops before the first transaction whose GTID is
+     not in X.
+   - Exactness check: Previous_gtids of the segment's first file plus
+     every GTID of the segment up to the stop must equal X. A short
+     segment (X beyond its end), a missing one, or a mismatch: the applier
+     stops with an error, never starts silently.
+   - Then, in one DuckDB transaction: the applied position moves to the
+     restored server's file that starts at X (14a rule), the marker is
+     removed, old load positions cleared; the segment directory can be
+     deleted (we log it, we do not delete it).
+   - Crash during the replay: positions inside the segment get their own
+     name space (for example `binlog_segment/binlog.000042` in
+     `applied_position`, never compared with the restored server's
+     files); the marker stays until the end, so a restart resumes the
+     replay.
+5. A quiesced backup (14a) is the same flow with an empty replay: begin
+   and end both run, the segment holds no transaction after P.
+
+#### Proposals and choices for Marco
+
+1. **One flow, both functions always.** `duckdb_backup_begin` no longer
+   refuses commits; `duckdb_backup_end` is always run after XtraBackup.
+   Simpler than two modes. Risk: an end forgotten on a busy server is
+   found only at restore ("the backup was taken while writes ran and has
+   no binary log segment"). Mitigation: a status variable shows a backup
+   begun and not ended (and the binlog hold), the next begin warns.
+   Alternative: keep 14a's refusal unless `duckdb_backup_begin('<dir>',
+   'ONLINE')`.
+2. **DDL in the segment.** A refresh during the replay would read InnoDB
+   at X while the segment is still before X: the existing load-position
+   logic compares positions of one binary log, not of two. First version:
+   `duckdb_backup_end` scans the segment and refuses when it holds DDL on
+   a table with a copy ("take the backup again with --lock-ddl=ON"); with
+   the default `--lock-ddl=ON` only the short window between begin and
+   XtraBackup's lock can hold one. Supporting it is a later step.
+3. **The applier paused during the file copy** (minutes for a large
+   file: the copy lags meanwhile, InnoDB does not). Option to measure:
+   DuckDB writes the main file only at checkpoints (commits go to the
+   WAL; large appends write to free blocks not yet referenced), so a copy
+   taken right after a `CHECKPOINT` with automatic checkpoints held off
+   (`checkpoint_threshold` raised for the copy) may not need the pause.
+   To verify in DuckDB's code and by test before relying on it; first
+   version keeps the pause.
+4. **Segment size.** All binary log events for the time of the
+   XtraBackup run, not only the copied tables'. Filtering at `end` (only
+   events of tables with a copy) is a later optimization.
+5. **Binary log encryption** (`binlog_encryption = ON`): the copied files
+   are encrypted; reading them at restore needs the source's keyring. To
+   verify (DWL#19).
+
+#### Decisions (Marco, 2026-12-22)
+
+1. One flow: `duckdb_backup_begin` and `duckdb_backup_end` always run
+   both; begin no longer refuses commits.
+2. DDL on a table with a copy inside the segment: `duckdb_backup_end`
+   refuses.
+3. The applier stays paused for the file copy (the copy without the pause
+   stays an option to measure).
+
+#### As implemented (2026-12-22)
+
+Changes from the flow above, agreed before the code ("ok go ahead"):
+
+- **The marker lives only in the copy.** `duckdb_backup_begin` writes the
+  cut marker, checkpoints, copies the file, then deletes the marker from
+  the live repository: a marker in the server's own repository would make
+  its next start look like a restore. The marker has a state: `cut`, then
+  `replaying` (with the replay's end and the restart file), written before
+  the first transaction is replayed. A restart during the replay resumes
+  from the applied position, within the segment, by that state: this is the
+  separate name space of step 4 (positions in the segment are never
+  compared with the restored server's files of the same names).
+- **No segment is always an error.** 14a resumed by file name when the
+  copy's position was still in the server's binary log; a restored server
+  numbers its files again, so a file of the same name is another file. A
+  marker without `binlog_segment/` stops the applier.
+- **The source's `gtid_purged` is in the manifest.** A source started
+  without binary logs writes an empty Previous_gtids; the segment's
+  starting set is the first file's Previous_gtids plus that `gtid_purged`
+  (found by MTR: the online restore failed without it).
+- **The restore rule** takes the oldest file of the restored server's
+  index whose starting set (Previous_gtids plus `gtid_purged`) the segment
+  reaches exactly, replays up to the first GTID not in that set, and goes
+  on at that file, position 0. The exactness check of step 4 is this
+  match.
+- **`duckdb_backup_end` checks the registry** (a fingerprint of every
+  copy: load position, flags, primary key, weights, undo days) besides
+  scanning the segment for DDL: a load, unload or drop during the backup
+  is refused too. It waits for the applier to reach the current end first,
+  since the registry shows a change only once the applier read it.
+- **Hold**: a registered `Log_info` on P's file from begin to end; a
+  pending backup is in memory only (`duckdb_backup_state`), so a restart
+  of mysqld ends it (the end then refuses: take it again).
+- **Begin refuses during a refresh** (`refreshing` or `refresh_pending`):
+  the refresh would run at restore against InnoDB at X while the replay is
+  still before X.
+- `wait_applied` never reports "reached" during the replay; reader state
+  code 8 `restoring backup`.
+- Debug point `duckdb_restore_x_from_file` (MTR): the restore takes X from
+  `<lake>/debug_restore_x`, to test a point inside the segment.
+
+Tests: MTR `backup_restore` (refusals, quiesced and online backup with a
+tagged purge, a segment that ends before X, a missing segment, DDL during
+the backup) and `backup_restore_debug` (X inside the segment; mysqld
+killed during the replay, resumed). By hand: manual test plan section 53
+(XtraBackup under a write load, sysbench-tpcc with history).
+
+Tests: MTR (debug build): begin, writes and a tagged purge, a simulated
+InnoDB backup point (the server's binary log cut at a GTID set by a
+restart from a saved data directory is not possible in MTR: to design,
+probably a debug point that makes `restore_position` take X from a
+variable), end, restore; short segment, missing segment, DDL refused at
+end, crash during the replay (debug point). By hand with XtraBackup under
+a write load (sysbench) with history tables, as section 53.
 
 ## Test Plan
 
