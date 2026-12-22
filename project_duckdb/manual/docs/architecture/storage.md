@@ -26,6 +26,7 @@ Inside the file:
 lake.<mysql_schema>.<table>         one table per loaded MySQL table
 lake.__mysql.tables                 the registry of copies
 lake.__mysql.applied_position       the binary log position applied, with its GTID
+lake.__mysql.backup_cut             the cut of the last duckdb_backup_begin
 lake.__mysql.history_requests       the history maintenance requests
 lake.__mysql.undo_<id>              undo data of a history update request
 ```
@@ -55,6 +56,7 @@ resolved directory while the repository is open.
 |---|---|
 | `lake.__mysql.tables` | One row per copy: database and table name, `retain_history`, state (for example `loaded`, `stale`, `refreshing`, `diverged`), the GTID set and binary log position at load, the primary key columns, the columns with a weight column, the column definitions at load, the history undo window, and the data of a pending refresh. The plugin keeps an in-memory cache of it, read when the repository opens. |
 | `lake.__mysql.applied_position` | One row: the binary log file and position, the GTID of the last applied transaction, and the time of the commit. The applier writes it in the same DuckDB transaction as each batch's data. |
+| `lake.__mysql.backup_cut` | At most one row: the GTID set and the applied position of the last [`duckdb_backup_begin`](../reference/functions.md#duckdb_backup_begin), and its time. In a restored copy it tells the applier where to start; the applier then removes it ([Backup and restore](../operations/backup.md#restore-rule)). |
 | `lake.__mysql.history_requests` | The log of history maintenance requests ([History requests](history-requests.md)), shown by `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`. |
 | `lake.__mysql.undo_<id>` | The old values of an undoable history update request, until its undo window ends. |
 
@@ -209,18 +211,13 @@ the archived rows: it must be backed up like primary data.
 
 A backup must include `repository.duckdb`, and `repository.duckdb.wal` if
 it exists. The applied position is inside the file, so the copies and their
-position always match: after a restore, the applier resumes from that
-position, which needs the binary logs from there on. The spill directory
-holds nothing to back up.
+position always match. The spill directory holds nothing to back up.
 
-To take a consistent copy of the file, copy it with `mysqld` stopped, or
-switch the engine off for the time of the copy:
-
-```sql
-SET GLOBAL duckdb_enable = OFF;   -- closes the repository; DuckDB checkpoints the WAL
--- copy repository.duckdb (and repository.duckdb.wal if present)
-SET GLOBAL duckdb_enable = ON;    -- reopens it; the applier resumes from its position
-```
-
-While the engine is off, queries run on InnoDB and FULL scope queries fail.
-Backup integration with Percona XtraBackup is not available yet.
+A restored server starts with InnoDB at the backup's point and a new binary
+log, so the copy must be at exactly that point.
+[`duckdb_backup_begin`](../reference/functions.md#duckdb_backup_begin)
+records that point (the cut: GTID set and applied position) in the table
+`lake.__mysql.backup_cut` and copies the checkpointed file; at the first
+start after a restore the applier starts at the binary log file that begins
+at the cut's GTID set. The procedures, with XtraBackup or a plain file copy,
+are in [Backup and restore](../operations/backup.md).

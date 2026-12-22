@@ -1,0 +1,127 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 step 14a: duckdb_backup_begin() on a quiesced server, and the
+# restore of its copy. A restored server starts with InnoDB at the backup's
+# GTID set and a new binary log; we simulate it with the server's own
+# InnoDB at the cut and its binary logs removed. The copy must start at the
+# first binary log written after the restore, never apply anything twice,
+# keep its archived rows; a copy from another point than InnoDB must stop
+# the applier with an error, never start silently.
+# (XtraBackup itself is tested by hand: manual test plan.)
+--source include/not_valgrind.inc
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader: the DuckDB copy was backed up at GTID set .* but no binary log starts at that set");
+call mtr.add_suppression("Plugin duckdb reported: 'DuckDB repository directory .* is inside secure_file_priv");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+
+CREATE TABLE bk (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO bk VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6);
+ALTER TABLE bk SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM bk WHERE id <= 2;
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+--let $full= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk
+--eval $full
+
+--let $datadir= `SELECT @@datadir`
+--let $bk1= $MYSQLTEST_VARDIR/tmp/duckdb_bk1
+--let $bk2= $MYSQLTEST_VARDIR/tmp/duckdb_bk2
+--mkdir $bk1
+--mkdir $bk2
+
+--echo # Refused: a relative path, a missing directory, outside secure_file_priv
+--error ER_UDF_ERROR
+SELECT duckdb_backup_begin('relative/dir');
+--error ER_UDF_ERROR
+SELECT duckdb_backup_begin('/no/such/duckdb/dir');
+--replace_regex /secure_file_priv \(.*\)/secure_file_priv (SECURE_FILE_PRIV)/
+--error ER_UDF_ERROR
+SELECT duckdb_backup_begin('/');
+
+--echo # Refused without BACKUP_ADMIN and FILE
+CREATE USER bk_user@localhost;
+GRANT SELECT ON *.* TO bk_user@localhost;
+--connect (con_bk, localhost, bk_user,,test)
+--replace_result $bk1 BK1
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_begin('$bk1')
+--disconnect con_bk
+--connection default
+DROP USER bk_user@localhost;
+
+--echo # The cut, on a server where nothing commits
+--replace_result $bk1 BK1
+--eval SELECT duckdb_backup_begin('$bk1') LIKE 'backup cut at binlog.%' AS taken
+--file_exists $bk1/repository.duckdb
+--echo # A second backup into the same directory is refused
+--replace_result $bk1 BK1
+--error ER_UDF_ERROR
+--eval SELECT duckdb_backup_begin('$bk1')
+
+--echo # Restore: InnoDB at the cut, no binary logs, the copy of the cut
+--source include/shutdown_mysqld.inc
+--remove_files_wildcard $datadir binlog.*
+--remove_file $datadir/duckdb_data/repository.duckdb
+--copy_file $bk1/repository.duckdb $datadir/duckdb_data/repository.duckdb
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE = 'idle' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--let SEARCH_FILE= $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let SEARCH_PATTERN= binlog applier: restored backup: the copy was cut at binlog.[0-9]+:[0-9]+, GTID set .*, which is where binlog.000001 starts
+--source include/search_pattern.inc
+--echo # The copy keeps its archived rows and equals InnoDB
+--eval $full
+SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%2 archived%' AS identical;
+
+--echo # The restored server goes on: its changes reach the copy
+INSERT INTO bk VALUES (7, 7);
+UPDATE bk SET v = 30 WHERE id = 3;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM bk WHERE id = 4;
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v FROM bk ORDER BY id
+--source ../include/duckdb_compare.inc
+--eval $full
+
+--echo # A copy from another point than InnoDB: the applier refuses to start
+--replace_result $bk2 BK2
+--eval SELECT duckdb_backup_begin('$bk2') LIKE 'backup cut at binlog.%' AS taken
+INSERT INTO bk VALUES (8, 8);
+--source ../include/wait_applier.inc
+--source include/shutdown_mysqld.inc
+--remove_files_wildcard $datadir binlog.*
+--remove_file $datadir/duckdb_data/repository.duckdb
+--copy_file $bk2/repository.duckdb $datadir/duckdb_data/repository.duckdb
+--source include/start_mysqld.inc
+--let $wait_condition= SELECT VARIABLE_VALUE LIKE 'error:%no binary log starts at that set%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+
+--echo # Cleanup: a fresh repository, the table without a copy
+--source include/shutdown_mysqld.inc
+--force-rmdir $datadir/duckdb_data
+--source include/start_mysqld.inc
+DROP TABLE bk;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+--remove_files_wildcard $bk1 *
+--rmdir $bk1
+--remove_files_wildcard $bk2 *
+--rmdir $bk2
+--source ../include/cleanup.inc

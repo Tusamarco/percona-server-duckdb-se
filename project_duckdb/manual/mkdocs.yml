@@ -103,6 +103,7 @@ nav:
       - Performance Schema stages: reference/stages.md
       - Refusal reasons: reference/refusals.md
   - Operations:
+      - Backup and restore: operations/backup.md
       - Monitoring: operations/monitoring.md
       - Troubleshooting: operations/troubleshooting.md
       - Limitations: operations/limitations.md

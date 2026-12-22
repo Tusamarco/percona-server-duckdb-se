@@ -63,6 +63,11 @@ operation.
   one refresh at a time, and the table is answered by InnoDB until it is
   done. Column changes that keep the other columns as they are change the
   copy in place instead (see [DDL](../using/ddl.md)).
+- A backup with XtraBackup is taken while nothing commits (a replica with
+  its SQL thread stopped, or a source with its writes stopped). A hot backup
+  of a source taking writes, `CLONE INSTANCE` of the copy and XtraBackup
+  handling the copy by itself are not available yet (see
+  [Backup and restore](backup.md)).
 
 ## Replicas
 

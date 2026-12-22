@@ -40,6 +40,7 @@
 #include "sql/mysqld.h"  // opt_bin_log, binlog_expire_logs_seconds
 #include "sql/current_thd.h"
 #include "sql/sql_thd_internal_api.h"  // create_internal_thd
+#include "storage/duckdb/duckdb_backup.h"  // restore_position
 #include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_ddl.h"
 #include "storage/duckdb/duckdb_history_requests.h"
@@ -690,6 +691,79 @@ bool BinlogReader::initial_position(BinlogPos *pos, std::string *err) {
   return false;
 }
 
+bool BinlogReader::restore_position(const BinlogPos &applied,
+                                    const BinlogPos &end, bool *restored,
+                                    BinlogPos *restart, std::string *err) {
+  *restored = false;
+  bool found = false;
+  BackupCut cut;
+  if (read_backup_cut(*m_con, &found, &cut, err)) return true;
+  if (!found || cut.position < applied || applied < cut.position)
+    return false;
+  const std::vector<std::string> files = binlog_files();
+  if (files.empty()) {
+    *err = "cannot read the binary log index";
+    return true;
+  }
+  // The applied position is still in this binary log: the server the backup
+  // was taken on, not a restore.
+  if (in_index(files, applied.file) && !(end < applied)) return false;
+  // If a file and the next one both start at the cut, the first holds no
+  // transaction: the newest such file is where the restored server began.
+  for (auto it = files.rbegin(); it != files.rend(); ++it) {
+    bool match = false;
+    std::string read_err;
+    if (binlog_starts_at(binlog_full_path(*it), cut.gtid_set, &match,
+                         &read_err)) {
+      DUCKDB_LOG_WARNING("binlog applier: %s", read_err.c_str());
+      continue;
+    }
+    if (match) {
+      *restart = BinlogPos{*it, 0};
+      break;
+    }
+  }
+  if (restart->empty()) {
+    *err = "the DuckDB copy was backed up at GTID set '" + cut.gtid_set +
+           "' (duckdb_backup_begin), but no binary log starts at that set: "
+           "InnoDB was restored from a different point than the copy. "
+           "Restore the copy and the InnoDB backup of the same cut, or "
+           "reload the copies (history copies cannot be reloaded)";
+    return true;
+  }
+  {
+    std::lock_guard<std::mutex> guard(Lake::instance().apply_mutex());
+    // Load positions of the old binary log mean nothing in the new one: a
+    // later name would make the applier skip the new log's changes.
+    if (m_con->execute(
+            [&](duckdb_connection c, std::string *e) {
+              if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
+              if (write_applied_position(c, *restart, "", e) ||
+                  run_sql(c, "DELETE FROM lake.__mysql.backup_cut", e) ||
+                  run_sql(c,
+                          "UPDATE lake.__mysql.tables SET load_binlog_file "
+                          "= NULL, load_binlog_pos = NULL",
+                          e) ||
+                  run_sql(c, "COMMIT", e)) {
+                std::string ignored;
+                run_sql(c, "ROLLBACK", &ignored);
+                return true;
+              }
+              return false;
+            },
+            err))
+      return true;
+  }
+  Registry::instance().forget_old_log_positions(BinlogPos());
+  DUCKDB_LOG_INFO(
+      "binlog applier: restored backup: the copy was cut at %s:%llu, GTID set "
+      "'%s', which is where %s starts; applying from there",
+      cut.position.file.c_str(), cut.position.pos, cut.gtid_set.c_str(),
+      restart->file.c_str());
+  *restored = true;
+  return false;
+}
+
 void BinlogReader::loop() {
   // We wait until the server has opened (and recovered) the binary log.
   {
@@ -710,6 +784,17 @@ void BinlogReader::loop() {
   bool failed_start =
       !m_con || read_applied_position(*m_con, &applied, &applied_gtid, &err) ||
       current_end(&end, &err);
+  // DWL#14 14a: a restored backup starts after its cut, never in the old
+  // binary log.
+  if (!failed_start && !applied.empty()) {
+    bool restored = false;
+    BinlogPos restart;
+    failed_start = restore_position(applied, end, &restored, &restart, &err);
+    if (!failed_start && restored) {
+      applied = restart;
+      applied_gtid.clear();
+    }
+  }
   if (!failed_start) {
     if (!applied.empty()) {
       start = applied;

@@ -43,6 +43,7 @@
 #include "sql/sql_plugin.h"   // plugin_lock_by_name, plugin_ref_to_int
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
+#include "storage/duckdb/duckdb_backup.h"
 #include "storage/duckdb/duckdb_check.h"
 #include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_executor.h"
@@ -1616,6 +1617,7 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
   auto fail = [] {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
+    unregister_backup_functions(reg_srv);
     release_privilege();
     unregister_offload_observer(plugin_handle);
     deinit_container_aware();
@@ -1680,6 +1682,13 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
         "cannot register the function duckdb_check_copy. Plugin not loaded.");
     return fail();
   }
+  // Backup of the copies (DWL#14).
+  if (register_backup_functions(reg_srv)) {
+    DUCKDB_LOG_ERROR(
+        "cannot register the function duckdb_backup_begin. Plugin not "
+        "loaded.");
+    return fail();
+  }
   if (srv_encryption) {
     DUCKDB_LOG_ERROR(
         "duckdb_encryption=ON is not supported in this version. Plugin not "
@@ -1734,6 +1743,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_offload_observer(plugin_handle);
   unregister_history_functions(reg_srv);
   unregister_check_function(reg_srv);
+  unregister_backup_functions(reg_srv);
   release_privilege();
   deinit_container_aware();
   deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
@@ -1752,6 +1762,7 @@ void cleanup_failed_init() {
   if (reg_srv != nullptr) {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
+    unregister_backup_functions(reg_srv);
   }
   release_privilege();
   deinit_container_aware();

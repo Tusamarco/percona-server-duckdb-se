@@ -276,6 +276,17 @@ class BinlogReader {
   void fail_and_wait(const std::string &err);
   bool current_end(BinlogPos *pos, std::string *err);
   bool initial_position(BinlogPos *pos, std::string *err);
+  /**
+    DWL#14 14a: when `applied` is no longer in the binary log and the lake's
+    backup cut marker names it, this is a restored backup. *restart is the
+    start of the newest binary log whose Previous_gtids equal the cut's GTID
+    set (written after the restore); it becomes the applied position, the
+    marker and the old log's load positions are cleared. true with *err when
+    the marker matches but no binary log starts at the cut (InnoDB and the
+    copy come from different points).
+  */
+  bool restore_position(const BinlogPos &applied, const BinlogPos &end,
+                        bool *restored, BinlogPos *restart, std::string *err);
   bool read_file(const BinlogPos &from, const BinlogPos &end,
                  BinlogPos *reached, bool *eof, std::string *err);
   /**

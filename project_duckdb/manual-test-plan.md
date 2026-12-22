@@ -1705,10 +1705,34 @@ Linux with cgroup v2 and the `cpu` controller delegated to the user
 | 5 | start it with `systemd-run --user --scope -p CPUQuota=300% mysqld ... --loose-duckdb_threads=8 --loose-duckdb_executor_threads=8` | the plugin loads (`INFORMATION_SCHEMA.PLUGINS` ACTIVE); `@@GLOBAL.duckdb_threads` and `@@GLOBAL.duckdb_executor_threads` are 3; the error log has five warnings per variable starting with `duckdb_threads LOWERED` / `duckdb_executor_threads LOWERED` (from 8 to 3, value in use differs from the configuration, why, why not an error, how to fix); `SET GLOBAL duckdb_threads = 4;` gives ERROR 1231 |
 | 6 | in a container (`docker run --cpus=4 ...` on a larger host), if one is at hand | `4 CPUs available (CPU affinity <host CPUs>, cgroup CPU quota 4)` |
 
+## 53. Backup with XtraBackup and restore (DWL-14 step 14a, 2026-12-22)
+
+On a throwaway instance with `gtid_mode = ON`, `secure_file_priv` set to a
+directory that holds the backup directory (for example `/backups`), a
+history table `shop.orders` loaded with a few thousand rows and some rows
+archived by a tagged purge; Percona XtraBackup 9.7 (tested: 9.7.2-3). The
+user needs `BACKUP_ADMIN`, `FILE` and `DUCKDB_HISTORY_READER`. `FULL` below
+is `SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM
+shop.orders`.
+
+| Step | Command | Expected |
+|---|---|---|
+| 1 | `SELECT COUNT(*) FROM shop.orders;` and `FULL` | note both counts (live L, full F) |
+| 2 | `mkdir /backups/b1/duckdb`; `SELECT duckdb_backup_begin('/backups/b1/duckdb');` | `backup cut at <file>:<pos>, GTID set '<S>': /backups/b1/duckdb/repository.duckdb (N bytes). Take the InnoDB backup now ...`; the same line in the error log |
+| 3 | `xtrabackup --backup --target-dir=/backups/b1/innodb ...` with no writes | completes; `xtrabackup_binlog_info` shows the GTID set S of step 2; the target directory has no `duckdb_data` |
+| 4 | the same `duckdb_backup_begin` again | `... repository.duckdb exists already` |
+| 5 | writes after the backup: insert a row, a tagged purge of some live rows | live and FULL change on this server |
+| 6 | stop mysqld; `xtrabackup --prepare` and `--copy-back` into a new, empty data directory; `mkdir <datadir>/duckdb_data`, copy `/backups/b1/duckdb/repository.duckdb` there; start mysqld on the new data directory | the error log has `binlog applier: restored backup: the copy was cut at <file>:<pos>, GTID set '<S>', which is where binlog.<n> starts; applying from there`; `duckdb_apply_reader_state` is `idle` |
+| 7 | live count and `FULL`; `SELECT duckdb_check_copy('shop.orders');` | L and F of step 1 (the writes of step 5 are not there); `identical, L rows in InnoDB and in the copy (F - L archived rows not compared)` |
+| 8 | new writes with new keys: an insert and a tagged purge | live and FULL change as expected; `duckdb_check_copy` identical |
+| 9 | stop mysqld, put back the copy of step 2 into the new data directory after step 8 (its cut is now behind InnoDB), start | `duckdb_apply_reader_state` is `error: the DuckDB copy was backed up at GTID set ... but no binary log starts at that set ...`; the same in the error log; queries run on InnoDB |
+| 10 | on the original server, `INSERT` in a loop in another session while running `duckdb_backup_begin` into a new directory | either the cut is taken (the loop paused at the right time) or `transactions were committed meanwhile ...`, and no `repository.duckdb` is left in the directory |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |
 |---|---|---|---|---|
+| 2026-12-22 | clang-21, C++23, debug | 53 steps 1-3 and 5-8 with XtraBackup 9.7.2-3 (throwaway instance xbinst, port 3399; MTR backup_restore) | pass after fixes | cut at binlog.000001:18671, XtraBackup copied no `duckdb_data`, restored copy live 700 / FULL 1000 while the original had 601 / 1001 after the post-backup writes; new writes applied; check identical (651 rows, 350 archived). Second round after the fix: GTID set with two server UUIDs, restored at binlog.000007, identical. Fixed: reading the Previous_gtids event without the format description event decoded the checksum as data (debug assertion in Gtid_set); a restore without any binary log file writes an empty Previous_gtids (the server counts the GTIDs as purged), so the rule compares Previous_gtids plus gtid_purged, as GTID sets (found by MTR backup_restore). Steps 4, 9, 10 by MTR (4, 9) or not yet (10) |
 | 2026-11-27 | clang-21, C++23, debug | 43 steps 1-2 (throwaway instance); query slots by hand before MTR query_slots | pass after a fix | planted 5 MB duckdb_temp_999_1_storage.tmp removed at startup, keep_me.txt kept; with duckdb_max_concurrent_queries = 1 one query ran, two waited with the processlist text, KILL of a FORCED waiter gave the interrupted error, counters waits / wait_us right. Fixed (found by MTR query_slots): a query with use_secondary_engine = ON killed while waiting (or while DuckDB computed its first rows) was retried on InnoDB and answered, because the statement cleanup clears KILL QUERY before the server's retry check; now a fatal error, never retried |
 | 2026-11-17 | clang-21, C++23, debug | 42, function review against DuckDB (throwaway instance; MTR offload_functions, offload_refusals) | pass after fixes | fn 28/28 identical and offloaded, refusals 11/11; every earlier list unchanged (6b refusal TRUNCATE now translated, replaced by EXP); TPC-H 19 of 22 (Q7, Q8, Q9). Found by the edge values: DuckDB substring / left / right with 0 or negative values, lpad with an empty pad (error), greatest skipping NULL, sqrt / ln domain (NaN, -inf), extract(microsecond) including seconds, upper('ß'), ascii (code point): guarded or refused; MySQL computes dates down to year 0 (first guard said 1000); the parser builds LOCATE with the string first; constants inside these functions took the date type of an enclosing comparison; the binary-equality rule first also changed GROUP BY keys (TPC-H regression, caught, limited to comparisons) |
 | 2026-11-17 | clang-21, C++23, debug | 41, grouped CHAR in joins (throwaway instance; MTR offload_grouped_char) | pass | 3/3 identical (latin1_bin, utf8mb4_bin, trailing spaces from load and binary log), VARCHAR and _ci refused 2/2, PAD_CHAR_TO_FULL_LENGTH refused; every earlier list unchanged; TPC-H 16 of 22 (Q4, Q5, Q10, Q12 added). Found: PAD_CHAR_TO_FULL_LENGTH was not handled (CHAR results without padding), now refused |
