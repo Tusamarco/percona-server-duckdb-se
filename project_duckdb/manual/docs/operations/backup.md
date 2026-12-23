@@ -321,14 +321,54 @@ plugins), and in our test it asked DuckDB before InnoDB, so the copy could
 not be taken at InnoDB's point or later. A CLONE that carries the copy
 needs a defined order or a call after InnoDB's copy from the server.
 
+## Point-in-time recovery {#pitr}
+
+After a restore from an [online backup](#xtrabackup), the source's binary
+logs bring the server to a later point, for example just before a wrong
+statement. The replayed transactions go into the restored server's own
+binary log, so the applier follows them like any other: purges tagged
+`duckdb_avoid_purge` keep their tag (`mysqlbinlog` writes the full GTID,
+tag included) and archive their rows in the copy, untagged deletes
+delete.
+
+1. Restore the backup ([Restore](#xtrabackup)) and wait until the
+   replay of its segment has ended
+   ([`duckdb_apply_reader_state`](../reference/status.md#duckdb_apply_reader_state)
+   `idle`).
+2. Find the wrong transaction in the source's binary logs, for example
+   with `mysqlbinlog --verbose`, and note its GTID.
+3. Replay the source's binary logs, all of them from the one that holds
+   the backup's point, without that transaction. Transactions the
+   restored server already has are skipped by their GTIDs:
+
+    ```bash
+    mysqlbinlog --exclude-gtids='3e11fa47-...:118' \
+        /backups/source-binlogs/binlog.000041 /backups/source-binlogs/binlog.000042 ... \
+      | mysql -u root -p
+    ```
+
+    `--stop-position`, `--stop-datetime` or `--include-gtids` select the
+    end point instead, as for any recovery.
+
+4. Check the copies:
+
+    ```sql
+    SELECT duckdb_check_copy('sales.orders');
+    ```
+
+The user that runs the replay needs the privileges of any `mysqlbinlog`
+replay (the output sets `gtid_next` and other restricted session
+variables) and, for the tagged purges, `TRANSACTION_GTID_TAG` (tested as
+root). Keep the source's binary logs from the
+backup's point on: a purge of them before the replay leaves a gap that
+nothing fills.
+
 ## Not available yet {#not-yet}
 
 - XtraBackup taking and restoring the copy itself, in one command.
 - A logical backup (for example mydumper / myloader) of history tables: the
   archived rows are read only under FULL scope, and a restore must put them
   back into the DuckDB copy, not into InnoDB as live rows.
-- Point-in-time recovery with `mysqlbinlog` replay, tested with history
-  tables.
 
 They are planned in DWL#14. Until then, a new replica with history tables is
 built from an online backup or with CLONE, with the procedures above.

@@ -1792,10 +1792,26 @@ inserts into `shop.items` and updates it.
 | 8 | recipient: inserts, a tagged purge, an update of `shop.items` | `FULL - LIVE = PURGED`; both identical |
 | 9 | variant without step 1: start the recipient on its old lake after step 3 | `duckdb_apply_reader_state` `error: the last transaction applied to the DuckDB copies, ..., is not in this server's gtid_executed ...`; then steps 6-8 |
 
+## 55. Point-in-time recovery after an online backup (DWL-14 step 14c, 2026-12-23)
+
+The setup and load of section 53 on a throwaway source. The source's
+binary logs stay readable after it stops (the restore uses another data
+directory).
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | section 53 steps 1-6: backup with the load running | as there |
+| 2 | 10 more seconds of load, then stop it; on the source `LIVE`, `FULL`, `PURGED`, `@@gtid_executed` | `FULL - LIVE = PURGED`; note the four values |
+| 3 | the "disaster": `DELETE FROM shop.orders WHERE id <= 500` (untagged); its GTID: `SELECT GTID_SUBTRACT(@@gtid_executed, '<step 2 set>')` | `FULL` drops with `LIVE` (an untagged delete deletes) |
+| 4 | stop the source; restore as section 53 step 8 | segment replayed; `duckdb_check_copy` identical |
+| 5 | `mysqlbinlog --exclude-gtids='<step 3 GTID>' <source datadir>/binlog.0000* \| mysql`; wait for `idle` | exit 0 |
+| 6 | `LIVE`, `FULL`, `PURGED`, `@@gtid_executed`; `duckdb_check_copy('shop.orders')` | equal to step 2, tagged GTIDs included; identical |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |
 |---|---|---|---|---|
+| 2026-12-23 | clang-21, C++23, debug | 55 steps 1-6 with XtraBackup 9.7.2-3 (throwaway instance xb14c, port 3399) | pass | segment binlog.000001:22610 to binlog.000002:9474; before the disaster LIVE 1089, FULL 1111, PURGED 22, gtid_executed ...:1-117:duckdb_avoid_purge:1-11; the untagged DELETE (GTID :118) removed 478 rows; restored at the backup point LIVE 1035, FULL 1043, PURGED 8; after the replay without :118 LIVE 1089, FULL 1111, PURGED 22, the same gtid_executed, copy identical (22 archived rows): the tag survives mysqlbinlog |
 | 2026-12-23 | clang-21, C++23, debug | 54 steps 1-9, remote clone on one host between two throwaway instances (donor 3399, recipient 3398) under the write load | pass | round 1 (step 9 variant): begun at binlog.000001:41973, segment to binlog.000001:120549; old lake refused with the gtid_executed error; after the swap replayed to binlog.000001:100878, LIVE 1059, FULL 1073, PURGED 14, both copies identical, old table gone; after new writes 17 archived = 17 purged, identical. Round 2 (steps 1-8, recipient already a copy of the donor): duckdb_enable OFF survived the clone, queries on InnoDB; restore ran at SET PERSIST duckdb_enable = ON, replayed to binlog.000001:122057, both identical |
 | 2026-12-23 | clang-21, C++23, debug | 53 steps 1-10 and 12 with XtraBackup 9.7.2-3 under the write load (throwaway instance xb14b, port 3399; MTR backup_restore, backup_restore_debug) | pass | begun at binlog.000001:21968 with the load running; second begin refused (holds a backup already); XtraBackup point binlog.000002:258, GTID set 1-49 plus duckdb_avoid_purge:1-4, no `duckdb_data` in the backup; end: segment binlog.000001:21968 to binlog.000002:8194, 2 files, 38461 bytes, `duckdb_backup_state` empty after it. Source at the end: LIVE 1054, FULL 1066, PURGED 12, identical. Restored: replayed up to binlog.000002:258, applying from binlog.000002; LIVE 1035, FULL 1043, PURGED 8 (the 4 purges at X), identical; 30 new writes with purges: FULL - LIVE = PURGED = 20, identical. Copy without its segment: applier error, queries on InnoDB. Fixed in the plan: the load loop reused keys on the restored server (now starts after MAX(id)). Steps 13-14 by MTR; step 15 (sysbench-tpcc) not run yet |
 | 2026-12-22 | clang-21, C++23, debug | 53 steps 1-3 and 5-8 with XtraBackup 9.7.2-3 (throwaway instance xbinst, port 3399; MTR backup_restore) | pass after fixes | cut at binlog.000001:18671, XtraBackup copied no `duckdb_data`, restored copy live 700 / FULL 1000 while the original had 601 / 1001 after the post-backup writes; new writes applied; check identical (651 rows, 350 archived). Second round after the fix: GTID set with two server UUIDs, restored at binlog.000007, identical. Fixed: reading the Previous_gtids event without the format description event decoded the checksum as data (debug assertion in Gtid_set); a restore without any binary log file writes an empty Previous_gtids (the server counts the GTIDs as purged), so the rule compares Previous_gtids plus gtid_purged, as GTID sets (found by MTR backup_restore). Steps 4, 9, 10 by MTR (4, 9) or not yet (10) |

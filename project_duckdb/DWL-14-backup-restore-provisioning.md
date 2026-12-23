@@ -171,6 +171,14 @@ large server) and every offloaded query waits or falls back meanwhile.
 restored server writes the replayed transactions to its own binary log,
 so the applier follows them like any other; tested with history tables
 and tagged purges (the tag must survive the replay).
+Done 2026-12-23, no code needed: after a 14b restore, `mysqlbinlog
+--exclude-gtids=<the wrong transaction> | mysql` brought the restored
+server to the source's state just before an untagged DELETE of 478 rows:
+LIVE 1089, FULL 1111, PURGED 22, the same `gtid_executed` (tagged GTIDs
+included), copy identical. `mysqlbinlog` keeps the tag, so the replayed
+purges archive. Manual test 55; manual, Backup and restore,
+"Point-in-time recovery". No MTR test: one MTR server cannot put InnoDB
+back to an earlier point.
 
 **14d. CLONE.** Investigate the clone protocol; if InnoDB's consistent
 point can be reached from our `clone_begin` / `clone_end`, implement the
