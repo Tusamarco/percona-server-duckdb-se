@@ -343,7 +343,9 @@ Undoes a request made on this server, within its undo window.
 
 - `request_id`: the integer id the request returned (the `ID` column of
   `DUCKDB_HISTORY_REQUESTS`).
-- **Result**: `request <id> undone: <n> rows restored`.
+- **Result**: `request <id> undone: <n> rows restored`; for a
+  [restore](#duckdb_history_restore), `request <id> undone: <n> restored
+  rows removed, <n> replaced rows given their values back`.
 - **Errors**: no such request on this server; a request that is not `done`
   (already undone or final); a request without undo (its table has no
   `history_undo_days`, the session had `duckdb_history_undo = OFF`, or it
@@ -360,12 +362,12 @@ duckdb_history_undo_purge(request_id)
 ```
 
 Makes a pending request final now: the marked rows are deleted (DELETE) or
-the old values dropped (UPDATE). Without it, the binlog applier makes a
+the old values dropped (UPDATE, RESTORE: the restored rows stay). Without it, the binlog applier makes a
 request final when its window ends, when the applier is idle, about once an
 hour.
 
 - **Result**: `request <id> is final: <n> marked rows deleted` or `... <n>
-  before-image rows dropped`.
+  before-image rows dropped` or `... <n> undo rows dropped` (RESTORE).
 - **Errors**: as for `duckdb_history_undo`, except the window check.
 
 ### duckdb_history_restore
@@ -411,7 +413,10 @@ nullability and collation, and the primary key); every difference is listed
 in `SHOW WARNINGS` and nothing is restored. The restore runs under the
 applier's lock in one DuckDB transaction, recorded in
 [`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests)
-with `KIND = 'RESTORE'`; it has no undo yet. With
+with `KIND = 'RESTORE'`. On a table with `history_undo_days` it can be
+undone like the other requests ([Undo](#undo)): `duckdb_history_undo`
+removes the rows it added and gives the replaced rows their values back.
+With
 [`duckdb_history_check_only`](variables.md#duckdb_history_check_only) `ON`
 it only counts. Only this server changes (local mode).
 
@@ -422,7 +427,8 @@ SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duck
 
 - **Result**: `request <id>: <n> archived rows restored, <n> already
   present, <n> different` (with `(replaced)`, and `<n> pending a delete`
-  when there are some); with check only, `check only: <n> archived rows
+  when there are some), then the undo window or `undo skipped (session:
+  duckdb_history_undo = OFF)` as for the other requests; with check only, `check only: <n> archived rows
   would be restored, ...`.
 - **Errors**: `duckdb_restore_path is not set ...`; `the file must be a
   path relative to duckdb_restore_path ...`; `... is not a file`; `cannot

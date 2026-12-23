@@ -213,7 +213,14 @@ collation and nullability too), so the hidden `__w_` / `__n_` columns are
 copied as they are; options `mode`, `archived_from` / `archived_to` (UTC),
 `source_table`; `duckdb_history_check_only` counts; one DuckDB
 transaction under the apply mutex, recorded as `KIND = 'RESTORE'`
-(no undo yet). MTR `history_restore`. Next: undo, then replicated.
+MTR `history_restore`.
+Undo done 2026-12-23: on a table with `history_undo_days` (and the
+session's `duckdb_history_undo` ON) the restore keeps `undo_<id>` with the
+keys of the rows it added (`added`) and the before-image of the rows it
+replaced (`replaced`); `duckdb_history_undo` deletes the added rows and
+puts the replaced values back, newest first like the other requests;
+`duckdb_history_undo_purge` or the end of the window drops the undo table
+and the restored rows stay. MTR `history_restore`. Next: replicated.
 
 **14g. Import and export** (requirements 6 and 7): independent of the
 rest, can go first or last.

@@ -405,6 +405,10 @@ DuckDB follows the link and refuses the path.
 
 3. Rows changed since the backup are listed as "different" and left as
    they are; `'{"mode": "replace"}'` gives them the backup's values.
+4. On a table with `history_undo_days`, the result names the undo:
+   `SELECT duckdb_history_undo(<id>)` removes the rows the restore added and
+   gives the replaced rows their values back, within the window, like the
+   other [history requests](../using/history-requests.md#undo).
 
 The table's structure must be the one it had at the backup: after a column
 change the backup's rows cannot be restored into it. Only this server

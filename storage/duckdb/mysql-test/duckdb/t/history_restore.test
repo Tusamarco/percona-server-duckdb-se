@@ -24,6 +24,7 @@
 --source ../include/have_duckdb.inc
 # The directory is created by the test, after the server started.
 call mtr.add_suppression("Plugin duckdb reported: 'duckdb_restore_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
 GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
 --connect (con_r, localhost, root,,test)
 --let $rdir= $MYSQLTEST_VARDIR/tmp/duckdb_restore
@@ -40,11 +41,19 @@ INSERT INTO h VALUES (1, 1, 'Row1', 'x'), (2, 2, 'row2', 'y'), (3, 3, 'Row3', 'x
   (4, 4, 'row4', 'y'), (5, 5, 'Row5', 'x'), (6, 6, 'row6', 'y'), (7, 7, 'Row7', 'x'),
   (8, 8, 'row8', 'y');
 ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE hu (id INT PRIMARY KEY, v INT)
+  SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO hu VALUES (1, 1), (2, 2), (3, 3), (4, 4);
+ALTER TABLE hu SECONDARY_LOAD;
 CREATE TABLE c (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
 INSERT INTO c VALUES (1, 1);
 ALTER TABLE c SECONDARY_LOAD;
 SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM h WHERE id <= 6;
+SET gtid_next = 'AUTOMATIC';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hu WHERE id <= 3;
 SET gtid_next = 'AUTOMATIC';
 --source ../include/wait_applier.inc
 --echo # 2 live rows, 6 archived
@@ -120,6 +129,52 @@ SELECT duckdb_history_restore('test.h2', 'b1/repository.duckdb', '{"source_table
 RENAME TABLE h2 TO h;
 --source ../include/wait_applier.inc
 
+--echo # Undo (a table with history_undo_days): the rows added go, the rows
+--echo # replaced get their values back
+--let $fullu= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM hu WHERE id <= 2', FALSE) AS result;
+SELECT duckdb_history_update('UPDATE hu SET v = 300 WHERE id = 3', FALSE) AS result;
+SET SESSION duckdb_history_undo = ON;
+--eval $fullu
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/ /archived at [0-9: .-]+/archived at TIME/
+SELECT duckdb_history_restore('test.hu', 'b1/repository.duckdb', '{"mode": "replace"}') AS result;
+--eval $fullu
+--let $rid= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'RESTORE'`
+--replace_result $rid RID
+--eval SELECT ROWS_CHANGED, STATE, UNDO_MODE, UNDO_UNTIL IS NOT NULL AS has_window FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE ID = $rid
+--replace_result $rid RID
+--eval SELECT duckdb_history_undo($rid) AS result
+--echo # back to the state before the restore
+--eval $fullu
+--replace_result $rid RID
+--eval SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE ID = $rid
+--echo # Newest first: a later undoable delete must be undone before the restore
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/ /archived at [0-9: .-]+/archived at TIME/
+SELECT duckdb_history_restore('test.hu', 'b1/repository.duckdb') AS result;
+--let $rid= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'RESTORE'`
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_delete('DELETE FROM hu WHERE id = 1', FALSE) AS result;
+--let $did= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'DELETE'`
+--replace_result $rid RID $did DID
+--error ER_UDF_ERROR
+--eval SELECT duckdb_history_undo($rid)
+--replace_result $did DID
+--eval SELECT duckdb_history_undo($did) AS result
+--echo # Made final: the undo image goes, the restored rows stay
+--replace_result $rid RID
+--eval SELECT duckdb_history_undo_purge($rid) AS result
+--replace_result $rid RID
+--error ER_UDF_ERROR
+--eval SELECT duckdb_history_undo($rid)
+--eval $fullu
+--echo # The session without undo: none kept
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM hu WHERE id = 2', FALSE) AS result;
+--replace_regex /request [0-9]+/request <n>/ /archived at [0-9: .-]+/archived at TIME/
+SELECT duckdb_history_restore('test.hu', 'b1/repository.duckdb') AS result;
+SET SESSION duckdb_history_undo = ON;
+
 --echo # Refused: options
 --error ER_UDF_ERROR
 SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"mode": "all"}');
@@ -181,7 +236,7 @@ SHOW WARNINGS;
 
 --disconnect con_r
 --connection default
-DROP TABLE h, c;
+DROP TABLE h, hu, c;
 REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;
 --force-rmdir $rdir
 --source ../include/cleanup.inc

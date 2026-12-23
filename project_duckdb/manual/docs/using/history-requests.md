@@ -175,6 +175,10 @@ How undo works:
 - A delete with undo marks the archived rows instead of deleting them
   (hidden column `__deleted_by`); every query hides the marked rows. An
   update keeps the old values of the changed columns. Nothing is copied.
+- A [restore from a backup](../operations/backup.md#history-restore) keeps
+  the keys of the rows it added and the old values of the rows it replaced;
+  its undo removes the first and puts the second back. When it becomes
+  final, the restored rows stay.
 - Live rows changed with `force` are never undoable: InnoDB has them, and a
   reload restores them.
 - The requests on a table are undone newest first.

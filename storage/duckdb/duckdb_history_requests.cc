@@ -1292,6 +1292,8 @@ struct RestoreOutcome {
   unsigned long long replaced{0};
   bool check_only{false};
   bool replace{false};
+  std::string undo;       // "table", "skipped (session)", "none", ...
+  unsigned undo_days{0};  // the window opened, 0 if none
 };
 
 // name \x1f signature entries joined by \x1e (duckdb_load.cc column_defs).
@@ -1754,6 +1756,54 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
         if (out->check_only) return false;
         if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
         began = true;
+        if (next_request_id(c, &out->id, e)) return true;
+        // Undo (DWL#8 rules: a table with history_undo_days, the session's
+        // duckdb_history_undo): undo_<id> keeps the keys of the rows added
+        // ('added') and the old values of the rows replaced ('replaced').
+        const bool table_undo = state.undo_days > 0;
+        const bool undo = table_undo && history_undo_enabled(thd);
+        const bool window =
+            undo && (out->restored > 0 || (out->replace && out->different > 0));
+        out->undo = window       ? "table"
+                    : undo       ? "none (nothing changed)"
+                    : table_undo ? "skipped (session)"
+                                 : "none";
+        if (window) {
+          const std::string ut = undo_table(out->id);
+          std::string keys = "\"__archived_at\"", bkeys = "b.\"__archived_at\"";
+          for (const std::string &k : split_names(l[0])) {
+            keys += ", " + quote_ident(k);
+            bkeys += ", b." + quote_ident(k);
+          }
+          if (run_sql(c,
+                      "CREATE TABLE " + ut + " AS SELECT " + cols +
+                          ", CAST(NULL AS VARCHAR) AS \"__undo_kind\" FROM " +
+                          live + " WHERE false",
+                      e) ||
+              run_sql(c,
+                      "INSERT INTO " + ut + " (" + keys +
+                          ", \"__undo_kind\") SELECT " + bkeys + ", 'added'" +
+                          rows + " AND NOT EXISTS (" + here + ")",
+                      e))
+            return true;
+          if (out->replace && out->different > 0) {
+            std::string tvals;
+            for (const std::string &col : lcols)
+              if (col != "__deleted_by")
+                tvals += (tvals.empty() ? "" : ", ") + std::string("t.") +
+                         quote_ident(col);
+            if (run_sql(c,
+                        "INSERT INTO " + ut + " (" + cols +
+                            ", \"__undo_kind\") SELECT " + tvals +
+                            ", 'replaced' FROM " + live +
+                            " AS t WHERE t.\"__archived_at\" IS NOT NULL" +
+                            unmarked + " AND EXISTS (SELECT 1 FROM " + src +
+                            " AS b WHERE " + match + " AND NOT (" + same +
+                            ") AND " + filter + ")",
+                        e))
+              return true;
+          }
+        }
         change_sql = "INSERT INTO " + live + " (" + cols + ") SELECT " +
                      bvals + rows + " AND NOT EXISTS (" + here + ")";
         unsigned long long inserted = 0;
@@ -1771,7 +1821,6 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
           if (changed_rows(c, upd, &out->replaced, e)) return true;
           change_sql += "; " + upd;
         }
-        if (next_request_id(c, &out->id, e)) return true;
         ChangeSpec spec;
         spec.kind = "RESTORE";
         spec.db = db;
@@ -1784,8 +1833,16 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
         Outcome o;
         o.id = out->id;
         o.rows = out->restored + out->replaced;
-        o.undo = "none";
-        if (record_request(c, spec, o, change_sql, "done", "", e)) return true;
+        o.undo = out->undo;
+        const unsigned days =
+            std::min(state.undo_days, history_undo_max_days());
+        if (record_request(c, spec, o, change_sql, "done",
+                           window ? "current_timestamp::TIMESTAMP + INTERVAL " +
+                                        std::to_string(days) + " DAY"
+                                  : std::string(),
+                           e))
+          return true;
+        if (window) out->undo_days = days;
         crash_point("duckdb_crash_history_restore");
         if (run_sql(c, "COMMIT", e)) return true;
         began = false;
@@ -2005,7 +2062,7 @@ bool finalize_request(duckdb_connection c, const PendingRequest &rq,
     *rows += duckdb_rows_changed(&res);
     duckdb_destroy_result(&res);
   }
-  if (rq.kind == "UPDATE") {
+  if (rq.kind == "UPDATE" || rq.kind == "RESTORE") {
     unsigned long long n = 0;
     if (query_count(c, "SELECT count(*) FROM " + undo_table(rq.id), &n, err))
       n = 0;  // already dropped
@@ -2255,6 +2312,12 @@ char *restore_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
       }
       if (out.different > 0 && !out.replace)
         st->text += "; see SHOW WARNINGS, mode \"replace\" replaces them";
+      if (out.undo_days > 0)
+        st->text += "; undo possible for " + std::to_string(out.undo_days) +
+                    " day(s): SELECT duckdb_history_undo(" +
+                    std::to_string(out.id) + ")";
+      else if (out.undo == "skipped (session)")
+        st->text += "; undo skipped (session: duckdb_history_undo = OFF)";
     }
   }
   return text_result(st, result, length, is_null, error);
@@ -2289,6 +2352,7 @@ bool run_undo(THD *thd, unsigned long long id, bool purge, std::string *text,
   std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
   PendingRequest rq;
   unsigned long long rows = 0;
+  unsigned long long removed = 0;  // RESTORE: added rows deleted by the undo
   bool marked = false;
   std::string user_err;  // a refusal, not a DuckDB error
   const bool failed = con->execute(
@@ -2367,6 +2431,7 @@ bool run_undo(THD *thd, unsigned long long id, bool purge, std::string *text,
           return true;
         };
         std::string restore;
+        std::string remove_added;  // RESTORE: the rows it added go
         if (rq.kind == "DELETE") {
           restore = "UPDATE " + lake +
                     " SET \"__deleted_by\" = NULL WHERE \"__deleted_by\" = " +
@@ -2378,7 +2443,7 @@ bool run_undo(THD *thd, unsigned long long id, bool purge, std::string *text,
             user_err = rq.db + "." + rq.tbl + " has no DuckDB copy any more";
             return fail() && false;
           }
-          std::set<std::string> keys{"__archived_at"};
+          std::set<std::string> keys{"__archived_at", "__undo_kind"};
           std::string on = "tgt.\"__archived_at\" = u.\"__archived_at\"";
           for (const std::string &k : split_names(st.pk_columns)) {
             keys.insert(k);
@@ -2412,17 +2477,23 @@ bool run_undo(THD *thd, unsigned long long id, bool purge, std::string *text,
           }
           restore = "UPDATE " + lake + " AS tgt SET " + sets + " FROM " +
                     undo_table(id) + " AS u WHERE " + on;
+          // A restore (DWL#14 14f): the rows it added are deleted, the rows
+          // it replaced get their old values back.
+          if (rq.kind == "RESTORE") {
+            restore += " AND u.\"__undo_kind\" = 'replaced'";
+            remove_added = "DELETE FROM " + lake + " AS tgt USING " +
+                           undo_table(id) + " AS u WHERE " + on +
+                           " AND u.\"__undo_kind\" = 'added'";
+          }
         }
-        duckdb_result changed;
-        if (duckdb_query(c, restore.c_str(), &changed) == DuckDBError) {
-          const char *m = duckdb_result_error(&changed);
-          *e = m != nullptr ? m : "the undo failed";
-          duckdb_destroy_result(&changed);
-          return fail();
+        unsigned long long changed_n = 0;
+        if (changed_rows(c, restore, &changed_n, e)) return fail();
+        rows = changed_n;
+        if (!remove_added.empty()) {
+          if (changed_rows(c, remove_added, &removed, e)) return fail();
+          rows += removed;
         }
-        rows = duckdb_rows_changed(&changed);
-        duckdb_destroy_result(&changed);
-        if ((rq.kind == "UPDATE" &&
+        if (((rq.kind == "UPDATE" || rq.kind == "RESTORE") &&
              run_sql(c, "DROP TABLE " + undo_table(id), e)) ||
             run_sql(c,
                     "UPDATE lake.__mysql.history_requests SET state = "
@@ -2453,11 +2524,16 @@ bool run_undo(THD *thd, unsigned long long id, bool purge, std::string *text,
     g_rows_final += rows;
     *text = "request " + std::to_string(id) + " is final: " +
             std::to_string(rows) +
-            (rq.kind == "DELETE" ? " marked rows deleted"
-                                 : " before-image rows dropped");
+            (rq.kind == "DELETE"    ? " marked rows deleted"
+             : rq.kind == "RESTORE" ? " undo rows dropped"
+                                    : " before-image rows dropped");
   } else {
     *text = "request " + std::to_string(id) + " undone: " +
-            std::to_string(rows) + " rows restored";
+            (rq.kind == "RESTORE"
+                 ? std::to_string(removed) + " restored rows removed, " +
+                       std::to_string(rows - removed) +
+                       " replaced rows given their values back"
+                 : std::to_string(rows) + " rows restored");
   }
   DUCKDB_LOG_INFO("history %s by %s", text->c_str(), requester(thd).c_str());
   return false;
