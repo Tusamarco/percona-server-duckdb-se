@@ -100,6 +100,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `offload_counters` | SUM / AVG of FLOAT and DOUBLE (`duckdb_offload_float_aggregates`), FLOAT sent as FLOAT, the offload counters (runs, EXPLAIN, waits), `duckdb_offload_wait_timeout_ms`, the user's `optimizer_switch` kept around offload |
 | `binlog_safety` | writes the binary log would not carry in full refused on tables with a copy (sql_log_bin = 0, binlog_format STATEMENT / MIXED, binlog_row_image MINIMAL / NOBLOB); with the guard skipped (debug point) the applier marks the copy stale; binlog_order_commits switched OFF stops the applier (2026-11-26) |
 | `binlog_reset` | RESET BINARY LOGS AND GTIDS while copies are loaded; repoint to FIRST |
+| `applier_foreign_binlog` | the applier refuses a binary log that is not the one the copies follow: last applied GTID not in gtid_executed, applied position after the end of its file; FIRST and a reload bring the copy back (2026-12-23) |
 | `ddl_wait` | T0: the statement after a DDL waits for the copy refresh, with progress; timeout and KILL |
 | `ddl_in_place` | DWL-11 11d: ADD / DROP / RENAME / CHANGE / MODIFY COLUMN changed in place (weight and ENUM index columns, defaults, a latin1 ENUM, a history copy whose archived rows keep NULL), the cases that refresh (type, NOT NULL, computed defaults), the reader held behind two ALTERs (refreshed, nothing stops); `duckdb_check_copy` after each |
 | `json_geometry` | JSON and spatial columns: load, applier (binary JSON as text), select / IS NULL / COUNT offloaded, functions refused |

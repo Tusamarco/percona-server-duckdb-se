@@ -596,6 +596,15 @@ applier stops with "the applied position ... is after the end of the binary log 
 reset?)". `SET GLOBAL duckdb_apply_start_position = 'FIRST'` is then
 accepted; the copies that changed before the reset must be reloaded.
 
+**Another binary log.** At start the applier also checks that the binary
+log is the one the copies follow: the last applied GTID must be in
+`gtid_executed`, and the applied position must be inside its file. After a
+CLONE, InnoDB restored without its copies, or a reset with `gtid_purged`
+set back, the file names can match while the contents differ; reading by
+name would apply unrelated events. The applier stops with an error instead;
+`'FIRST'` is accepted as after a reset, and every load position is
+forgotten.
+
 See [Troubleshooting](../operations/troubleshooting.md) for the procedures.
 
 ## duckdb_apply_start_position
