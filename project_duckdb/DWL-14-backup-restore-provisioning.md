@@ -1,6 +1,6 @@
 # DWL#14: Backup, restore and replica provisioning
 
-Affects: Percona Server 9.7 — Status: in progress (branch `duckdb-beta-dwl14`, design note agreed 2026-12-21; step 14a done 2026-12-22; created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: in progress (branch `duckdb-beta-dwl14`, design note agreed 2026-12-21; step 14a done 2026-12-22, 14b 2026-12-23, 14d procedure 2026-12-23; created 2026-11-28) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -176,6 +176,9 @@ and tagged purges (the tag must survive the replay).
 point can be reached from our `clone_begin` / `clone_end`, implement the
 interface with the same segment as 14b. Otherwise a documented
 procedure: CLONE, then the copy from a 14b backup of the donor.
+Done 2026-12-23 as the procedure (the spike showed the interface cannot
+work): see "Result 14d" below and the manual, Backup and restore, "New
+replica with CLONE".
 
 **14e. XtraBackup integration.** With the XtraBackup team: XtraBackup
 calls the two functions of 14b itself (and copies and restores the lake
@@ -588,7 +591,7 @@ native flow, which is set aside. See "Proposal after the spike".
    bytes not yet sent are unchanged.
 4. Local clone with `duckdb_data_path`: documented.
 
-#### Proposal after the spike (to decide with Marco)
+#### Proposal after the spike (agreed 2026-12-23, see Result 14d)
 
 **CLONE with the 14b functions around it**, no clone interface:
 
@@ -614,6 +617,55 @@ with `duckdb_enable = OFF` until step 4.
 Later, a native CLONE is possible only if the server gives a defined
 engine order or a call after InnoDB's copy: a request to the server
 team, outside this project's rule of no server changes.
+
+#### Result 14d (2026-12-23): the procedure, tested by hand
+
+Marco agreed the procedure ("go ahead with the 14d CLONE procedure").
+Before it, a bug found by the restart check was fixed as its own step:
+the applier resumed by file name in a binary log the copies do not follow
+(the recipient's old lake started at binlog.000001:1337 in a new 181-byte
+binlog.000001); it now stops when the last applied GTID is not in
+`gtid_executed` or the applied position is past the end of its file, and
+`'FIRST'` is accepted in that state (MTR `applier_foreign_binlog`).
+
+The procedure (manual, Backup and restore, "New replica with CLONE"):
+
+1. Recipient: `SET PERSIST duckdb_enable = OFF`.
+2. Donor: `duckdb_backup_begin(dir)`.
+3. Recipient: `CLONE INSTANCE FROM ...` (restarts, or stops without a
+   supervisor).
+4. Donor: `duckdb_backup_end(dir)`.
+5. Recipient: stop, remove `repository.duckdb`, its `.wal` and an old
+   `binlog_segment`, `rsync -av` the donor's `repository.duckdb` and
+   `binlog_segment` into the lake directory, start,
+   `SET PERSIST duckdb_enable = ON`: the restore replays the segment up to
+   the clone's point.
+
+Hand test, two throwaway instances (debug build, donor 3399, recipient
+3398 with an old lake of its own), script in the session scratchpad
+(`clone14d.sh`), a write load with tagged purges on the donor during
+steps 2-4:
+
+- round 1 (without step 1): begun at binlog.000001:41973, CLONE done
+  (3707: no supervisor), segment to binlog.000001:120549. The recipient
+  restarted on its old lake: applier `error: the last transaction applied
+  to the DuckDB copies, ...:6, is not in this server's gtid_executed`.
+  After the swap: segment replayed up to binlog.000001:100878 (the
+  clone's point); LIVE 1059, FULL 1073, PURGED 14 (the cloned
+  `purge_log`): FULL - LIVE = PURGED; `duckdb_check_copy` identical for the
+  history and the classic table; the recipient's own old table gone from
+  the lake. New writes and a tagged purge on the recipient: identical,
+  17 archived = 17 purged.
+- round 2 (with step 1, the recipient now a copy of the donor, the
+  re-provisioning case): the persisted `duckdb_enable = OFF` survives the
+  clone (`mysqld-auto.cnf` kept): applier `stopped`, queries on InnoDB.
+  After the swap and `SET PERSIST duckdb_enable = ON` the restore runs at
+  the switch (replayed to binlog.000001:122057); both copies identical,
+  the row written between begin and the clone present.
+
+Not done: an MTR test (needs two servers and a restart on the cloned
+directory, see Tests), a remote clone between two hosts, the procedure
+under sysbench-tpcc.
 
 #### To verify before relying on it
 

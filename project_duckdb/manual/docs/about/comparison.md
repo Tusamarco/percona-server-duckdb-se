@@ -193,8 +193,9 @@ code, is listed here; each point links to where it can be checked.
   no production use yet, no CI, no sanitizer or randomized query testing.
 - XtraBackup does not copy the DuckDB copy itself: an online backup takes
   two plugin functions around XtraBackup (the copy, then the binary log
-  written meanwhile, replayed at restore); CLONE and a logical backup of
-  history tables are not available yet
+  written meanwhile, replayed at restore), and the same functions around
+  `CLONE INSTANCE` with the copy moved by hand; a logical backup of
+  history tables is not available yet
   (see [Backup and restore](../operations/backup.md)). The file
   format follows the embedded DuckDB version (see
   [Upgrading](../install/upgrading.md)), and the file does not shrink by

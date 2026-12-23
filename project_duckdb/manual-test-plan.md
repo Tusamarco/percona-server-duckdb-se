@@ -1768,10 +1768,35 @@ COUNT(*) FROM shop.orders`; `LIVE` is `SELECT COUNT(*) FROM shop.orders`;
 | 14 | on the original server: begin into `/backups/b3/duckdb`; `ALTER TABLE shop.orders ADD COLUMN note INT`; end | refused: `a table with a DuckDB copy was changed by DDL ...` or `DDL on a table with a DuckDB copy during the backup: ...`; `duckdb_backup_state` empty |
 | 15 | sysbench-tpcc with history tables (the DWL-11 R6 setup: `--duckdb_history=orders,order_line,history`, `--enable_purge=yes --purge_tag=on`, aged schema), steps 3-8 during its `run`; then `sysbench ./tpcc_duckdb.lua $O --threads=1 duckdb_check` against the restored server | `duckdb_check PASSED` (live tables identical, archived rows equal to the purge log) |
 
+## 54. New replica with CLONE (DWL-14 step 14d, 2026-12-23)
+
+Two throwaway instances with the clone plugin (`plugin-load-add =
+mysql_clone.so`), `gtid_mode = ON`, the donor's `secure_file_priv`
+holding the backup directory, the recipient's `clone_valid_donor_list`
+naming the donor. Donor: the section 53 setup (history table
+`shop.orders`, `shop.purge_log`) plus a classic table with a copy,
+`shop.items (id INT PRIMARY KEY, v INT)`, 1000 rows, loaded; a clone user
+with `BACKUP_ADMIN`. Recipient: a table of its own with a copy (an old
+lake). The load of section 53 runs on the donor during steps 2-4 and also
+inserts into `shop.items` and updates it.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | recipient: `SET PERSIST duckdb_enable = OFF;` | |
+| 2 | donor: `SELECT duckdb_backup_begin('/backups/c1/duckdb');` | `backup begun at <file>:<pos> ...` |
+| 3 | recipient: `CLONE INSTANCE FROM clone@<donor>:<port> IDENTIFIED BY '...';` | done; without a supervisor `ERROR 3707 ... not managed by supervisor process` and the recipient stops |
+| 4 | donor: `SELECT duckdb_backup_end('/backups/c1/duckdb');`; stop the load | `binary log segment ... to ...` |
+| 5 | start the recipient (if it stopped) | `@@duckdb_enable` 0, `duckdb_apply_reader_state` `stopped`; `EXPLAIN` of a count on `shop.items` runs on InnoDB |
+| 6 | stop the recipient; in its lake directory `rm -rf repository.duckdb repository.duckdb.wal binlog_segment`; `rsync -av` the donor's `repository.duckdb` and `binlog_segment` there; start; `SET PERSIST duckdb_enable = ON;` | error log: `restored backup: replaying its binary log segment ...` then `... replayed up to <X>`; state `idle` |
+| 7 | recipient: `LIVE`, `FULL`, `PURGED`; `duckdb_check_copy` of both tables | `FULL - LIVE = PURGED`; both identical; the recipient's own old table not in `INFORMATION_SCHEMA.DUCKDB_TABLES` |
+| 8 | recipient: inserts, a tagged purge, an update of `shop.items` | `FULL - LIVE = PURGED`; both identical |
+| 9 | variant without step 1: start the recipient on its old lake after step 3 | `duckdb_apply_reader_state` `error: the last transaction applied to the DuckDB copies, ..., is not in this server's gtid_executed ...`; then steps 6-8 |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |
 |---|---|---|---|---|
+| 2026-12-23 | clang-21, C++23, debug | 54 steps 1-9, remote clone on one host between two throwaway instances (donor 3399, recipient 3398) under the write load | pass | round 1 (step 9 variant): begun at binlog.000001:41973, segment to binlog.000001:120549; old lake refused with the gtid_executed error; after the swap replayed to binlog.000001:100878, LIVE 1059, FULL 1073, PURGED 14, both copies identical, old table gone; after new writes 17 archived = 17 purged, identical. Round 2 (steps 1-8, recipient already a copy of the donor): duckdb_enable OFF survived the clone, queries on InnoDB; restore ran at SET PERSIST duckdb_enable = ON, replayed to binlog.000001:122057, both identical |
 | 2026-12-23 | clang-21, C++23, debug | 53 steps 1-10 and 12 with XtraBackup 9.7.2-3 under the write load (throwaway instance xb14b, port 3399; MTR backup_restore, backup_restore_debug) | pass | begun at binlog.000001:21968 with the load running; second begin refused (holds a backup already); XtraBackup point binlog.000002:258, GTID set 1-49 plus duckdb_avoid_purge:1-4, no `duckdb_data` in the backup; end: segment binlog.000001:21968 to binlog.000002:8194, 2 files, 38461 bytes, `duckdb_backup_state` empty after it. Source at the end: LIVE 1054, FULL 1066, PURGED 12, identical. Restored: replayed up to binlog.000002:258, applying from binlog.000002; LIVE 1035, FULL 1043, PURGED 8 (the 4 purges at X), identical; 30 new writes with purges: FULL - LIVE = PURGED = 20, identical. Copy without its segment: applier error, queries on InnoDB. Fixed in the plan: the load loop reused keys on the restored server (now starts after MAX(id)). Steps 13-14 by MTR; step 15 (sysbench-tpcc) not run yet |
 | 2026-12-22 | clang-21, C++23, debug | 53 steps 1-3 and 5-8 with XtraBackup 9.7.2-3 (throwaway instance xbinst, port 3399; MTR backup_restore) | pass after fixes | cut at binlog.000001:18671, XtraBackup copied no `duckdb_data`, restored copy live 700 / FULL 1000 while the original had 601 / 1001 after the post-backup writes; new writes applied; check identical (651 rows, 350 archived). Second round after the fix: GTID set with two server UUIDs, restored at binlog.000007, identical. Fixed: reading the Previous_gtids event without the format description event decoded the checksum as data (debug assertion in Gtid_set); a restore without any binary log file writes an empty Previous_gtids (the server counts the GTIDs as purged), so the rule compares Previous_gtids plus gtid_purged, as GTID sets (found by MTR backup_restore). Steps 4, 9, 10 by MTR (4, 9) or not yet (10) |
 | 2026-11-27 | clang-21, C++23, debug | 43 steps 1-2 (throwaway instance); query slots by hand before MTR query_slots | pass after a fix | planted 5 MB duckdb_temp_999_1_storage.tmp removed at startup, keep_me.txt kept; with duckdb_max_concurrent_queries = 1 one query ran, two waited with the processlist text, KILL of a FORCED waiter gave the interrupted error, counters waits / wait_us right. Fixed (found by MTR query_slots): a query with use_secondary_engine = ON killed while waiting (or while DuckDB computed its first rows) was retried on InnoDB and answered, because the statement cleanup clears KILL QUERY before the server's retry check; now a fatal error, never retried |

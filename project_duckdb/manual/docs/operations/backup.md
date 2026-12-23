@@ -244,9 +244,85 @@ in a copy restored with its own segment and InnoDB backup.
 The functions' own refusals (privileges, directory, a backup already there)
 are in [Functions](../reference/functions.md#duckdb_backup_begin).
 
+## New replica with CLONE {#clone}
+
+`CLONE INSTANCE` copies InnoDB, not the DuckDB repository: the clone plugin
+asks each storage engine for its data, and the DuckDB copy is not a storage
+engine's data. The same two functions bracket the CLONE as they bracket
+XtraBackup: the donor's copy at P, the clone at its point X, the binary
+log segment from P past X. The recipient's lake directory is kept by the
+clone (`duckdb_data` is not an InnoDB file), so we replace its contents.
+
+Needed, besides the clone plugin's own requirements: on the donor, the
+privileges and the backup directory of the [online
+backup](#xtrabackup); a way to copy that directory to the recipient
+(rsync over ssh, a shared file system).
+
+1. On the recipient, keep the plugin off until its lake is replaced. The
+   setting survives the clone, so its restart does not use the old lake
+   (whose copies are not the donor's) for offloaded queries:
+
+    ```sql
+    SET PERSIST duckdb_enable = OFF;
+    ```
+
+2. On the donor, copy the repository:
+
+    ```sql
+    SELECT duckdb_backup_begin('/backups/clone1/duckdb');
+    ```
+
+3. On the recipient, clone. With a supervisor (systemd, mysqld_safe) the
+   recipient restarts on the cloned data; without one it stops, with
+   `ERROR 3707 ... mysqld is not managed by supervisor process`, and we
+   start it again:
+
+    ```sql
+    CLONE INSTANCE FROM 'clone_user'@'donor':3306 IDENTIFIED BY '...';
+    ```
+
+4. On the donor, after the clone has ended, write the segment:
+
+    ```sql
+    SELECT duckdb_backup_end('/backups/clone1/duckdb');
+    ```
+
+5. On the recipient, stop mysqld, replace the repository with the
+   donor's and its segment, start it, and switch the plugin on. The
+   restore replays the segment up to the clone's point and goes on:
+
+    ```bash
+    systemctl stop mysqld
+    cd /var/lib/mysql/duckdb_data
+    rm -rf repository.duckdb repository.duckdb.wal binlog_segment
+    rsync -av donor:/backups/clone1/duckdb/repository.duckdb \
+              donor:/backups/clone1/duckdb/binlog_segment ./
+    chown -R mysql:mysql /var/lib/mysql/duckdb_data
+    systemctl start mysqld
+    ```
+
+    ```sql
+    SET PERSIST duckdb_enable = ON;
+    SELECT duckdb_check_copy('sales.orders');
+    ```
+
+    The error log shows the replay, as in step 3 of the
+    [restore](#xtrabackup); then remove `binlog_segment`.
+
+The old `repository.duckdb.wal` must go with the old repository: DuckDB
+would replay it into the new file. Without step 1, a recipient restarted
+on its old lake stops its applier with `the last transaction applied to
+the DuckDB copies, ..., is not in this server's gtid_executed`, but until
+step 5 its old copies can still answer offloaded queries.
+
+Why the clone plugin does not copy the repository itself: the plugin asks
+the engines in no defined order (it walks a hash of the storage engine
+plugins), and in our test it asked DuckDB before InnoDB, so the copy could
+not be taken at InnoDB's point or later. A CLONE that carries the copy
+needs a defined order or a call after InnoDB's copy from the server.
+
 ## Not available yet {#not-yet}
 
-- CLONE of the copy with `CLONE INSTANCE`.
 - XtraBackup taking and restoring the copy itself, in one command.
 - A logical backup (for example mydumper / myloader) of history tables: the
   archived rows are read only under FULL scope, and a restore must put them
@@ -255,4 +331,4 @@ are in [Functions](../reference/functions.md#duckdb_backup_begin).
   tables.
 
 They are planned in DWL#14. Until then, a new replica with history tables is
-built from an online backup taken with the procedure above.
+built from an online backup or with CLONE, with the procedures above.
