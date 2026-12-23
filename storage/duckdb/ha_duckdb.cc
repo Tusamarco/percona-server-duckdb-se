@@ -79,6 +79,7 @@ namespace {
 bool srv_enable = true;
 char *srv_data_path = nullptr;
 char *srv_tmp_path = nullptr;
+char *srv_restore_path = nullptr;
 unsigned long long srv_memory_limit = 0;  // 0: not set
 unsigned int srv_threads = 0;             // 0: not set
 // 256 MiB, not DuckDB's 16 MiB (DWL#12 step 5, measured 2026-12-19): a
@@ -261,7 +262,8 @@ LakeSettings lake_settings() {
           srv_threads,
           executor_threads_value(srv_executor_threads),
           srv_executor_stack_size,
-          srv_tmp_path};
+          srv_tmp_path,
+          srv_restore_path};
 }
 
 // The server calls our entry points (handler methods, variable callbacks,
@@ -645,6 +647,15 @@ MYSQL_SYSVAR_STR(tmp_path, srv_tmp_path,
                  "temporary files there are removed at startup.",
                  nullptr, nullptr, "");
 
+MYSQL_SYSVAR_STR(restore_path, srv_restore_path,
+                 PLUGIN_VAR_READONLY | PLUGIN_VAR_RQCMDARG |
+                     PLUGIN_VAR_MEMALLOC,
+                 "Directory duckdb_history_restore reads backup copies of "
+                 "the repository from (DWL#14 14f), usually a backup volume "
+                 "mounted read-only. Empty: no restores. A relative path is "
+                 "resolved against the datadir.",
+                 nullptr, nullptr, "");
+
 MYSQL_SYSVAR_ULONGLONG(memory_limit, srv_memory_limit, PLUGIN_VAR_RQCMDARG,
                        "Memory limit of DuckDB in bytes, at least 256 MiB. "
                        "Mandatory: the plugin does not load without it.",
@@ -1004,6 +1015,7 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(history_undo),
                                       MYSQL_SYSVAR(history_request_wait_timeout),
                                       MYSQL_SYSVAR(tmp_path),
+                                      MYSQL_SYSVAR(restore_path),
                                       MYSQL_SYSVAR(executor_stack_size),
                                       MYSQL_SYSVAR(apply_debug_log),
                                       MYSQL_SYSVAR(apply_batch_max_trx),

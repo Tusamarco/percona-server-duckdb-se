@@ -14,6 +14,7 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
 | [`duckdb_history_undo`](#duckdb_history_undo) | string | Undo a history request within its undo window. |
 | [`duckdb_history_undo_purge`](#duckdb_history_undo_purge) | string | Make a history request final now. |
+| [`duckdb_history_restore`](#duckdb_history_restore) | string | Bring back archived rows of one table from a backup copy of the repository. |
 
 Common rules:
 
@@ -221,6 +222,7 @@ applier's lock in one DuckDB transaction with its record in
 | `duckdb_history_delete` | `DUCKDB_HISTORY_ADMIN` and `DELETE` on the table |
 | `duckdb_history_update` | `DUCKDB_HISTORY_ADMIN` and `UPDATE` on the table |
 | `duckdb_history_undo`, `duckdb_history_undo_purge` | `DUCKDB_HISTORY_ADMIN` |
+| `duckdb_history_restore` | `DUCKDB_HISTORY_ADMIN` and `INSERT` on the table (`INSERT` and `UPDATE` with mode `replace`, `SELECT` with `duckdb_history_check_only`) |
 
 The WHERE and the values also need what the same SELECT would need. See
 [Privileges](privileges.md#duckdb_history_admin).
@@ -365,6 +367,71 @@ hour.
 - **Result**: `request <id> is final: <n> marked rows deleted` or `... <n>
   before-image rows dropped`.
 - **Errors**: as for `duckdb_history_undo`, except the window check.
+
+### duckdb_history_restore
+
+```sql
+duckdb_history_restore('db.table', 'file' [, 'options'])
+```
+
+Brings back archived rows of one history table from a backup copy of the
+repository: rows deleted from the history by mistake (beyond their undo
+window, or without undo), or lost. The procedure is in
+[Backup and restore](../operations/backup.md#history-restore).
+
+- `db.table`: the table (or `table`, in the current database); it must
+  have a loaded copy that keeps history.
+- `file`: the backup's `repository.duckdb` (for example the one
+  [`duckdb_backup_begin`](#duckdb_backup_begin) wrote), as a path relative
+  to [`duckdb_restore_path`](variables.md#duckdb_restore_path); DuckDB reads
+  no other directory. Without `..`, not absolute.
+- `options` (optional), a JSON object:
+    - `"mode"`: `"missing"` (default) adds the backup's archived rows the
+      copy does not have; `"replace"` also gives the rows that differ the
+      backup's values;
+    - `"archived_from"`, `"archived_to"`: only rows archived in that range
+      (UTC, as the binary log times the archive times come from);
+    - `"source_table"`: the table's name in the backup, for a table renamed
+      since.
+
+Rows are matched on the primary key and the archive time. Each archived row
+of the backup is:
+
+- **missing** in the copy: added;
+- **present** with the same values: left alone;
+- **different** (changed since, for example by `duckdb_history_update`):
+  left alone and listed in `SHOW WARNINGS` (the first 10), or replaced with
+  `"mode": "replace"`;
+- **pending a delete** (marked by an undoable `duckdb_history_delete`):
+  left alone; `duckdb_history_undo` brings it back.
+
+Live rows are never touched: they follow InnoDB. The table's structure must
+be the same in the backup and now (every column's type, MySQL type,
+nullability and collation, and the primary key); every difference is listed
+in `SHOW WARNINGS` and nothing is restored. The restore runs under the
+applier's lock in one DuckDB transaction, recorded in
+[`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests)
+with `KIND = 'RESTORE'`; it has no undo yet. With
+[`duckdb_history_check_only`](variables.md#duckdb_history_check_only) `ON`
+it only counts. Only this server changes (local mode).
+
+```sql
+SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb');
+-- request 12: 1520 archived rows restored, 48210 already present, 0 different
+```
+
+- **Result**: `request <id>: <n> archived rows restored, <n> already
+  present, <n> different` (with `(replaced)`, and `<n> pending a delete`
+  when there are some); with check only, `check only: <n> archived rows
+  would be restored, ...`.
+- **Errors**: `duckdb_restore_path is not set ...`; `the file must be a
+  path relative to duckdb_restore_path ...`; `... is not a file`; `cannot
+  open ... as a DuckDB repository`; `the backup ... has no copy of db.t`;
+  `... does not keep history`; `the structure of db.t does not match its
+  copy in the backup (n differences, see SHOW WARNINGS); nothing
+  restored`; `the structure of ... is not recorded (a copy loaded before
+  2026-12-13 ...)`: such a backup cannot be used by the restore; options (`unknown key`, `mode is "missing" ... or
+  "replace"`, `... is not a time`).
 
 ### Counters
 

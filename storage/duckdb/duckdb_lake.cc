@@ -324,6 +324,31 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
       return true;
     }
   }
+  // Where duckdb_history_restore reads backups (DWL#14 14f): DuckDB may
+  // read only inside the lake directory and this one. Not created: it is
+  // usually a backup volume, mounted read-only.
+  fs::path restore;
+  if (s.restore_path != nullptr && *s.restore_path != '\0') {
+    restore = resolve_path(s.restore_path);
+    if (restore.native().find('\'') != std::string::npos) {
+      *err = "duckdb_restore_path must not contain a single quote";
+      return true;
+    }
+    const fs::path datadir = canonical_datadir();
+    if (restore == datadir || is_inside(datadir, restore) ||
+        (is_inside(restore, datadir) && !is_inside(restore, lake))) {
+      *err = "duckdb_restore_path " + restore.string() +
+             " must not be the datadir, contain it, or be inside it";
+      return true;
+    }
+    std::error_code rec;
+    if (!fs::is_directory(restore, rec))
+      DUCKDB_LOG_WARNING(
+          "duckdb_restore_path %s is not a directory (yet): "
+          "duckdb_history_restore refuses until it is (a backup volume "
+          "mounted later is fine)",
+          restore.c_str());
+  }
   if (make_dir(lake, err) || make_dir(tmp, err)) return true;
   if (check_permissions(lake, err)) return true;
   if (tmp != lake / kTmpDir && check_permissions(tmp, err)) return true;
@@ -367,6 +392,7 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
     executor.stop();
     return true;
   }
+  m_restore_path = restore.string();  // open_duckdb allows it
   bool failed = true;
   if (executor.run(
           [&] {
@@ -377,6 +403,7 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
   }
   if (failed) {
     executor.stop();
+    m_restore_path.clear();
     return true;
   }
 
@@ -463,6 +490,8 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
       run("SET allowed_directories = ['" + lake + "/'" +
               (tmp.rfind(lake + "/", 0) == 0 ? std::string()
                                              : ", '" + tmp + "/'") +
+              (m_restore_path.empty() ? std::string()
+                                      : ", '" + m_restore_path + "/'") +
               "]",
           &msg) ||
       run("SET enable_external_access = false", &msg) ||
@@ -520,6 +549,7 @@ void Lake::close() {
   if (m_db != nullptr) Executor::instance().run([this] { close_duckdb(); });
   Executor::instance().stop();
   m_path.clear();
+  m_restore_path.clear();
   {
     std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
     m_wal_path.clear();

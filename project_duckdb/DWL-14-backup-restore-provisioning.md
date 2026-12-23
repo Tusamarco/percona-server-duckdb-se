@@ -195,6 +195,25 @@ directory), so a user runs one command.
 **14f. Partial restore of one table's history** (requirement 5): from a
 backup's file, attached read only, into the live copy, with the same
 checks as `adopt_history_from`.
+Design agreed with Marco on 2026-12-23: `duckdb_history_restore(table,
+file [, options])`; the backup is read from `duckdb_restore_path` (a
+backup volume mounted read-only, not copied: backups are large; DuckDB
+refuses a symbolic link out of the allowed directories, tested with
+2.0.1); default "add missing rows, report different ones", `replace`
+as an option; undo included; local or replicated as an option
+(replicated: the request goes through the binary log, each server reads
+the same file from its own mount, counts compared, a missing file stops
+the applier). Order: local, undo, replicated.
+Local restore done 2026-12-23: rows matched on primary key and
+`__archived_at`; missing added, present left, different reported (first
+10 in SHOW WARNINGS) or replaced, rows pending an undoable delete left to
+`duckdb_history_undo`; structure checked with `column_defs` and the
+primary key of both registries (stricter than `adopt_history_from`:
+collation and nullability too), so the hidden `__w_` / `__n_` columns are
+copied as they are; options `mode`, `archived_from` / `archived_to` (UTC),
+`source_table`; `duckdb_history_check_only` counts; one DuckDB
+transaction under the apply mutex, recorded as `KIND = 'RESTORE'`
+(no undo yet). MTR `history_restore`. Next: undo, then replicated.
 
 **14g. Import and export** (requirements 6 and 7): independent of the
 rest, can go first or last.

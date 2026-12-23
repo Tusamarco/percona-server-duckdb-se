@@ -24,6 +24,10 @@ SELECT duckdb_history_update('UPDATE shop.orders_h SET obsolete = 1, note = ''mi
 -- -> request 8: 4310 rows updated
 ```
 
+Archived rows deleted by mistake, after their undo window, come back from a
+backup with `duckdb_history_restore`: see
+[Restore one table's history](../operations/backup.md#history-restore).
+
 ## The statement
 
 The first argument is one statement, as a string:

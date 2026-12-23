@@ -363,6 +363,53 @@ root). Keep the source's binary logs from the
 backup's point on: a purge of them before the replay leaves a gap that
 nothing fills.
 
+## Restore one table's history {#history-restore}
+
+When archived rows of one history table are gone by mistake (a
+`duckdb_history_delete` past its undo window, a delete without undo), a
+backup of the repository brings them back without restoring the server.
+[`duckdb_history_restore`](../reference/functions.md#duckdb_history_restore)
+reads the backup's copy of the table and adds the archived rows the live
+copy does not have; nothing else changes, and the server keeps running.
+
+DuckDB may read only the repository directory, the spill directory and
+[`duckdb_restore_path`](../reference/variables.md#duckdb_restore_path).
+Backups are large, so we do not copy them next to the repository: the best
+practice is a backup volume mounted read-only at the same path on every
+server that may need a restore, named in the configuration:
+
+```ini
+[mysqld]
+loose-duckdb_restore_path = /mnt/duckdb-backups
+```
+
+(read only: a restart applies it; a volume mounted later is fine). A
+symbolic link from the repository directory to the volume does not work:
+DuckDB follows the link and refuses the path.
+
+1. Count first, nothing changes:
+
+    ```sql
+    SET SESSION duckdb_history_check_only = ON;
+    SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb');
+    -- check only: 1520 archived rows would be restored, 48210 already present, 0 different
+    SET SESSION duckdb_history_check_only = OFF;
+    ```
+
+2. Restore, all rows or a time range of archive times (UTC):
+
+    ```sql
+    SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb',
+                                  '{"archived_from": "2026-11-01", "archived_to": "2026-11-30 23:59:59"}');
+    ```
+
+3. Rows changed since the backup are listed as "different" and left as
+   they are; `'{"mode": "replace"}'` gives them the backup's values.
+
+The table's structure must be the one it had at the backup: after a column
+change the backup's rows cannot be restored into it. Only this server
+changes: on replicas we run the same restore with the same backup.
+
 ## Not available yet {#not-yet}
 
 - XtraBackup taking and restoring the copy itself, in one command.

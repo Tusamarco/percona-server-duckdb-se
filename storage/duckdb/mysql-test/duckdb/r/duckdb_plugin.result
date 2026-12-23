@@ -46,6 +46,7 @@ duckdb_offload_min_rows
 duckdb_offload_wait_applied
 duckdb_offload_wait_timeout_ms
 duckdb_query_lane
+duckdb_restore_path
 duckdb_short_queries_reserved
 duckdb_short_query_cost
 duckdb_short_query_time

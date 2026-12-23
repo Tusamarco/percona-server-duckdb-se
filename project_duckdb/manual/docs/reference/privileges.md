@@ -14,7 +14,7 @@ registered, the plugin does not load.
 | Privilege | Needed for |
 |---|---|
 | [`DUCKDB_HISTORY_READER`](#duckdb_history_reader) | `duckdb_history_scope = FULL`: queries that see the archived rows of history tables. |
-| [`DUCKDB_HISTORY_ADMIN`](#duckdb_history_admin) | The history maintenance functions `duckdb_history_count`, `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_undo`, `duckdb_history_undo_purge`. |
+| [`DUCKDB_HISTORY_ADMIN`](#duckdb_history_admin) | The history maintenance functions `duckdb_history_count`, `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_undo`, `duckdb_history_undo_purge`, `duckdb_history_restore`. |
 
 ### DUCKDB_HISTORY_READER
 
@@ -51,6 +51,7 @@ together with a table privilege:
 | `duckdb_history_delete` | `DELETE` |
 | `duckdb_history_update` | `UPDATE` |
 | `duckdb_history_undo`, `duckdb_history_undo_purge` | nothing more |
+| `duckdb_history_restore` | `INSERT` (and `UPDATE` with mode `replace`; `SELECT` only, with `duckdb_history_check_only`) |
 
 The WHERE condition and the values of the request also need what the same
 SELECT would need. Without the privilege the function fails with "the

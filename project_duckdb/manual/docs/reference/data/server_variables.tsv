@@ -29,6 +29,7 @@ duckdb_offload_min_rows	0	18446744073709551615	1000000
 duckdb_offload_wait_applied	0	0	ON
 duckdb_offload_wait_timeout_ms	0	3600000	5000
 duckdb_query_lane	0	0	AUTO
+duckdb_restore_path	0	0	
 duckdb_short_queries_reserved	1	65536	1
 duckdb_short_query_cost	0	18446744073709551615	0
 duckdb_short_query_time	0	86400000	500

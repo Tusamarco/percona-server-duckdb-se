@@ -39,6 +39,7 @@ The plugin's system variables, in the format of the MySQL [server system variabl
 | [`duckdb_offload_wait_applied`](#duckdb_offload_wait_applied) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_offload_wait_timeout_ms`](#duckdb_offload_wait_timeout_ms) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_query_lane`](#duckdb_query_lane) | Yes | Yes | Yes | Both | Yes | Yes |
+| [`duckdb_restore_path`](#duckdb_restore_path) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_short_queries_reserved`](#duckdb_short_queries_reserved) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_short_query_cost`](#duckdb_short_query_cost) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_short_query_time`](#duckdb_short_query_time) | Yes | Yes | Yes | Global | Yes | No |
@@ -548,6 +549,21 @@ How long that wait lasts, in milliseconds.
 | Valid Values | `AUTO`, `SHORT`, `HEAVY` |
 
 The lane of the session's offloaded queries: AUTO (earlier runs, the InnoDB cost, else heavy), SHORT or HEAVY. Also a SET_VAR hint. No privilege needed.
+
+### `duckdb_restore_path` {#duckdb_restore_path}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-restore-path=value` |
+| System Variable | `duckdb_restore_path` |
+| Scope | Global |
+| Dynamic | No |
+| SET_VAR Hint Applies | No |
+| Persistable | Yes |
+| Type | String |
+| Default Value | empty |
+
+Directory `duckdb_history_restore` reads backup copies of the repository from (DWL#14). Empty (the default): no restores. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it (except inside the repository directory). Not created by the server: usually a backup volume, mounted read-only; DuckDB may read only the repository directory, the spill directory and this one. Read only: set it in the configuration file.
 
 ### `duckdb_short_queries_reserved` {#duckdb_short_queries_reserved}
 
