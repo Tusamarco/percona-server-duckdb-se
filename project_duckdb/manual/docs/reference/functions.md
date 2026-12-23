@@ -8,7 +8,7 @@ gives the syntax, arguments, result, privileges and errors of each.
 |---|---|---|
 | [`duckdb_check_copy`](#duckdb_check_copy) | string | Compare a copy with InnoDB, row by row. |
 | [`duckdb_backup_begin`](#duckdb_backup_begin) | string | Start an online backup: copy the DuckDB repository and hold the binary logs. |
-| [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup: copy the binary log segment for the restore. |
+| [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup or CLONE: copy the binary log segment for the restore. |
 | [`duckdb_history_count`](#duckdb_history_count) | integer | Count the rows a history DELETE or UPDATE would change. |
 | [`duckdb_history_delete`](#duckdb_history_delete) | string | Delete archived rows of a history table. |
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
@@ -84,10 +84,11 @@ duckdb_backup_begin('/absolute/backup/directory')
 
 Starts an online backup: copies the DuckDB repository into the directory, at
 the applier's position, and holds the binary logs from there against purge.
-Percona XtraBackup runs next, then
-[`duckdb_backup_end`](#duckdb_backup_end) with the same directory. The
-procedure and the restore are in
-[Backup and restore](../operations/backup.md#xtrabackup).
+Percona XtraBackup (or a `CLONE INSTANCE` from a recipient) runs next,
+then [`duckdb_backup_end`](#duckdb_backup_end) with the same directory.
+The procedures and the restore are in
+[Backup and restore](../operations/backup.md#xtrabackup) and
+[New replica with CLONE](../operations/backup.md#clone).
 
 ```sql
 SELECT duckdb_backup_begin('/backups/2026-12-22/duckdb');
@@ -132,7 +133,7 @@ duckdb_backup_end('/absolute/backup/directory')
 
 Ends the online backup begun with
 [`duckdb_backup_begin`](#duckdb_backup_begin) into the same directory, after
-the InnoDB backup: copies the binary log from the copy's position to the
+the InnoDB backup or the clone: copies the binary log from the copy's position to the
 current end into `<directory>/binlog_segment`, and releases the hold. At
 restore, the applier replays this segment up to InnoDB's point
 ([Backup and restore](../operations/backup.md#restore-rule)).
