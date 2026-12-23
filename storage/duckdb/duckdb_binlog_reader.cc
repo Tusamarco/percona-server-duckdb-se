@@ -755,8 +755,7 @@ bool BinlogReader::initial_position(BinlogPos *pos, std::string *err) {
 }
 
 bool BinlogReader::restore_position(const BinlogPos &applied,
-                                    const BinlogPos &end, RestorePlan *plan,
-                                    std::string *err) {
+                                    RestorePlan *plan, std::string *err) {
   *plan = RestorePlan();
   bool found = false;
   BackupCut cut;
@@ -985,7 +984,7 @@ void BinlogReader::loop() {
   // point, then goes on in this server's binary log, never in the source's.
   if (!failed_start && !applied.empty()) {
     RestorePlan plan;
-    failed_start = restore_position(applied, end, &plan, &err);
+    failed_start = restore_position(applied, &plan, &err);
     if (!failed_start && plan.replay) {
       failed_start = replay_segment(plan, &err);
       // Stopped meanwhile: the marker stays 'replaying', the next start
