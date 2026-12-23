@@ -209,6 +209,14 @@ export and history import. To design:
   live rows: refused or documented as wrong;
 - classic tables need nothing: their copy is reloaded from InnoDB.
 
+Direction (Marco, 2026-12-23): mydumper and myloader themselves export
+the archived rows from DuckDB and load them back into DuckDB. Proposal
+for the mydumper maintainers in `DWL-14h-mydumper-proposal.md`: plugin
+functions called by mydumper around its snapshot (option A), or mydumper
+embedding DuckDB and exchanging DuckDB files (option B; the live
+repository cannot be opened by another process, checked with DuckDB
+2.0.1). Marco discusses it with the maintainers before we build.
+
 #### Decisions (Marco, 2026-12-21)
 
 1. Hot backup: the binlog segment (14b).
