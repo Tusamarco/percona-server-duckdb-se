@@ -147,7 +147,8 @@ back to the file system.
 | E | Offline compaction trial | 1 hour, after C or D | The size a compacted copy would have, and how long it takes (below) |
 
 Order: A, then B on A's data; C on a fresh schema, then D and E on C's
-data. Every test runs in a `screen` (the 3-day tests outlive a login),
+data. Each test is meant to run as one script under `screen` or `nohup`
+(the 3-day tests outlive a login; `duckdb`, the v2.0.1 CLI, on its PATH),
 with the variables and helpers of 0.6-0.8 in its shell (`TEST=<letter>`),
 and the sampler 1a in a `screen` of its own
 (started at the step that says so, stopped with Ctrl-C at the end of the
@@ -175,14 +176,19 @@ $M -e "SHOW GLOBAL VARIABLES LIKE 'duckdb%'" | tee -a $R/settings-A.txt
 # 2. Sampler 1a in another screen (TEST=A), then the day-0 snapshot
 snapshot day0
 $M -e "SELECT COUNT(*) FROM tpcc.order_line1" | tee -a $R/rows-A-day0.txt
-# 3. The load, 3 days
+# 3. The load, 3 days, in the background
 sysbench ./tpcc_duckdb.lua $O --threads=64 --enable_purge=yes --purge_weight=10 \
   --time=259200 run 2>&1 | tee -a $R/A-sysbench.out &
-# 4. Once a day while it runs (day1, day2):
-snapshot day1
-$M -e "SELECT COUNT(*) FROM tpcc.order_line1" | tee -a $R/rows-A-day1.txt
-# 5. At the end: wait for the applier, last snapshot, check the copies
-wait
+SB=$!                                  # the pipeline (tee): it ends when sysbench ends
+# 4. One snapshot every 24 hours while the load runs (day1, day2)
+for d in 1 2; do
+  sleep 86400
+  kill -0 $SB 2>/dev/null || break     # the load ended early: go to step 5
+  snapshot day$d
+  $M -e "SELECT COUNT(*) FROM tpcc.order_line1" | tee -a $R/rows-A-day$d.txt
+done
+# 5. At the end: wait for the load and the applier, last snapshot, check
+wait $SB
 wait_idle
 snapshot end
 $M -e "SELECT COUNT(*) FROM tpcc.order_line1" | tee -a $R/rows-A-end.txt
@@ -243,13 +249,18 @@ $M -e "SHOW GLOBAL VARIABLES LIKE 'duckdb%'" | tee -a $R/settings-C.txt
 # 2. Sampler 1a in another screen (TEST=C), then the day-0 snapshot
 #    (archived counts are 0 here)
 snapshot day0
-# 3. The load with tagged purges, 3 days
+# 3. The load with tagged purges, 3 days, in the background
 sysbench ./tpcc_duckdb.lua $OH --threads=64 --enable_purge=yes --purge_tag=on \
   --time=259200 run 2>&1 | tee -a $R/C-sysbench.out &
-# 4. Once a day while it runs (day1, day2)
-snapshot day1
+SB=$!
+# 4. One snapshot every 24 hours while the load runs (day1, day2)
+for d in 1 2; do
+  sleep 86400
+  kill -0 $SB 2>/dev/null || break
+  snapshot day$d
+done
 # 5. At the end
-wait
+wait $SB
 wait_idle
 snapshot end
 sysbench ./tpcc_duckdb.lua $OH --threads=1 duckdb_check 2>&1 | tee -a $R/C-check.out
