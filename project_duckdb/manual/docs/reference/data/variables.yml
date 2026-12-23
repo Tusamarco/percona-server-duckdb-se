@@ -88,8 +88,8 @@ duckdb_history_check_only:
     a history copy (adopt, reattach, resync) and always ends with an error giving
     the result.
 duckdb_history_request_wait_timeout:
-  description: 'How long `duckdb_history_delete` / `duckdb_history_update` wait
-    for the binlog applier (0: no limit). Local mode: an error, nothing changed.
+  description: 'How long `duckdb_history_delete` / `duckdb_history_update` (and a
+    replicated `duckdb_history_restore`) wait for the binlog applier (0: no limit). Local mode: an error, nothing changed.
     Replicated mode: the result says `request pending` (the request is in the binary
     log; every server applies it).'
 duckdb_history_scope:

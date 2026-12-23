@@ -4535,7 +4535,7 @@
 </tr>
 </tbody>
 </table>
-<p>How long <code>duckdb_history_delete</code> / <code>duckdb_history_update</code> wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says <code>request pending</code> (the request is in the binary log; every server applies it).</p>
+<p>How long <code>duckdb_history_delete</code> / <code>duckdb_history_update</code> (and a replicated <code>duckdb_history_restore</code>) wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says <code>request pending</code> (the request is in the binary log; every server applies it).</p>
 <h3 id="duckdb_history_scope"><code>duckdb_history_scope</code><a class="headerlink" href="#duckdb_history_scope" title="Permanent link">&para;</a></h3>
 <table>
 <thead>

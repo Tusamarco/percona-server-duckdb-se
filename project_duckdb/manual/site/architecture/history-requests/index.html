@@ -2722,6 +2722,14 @@ the table applies the request, in binary log order.</p>
   reads their own binary log.</li>
 <li><strong>A server without the copy</strong> records the request as failed and goes on;
   the applier does not stop.</li>
+<li><strong>A restore</strong> (<code>duckdb_history_restore</code> with <code>'{"replicate": true}'</code>,
+  <a href="../../operations/backup/#history-restore">Backup and restore</a>) travels
+  the same way, with no SQL to run: the row carries the backup file, the
+  options, the source table and the counts the source found. Each applier
+  restores from its own <code>duckdb_restore_path</code> and records the request as
+  failed when its counts differ from the source's. A file it cannot read
+  stops the applier: the restore must be applied everywhere, in binary log
+  order.</li>
 <li>Each server keeps its own undo and its own request ids. The <code>GTID</code> and
   <code>REQUEST_KEY</code> columns of <code>DUCKDB_HISTORY_REQUESTS</code> are the same on every
   server and link the records.</li>

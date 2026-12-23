@@ -220,7 +220,22 @@ keys of the rows it added (`added`) and the before-image of the rows it
 replaced (`replaced`); `duckdb_history_undo` deletes the added rows and
 puts the replaced values back, newest first like the other requests;
 `duckdb_history_undo_purge` or the end of the window drops the undo table
-and the restored rows stay. MTR `history_restore`. Next: replicated.
+and the restored rows stay. MTR `history_restore`.
+Replicated mode done 2026-12-23: option `"replicate": true`, run on the
+source (binary log, `sql_log_bin`, not read only, as the other replicated
+requests). The source waits for its applier to reach the binary log end,
+counts its copy against the backup under the apply mutex (a structure
+difference is refused there), then writes a `KIND = 'RESTORE'` row to
+`__duckdb.history_requests` with the file, the options, the resolved
+source table and its four counts as JSON in `sets_sql` (no new columns).
+Every applier, the source's included, restores from its own
+`duckdb_restore_path` in one DuckDB transaction with its applied position
+after checking it finds the source's counts; different counts, structure
+or no history copy: recorded as `failed:` and the applier goes on; the
+file missing or not readable: the applier stops (the restore must be
+applied in binary log order) until the file is there and `duckdb_enable`
+is turned OFF and ON. MTR `history_restore_rpl`. 14f done; next: hand test
+56 on throwaways.
 
 **14g. Import and export** (requirements 6 and 7): independent of the
 rest, can go first or last.

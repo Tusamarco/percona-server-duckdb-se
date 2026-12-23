@@ -2472,6 +2472,7 @@ bool BinlogReader::request_row(const TableInfo &info, const Row &row,
       rq.key = text;
       have_key = true;
     } else if (name == "kind") {
+      rq.kind = text;
       rq.update = text == "UPDATE";
     } else if (name == "db") {
       rq.db = text;
@@ -2493,7 +2494,11 @@ bool BinlogReader::request_row(const TableInfo &info, const Row &row,
       rq.requested_by = text;
     }
   }
-  if (!have_key || rq.db.empty() || rq.tbl.empty() || rq.rowid_sql.empty() ||
+  // A restore (DWL#14 14f) has no rows to select: its parameters are in
+  // sets_sql.
+  const bool restore = rq.kind == "RESTORE";
+  if (!have_key || rq.db.empty() || rq.tbl.empty() ||
+      (restore ? rq.sets.empty() : rq.rowid_sql.empty()) ||
       (rq.update && rq.sets.empty())) {
     *err = "a request row without its key, table or statement (GTID " +
            m_trx.gtid + ")";

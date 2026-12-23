@@ -902,6 +902,15 @@ std::string mysql_hex_string(const std::string &v) {
 
 std::atomic<unsigned long long> g_request_seq{0};
 
+// A request key unique across servers and restarts.
+std::string new_source_key() {
+  return std::string(server_uuid) + ":" +
+         std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count()) +
+         ":" + std::to_string(++g_request_seq);
+}
+
 // Replicated mode: the request row goes to __duckdb.history_requests through
 // a plugin session with the binary log on (its own transaction and GTID), on
 // a thread of its own; every server's applier, this one included, applies
@@ -924,7 +933,10 @@ bool write_replicated(const ChangeSpec &spec, std::string *err) {
           " (request_key, kind, db, tbl, force_live, with_undo, rowid_sql, "
           "sets_sql, columns_sql, stmt, requested_by) VALUES (" +
           mysql_hex_string(spec.source_key) + ", " +
-          mysql_hex_string(spec.update ? "UPDATE" : "DELETE") + ", " +
+          mysql_hex_string(!spec.kind.empty() ? spec.kind
+                           : spec.update      ? "UPDATE"
+                                              : "DELETE") +
+          ", " +
           mysql_hex_string(spec.db) + ", " + mysql_hex_string(spec.tbl) +
           ", " + (spec.force ? "1" : "0") + ", " +
           (spec.undo_wanted ? "1" : "0") + ", " +
@@ -1186,12 +1198,7 @@ bool run_request(THD *thd, const Request &rq, Outcome *out,
 
   if (rq.replicate) {
     spec.mode = "replicated";
-    spec.source_key =
-        std::string(server_uuid) + ":" +
-        std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
-                           std::chrono::system_clock::now().time_since_epoch())
-                           .count()) +
-        ":" + std::to_string(++g_request_seq);
+    spec.source_key = new_source_key();
     if (write_replicated(spec, err)) return true;
     out->replicated = true;  // in the binary log: the appliers count it
     // This server applies it too, through its applier: wait for it, then
@@ -1292,6 +1299,9 @@ struct RestoreOutcome {
   unsigned long long replaced{0};
   bool check_only{false};
   bool replace{false};
+  bool replicated{false};    // in the binary log: every applier restores
+  bool pending_here{false};  // replicated, not applied here within the timeout
+  std::string key;           // replicated: the request key
   std::string undo;       // "table", "skipped (session)", "none", ...
   unsigned undo_days{0};  // the window opened, 0 if none
 };
@@ -1385,8 +1395,10 @@ bool parse_restore_table(THD *thd, const std::string &spec, std::string *db,
 // *refusal; DuckDB errors are refusals too (the text is the user's).
 void restore_options(duckdb_connection c, const std::string &json,
                      std::string *mode, std::string *from, std::string *to,
-                     std::string *source, std::string *refusal) {
+                     std::string *source, bool *replicate,
+                     std::string *refusal) {
   *mode = "missing";
+  *replicate = false;
   if (json.empty()) return;
   const std::string j = "CAST(" + quote_literal(json) + " AS JSON)";
   std::string e;
@@ -1405,9 +1417,10 @@ void restore_options(duckdb_connection c, const std::string &json,
   }
   for (const std::string &k : keys)
     if (k != "mode" && k != "archived_from" && k != "archived_to" &&
-        k != "source_table") {
+        k != "source_table" && k != "replicate") {
       *refusal = "options: unknown key \"" + k +
-                 "\" (mode, archived_from, archived_to, source_table)";
+                 "\" (mode, archived_from, archived_to, source_table, "
+                 "replicate)";
       return;
     }
   if (query_row(c,
@@ -1417,7 +1430,9 @@ void restore_options(duckdb_connection c, const std::string &json,
                         "json_extract_string(" +
                     j + ", '$.archived_to'), ''), coalesce("
                         "json_extract_string(" +
-                    j + ", '$.source_table'), '')",
+                    j + ", '$.source_table'), ''), coalesce(CAST("
+                        "json_extract(" +
+                    j + ", '$.replicate') AS VARCHAR), 'false')",
                 &row, &found, &e)) {
     *refusal = "options: " + e;
     return;
@@ -1430,6 +1445,11 @@ void restore_options(duckdb_connection c, const std::string &json,
     *refusal = "options: mode is \"missing\" (the default) or \"replace\"";
     return;
   }
+  if (row[4] != "true" && row[4] != "false") {
+    *refusal = "options: replicate is true or false";
+    return;
+  }
+  *replicate = row[4] == "true";
   for (const std::string *t : {from, to})
     if (!t->empty() &&
         query_row(c, "SELECT CAST(" + quote_literal(*t) + " AS TIMESTAMP)",
@@ -1446,6 +1466,331 @@ std::string show_key(const std::string &joined) {
   for (const std::string &x : split_names(joined))
     o += (o.empty() ? "" : ", ") + x;
   return "(" + o + ")";
+}
+
+// What a restore does, the same on every server: resolved where the
+// function is called (with the caller's settings), applied there (local
+// mode) or by every server's binlog applier (replicated mode).
+struct RestoreSpec {
+  std::string db, tbl, src_db, src_tbl;
+  std::string file, options;  // as given
+  std::string from, to;       // archive time range, from the options
+  bool replace{false};
+  bool check_only{false};
+  bool undo_wanted{true};  // the calling session's duckdb_history_undo
+  std::string stmt, requested_by;
+  std::string mode{"local"}, gtid, source_key;
+  // Replicated mode: the counts the source found, which every server must
+  // find too (else its copy's history is not the source's).
+  bool expect{false};
+  unsigned long long e_restored{0}, e_present{0}, e_different{0},
+      e_pending{0};
+};
+
+// Why restore_core changed nothing.
+struct RestoreStop {
+  bool open_failed{false};  // the file could not be attached
+  std::string refusal;
+  std::vector<std::string> diffs;  // structure differences
+};
+
+std::string restore_counts(unsigned long long restored,
+                           unsigned long long present,
+                           unsigned long long different,
+                           unsigned long long pending) {
+  return std::to_string(restored) + " to restore, " + std::to_string(present) +
+         " present, " + std::to_string(different) + " different, " +
+         std::to_string(pending) + " pending a delete";
+}
+
+// The restore itself, on c (the caller holds apply_mutex, no transaction
+// open): attaches the backup (*attached), compares the structures, counts,
+// and unless check only begins a transaction (*began), changes the copy and
+// records the request; the caller commits, then detaches. What stops it
+// goes to *stop (nothing changed, no transaction); DuckDB errors to *e.
+bool restore_core(duckdb_connection c, const RestoreSpec &s,
+                  const TableState &state, const std::string &path,
+                  RestoreOutcome *out, RestoreStop *stop,
+                  std::vector<std::string> *different, bool *attached,
+                  bool *began, std::string *e) {
+  const std::string live =
+      "lake." + quote_ident(s.db) + "." + quote_ident(s.tbl);
+  const std::string src = std::string(kRestoreDb) + "." +
+                          quote_ident(s.src_db) + "." + quote_ident(s.src_tbl);
+  std::string m;
+  if (run_sql(c,
+              "ATTACH " + quote_literal(path) + " AS " + kRestoreDb +
+                  " (READ_ONLY)",
+              &m)) {
+    stop->open_failed = true;
+    stop->refusal = "cannot open " + path + " as a DuckDB repository: " + m;
+    return false;
+  }
+  *attached = true;
+  // The backup's registry: the table's copy, kept with history.
+  std::vector<std::string> b, l;
+  bool found = false;
+  if (query_row(c,
+                std::string("SELECT retain_history, coalesce(pk_columns, "
+                            "''), coalesce(column_defs, '') FROM ") +
+                    kRestoreDb + ".__mysql.tables WHERE db = " +
+                    quote_literal(s.src_db) +
+                    " AND tbl = " + quote_literal(s.src_tbl),
+                &b, &found, &m)) {
+    stop->refusal = path + " is not a copy of a DuckDB repository (" + m + ")";
+    return false;
+  }
+  if (!found) {
+    stop->refusal = "the backup " + path + " has no copy of " + s.src_db +
+                    "." + s.src_tbl;
+    return false;
+  }
+  if (b[0] != "true") {
+    stop->refusal = "the copy of " + s.src_db + "." + s.src_tbl + " in " +
+                    path + " does not keep history";
+    return false;
+  }
+  if (query_row(c,
+                "SELECT coalesce(pk_columns, ''), coalesce(column_defs, "
+                "'') FROM lake.__mysql.tables WHERE db = " +
+                    quote_literal(s.db) + " AND tbl = " + quote_literal(s.tbl),
+                &l, &found, e))
+    return true;
+  if (!found) {
+    stop->refusal = s.db + "." + s.tbl + " has no loaded DuckDB copy";
+    return false;
+  }
+  // Identical structure: column_defs (type, MySQL type with ENUM / SET
+  // values, nullability, collation) and the primary key.
+  if (b[2].empty() || l[1].empty()) {
+    stop->refusal = std::string("the structure of ") +
+                    (b[2].empty() ? "the backup's copy" : "the live copy") +
+                    " is not recorded (a copy loaded before 2026-12-13 and "
+                    "not changed since): it cannot be compared, nothing "
+                    "restored";
+    return false;
+  }
+  std::map<std::string, std::string> bdefs, ldefs;
+  std::vector<std::string> border, lorder;
+  if (split_defs(b[2], &bdefs, &border) || split_defs(l[1], &ldefs, &lorder)) {
+    *e = "cannot read the recorded column definitions";
+    return true;
+  }
+  std::vector<std::string> &diffs = stop->diffs;
+  for (const std::string &n : lorder) {
+    auto it = bdefs.find(n);
+    if (it == bdefs.end())
+      diffs.push_back("column " + n +
+                      ": in the table, not in the backup's copy");
+    else if (it->second != ldefs[n])
+      diffs.push_back("column " + n + ": " + it->second +
+                      " in the backup's copy, " + ldefs[n] + " in the table");
+  }
+  for (const std::string &n : border)
+    if (ldefs.count(n) == 0)
+      diffs.push_back("column " + n +
+                      ": in the backup's copy, not in the table");
+  if (b[1] != l[0])
+    diffs.push_back("primary key: " + show_key(b[1]) +
+                    " in the backup's copy, " + show_key(l[0]) +
+                    " in the table");
+  if (!diffs.empty()) return false;
+  // Every column of the live copy (hidden ones included) is in the
+  // backup's: the same definitions give the same hidden columns.
+  std::vector<std::string> lcols, bcols;
+  if (query_list(c,
+                 "SELECT column_name FROM duckdb_columns() WHERE "
+                 "database_name = 'lake' AND schema_name = " +
+                     quote_literal(s.db) + " AND table_name = " +
+                     quote_literal(s.tbl) + " ORDER BY column_index",
+                 &lcols, e) ||
+      query_list(c,
+                 std::string("SELECT column_name FROM duckdb_columns() "
+                             "WHERE database_name = '") +
+                     kRestoreDb + "' AND schema_name = " +
+                     quote_literal(s.src_db) + " AND table_name = " +
+                     quote_literal(s.src_tbl),
+                 &bcols, e))
+    return true;
+  if (bcols.empty()) {
+    stop->refusal = "the backup " + path + " has no table " + s.src_db + "." +
+                    s.src_tbl + " (its registry names it)";
+    return false;
+  }
+  const std::set<std::string> bset(bcols.begin(), bcols.end());
+  const std::set<std::string> lset(lcols.begin(), lcols.end());
+  std::string cols, bvals, sets;
+  for (const std::string &col : lcols) {
+    if (col == "__deleted_by") continue;
+    if (bset.count(col) == 0) {
+      diffs.push_back("column " + col +
+                      ": in the copy, not in the backup's copy");
+      continue;
+    }
+    cols += (cols.empty() ? "" : ", ") + quote_ident(col);
+    bvals +=
+        (bvals.empty() ? "" : ", ") + std::string("b.") + quote_ident(col);
+    if (col != "__archived_at")
+      sets += (sets.empty() ? "" : ", ") + quote_ident(col) + " = b." +
+              quote_ident(col);
+  }
+  if (!diffs.empty()) return false;
+
+  // The backup's archived rows to consider.
+  std::string filter = "b.\"__archived_at\" IS NOT NULL";
+  if (bset.count("__deleted_by") > 0)
+    filter += " AND b.\"__deleted_by\" IS NULL";
+  if (!s.from.empty())
+    filter += " AND b.\"__archived_at\" >= CAST(" + quote_literal(s.from) +
+              " AS TIMESTAMP)";
+  if (!s.to.empty())
+    filter += " AND b.\"__archived_at\" <= CAST(" + quote_literal(s.to) +
+              " AS TIMESTAMP)";
+  const std::string rows = " FROM " + src + " AS b WHERE " + filter;
+  std::string match = "t.\"__archived_at\" = b.\"__archived_at\"";
+  for (const std::string &k : split_names(l[0]))
+    match += " AND t." + quote_ident(k) + " = b." + quote_ident(k);
+  std::string same;  // the table's columns compare equal
+  for (const std::string &n : lorder)
+    same += (same.empty() ? "" : " AND ") + std::string("t.") +
+            quote_ident(n) + " IS NOT DISTINCT FROM b." + quote_ident(n);
+  const bool live_marks = lset.count("__deleted_by") > 0;
+  const std::string unmarked =
+      live_marks ? " AND t.\"__deleted_by\" IS NULL" : "";
+  const std::string marked =
+      live_marks ? " AND t.\"__deleted_by\" IS NOT NULL" : " AND false";
+  const std::string here = "SELECT 1 FROM " + live + " AS t WHERE " + match;
+  const std::string is_pending = "EXISTS (" + here + marked + ")";
+  const std::string is_same =
+      "EXISTS (" + here + unmarked + " AND " + same + ")";
+  const std::string is_here = "EXISTS (" + here + unmarked + ")";
+  const std::string is_different =
+      is_here + " AND NOT " + is_same + " AND NOT " + is_pending;
+  auto count = [&](const std::string &cond, unsigned long long *n) {
+    return query_count(c, "SELECT count(*)" + rows + " AND " + cond, n, e);
+  };
+  if (count(is_pending, &out->pending) ||
+      count(is_same + " AND NOT " + is_pending, &out->present) ||
+      count(is_different, &out->different) ||
+      count("NOT EXISTS (" + here + ")", &out->restored))
+    return true;
+  // Replicated mode: this copy must be where the source's was.
+  if (s.expect &&
+      (out->restored != s.e_restored || out->present != s.e_present ||
+       out->different != s.e_different || out->pending != s.e_pending)) {
+    stop->refusal =
+        "the backup's rows compare differently here (" +
+        restore_counts(out->restored, out->present, out->different,
+                       out->pending) +
+        ") than on the source (" +
+        restore_counts(s.e_restored, s.e_present, s.e_different,
+                       s.e_pending) +
+        "): this copy's history is not the source's, nothing restored";
+    return false;
+  }
+  // The first rows that differ, by key, for SHOW WARNINGS.
+  if (out->different > 0) {
+    std::string key = "'archived at ' || CAST(b.\"__archived_at\" AS "
+                      "VARCHAR)";
+    std::string head;
+    for (const std::string &k : split_names(l[0]))
+      head += quote_literal(k + " = ") + " || coalesce(CAST(b." +
+              quote_ident(k) + " AS VARCHAR), 'NULL') || ', ' || ";
+    if (query_list(c,
+                   "SELECT " + head + key + rows + " AND " + is_different +
+                       " LIMIT 10",
+                   different, e))
+      return true;
+  }
+  if (s.check_only) return false;
+  if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
+  *began = true;
+  if (next_request_id(c, &out->id, e)) return true;
+  // Undo (DWL#8 rules: a table with history_undo_days, the session's
+  // duckdb_history_undo): undo_<id> keeps the keys of the rows added
+  // ('added') and the old values of the rows replaced ('replaced').
+  const bool table_undo = state.undo_days > 0;
+  const bool undo = table_undo && s.undo_wanted;
+  const bool window =
+      undo && (out->restored > 0 || (s.replace && out->different > 0));
+  out->undo = window       ? "table"
+              : undo       ? "none (nothing changed)"
+              : table_undo ? "skipped (session)"
+                           : "none";
+  if (window) {
+    const std::string ut = undo_table(out->id);
+    std::string keys = "\"__archived_at\"", bkeys = "b.\"__archived_at\"";
+    for (const std::string &k : split_names(l[0])) {
+      keys += ", " + quote_ident(k);
+      bkeys += ", b." + quote_ident(k);
+    }
+    if (run_sql(c,
+                "CREATE TABLE " + ut + " AS SELECT " + cols +
+                    ", CAST(NULL AS VARCHAR) AS \"__undo_kind\" FROM " + live +
+                    " WHERE false",
+                e) ||
+        run_sql(c,
+                "INSERT INTO " + ut + " (" + keys +
+                    ", \"__undo_kind\") SELECT " + bkeys + ", 'added'" + rows +
+                    " AND NOT EXISTS (" + here + ")",
+                e))
+      return true;
+    if (s.replace && out->different > 0) {
+      std::string tvals;
+      for (const std::string &col : lcols)
+        if (col != "__deleted_by")
+          tvals += (tvals.empty() ? "" : ", ") + std::string("t.") +
+                   quote_ident(col);
+      if (run_sql(c,
+                  "INSERT INTO " + ut + " (" + cols +
+                      ", \"__undo_kind\") SELECT " + tvals +
+                      ", 'replaced' FROM " + live +
+                      " AS t WHERE t.\"__archived_at\" IS NOT NULL" +
+                      unmarked + " AND EXISTS (SELECT 1 FROM " + src +
+                      " AS b WHERE " + match + " AND NOT (" + same + ") AND " +
+                      filter + ")",
+                  e))
+        return true;
+    }
+  }
+  std::string change_sql = "INSERT INTO " + live + " (" + cols + ") SELECT " +
+                           bvals + rows + " AND NOT EXISTS (" + here + ")";
+  unsigned long long inserted = 0;
+  if (changed_rows(c, change_sql, &inserted, e)) return true;
+  if (inserted != out->restored) {
+    *e = "restored " + std::to_string(inserted) + " rows, counted " +
+         std::to_string(out->restored) + ": nothing changed";
+    return true;
+  }
+  if (s.replace && out->different > 0) {
+    const std::string upd = "UPDATE " + live + " AS t SET " + sets + " FROM " +
+                            src + " AS b WHERE " + match + unmarked +
+                            " AND NOT (" + same + ") AND " + filter;
+    if (changed_rows(c, upd, &out->replaced, e)) return true;
+    change_sql += "; " + upd;
+  }
+  ChangeSpec spec;
+  spec.kind = "RESTORE";
+  spec.db = s.db;
+  spec.tbl = s.tbl;
+  spec.stmt = s.stmt;
+  spec.requested_by = s.requested_by;
+  spec.mode = s.mode;
+  spec.gtid = s.gtid;
+  spec.source_key = s.source_key;
+  Outcome o;
+  o.id = out->id;
+  o.rows = out->restored + out->replaced;
+  o.undo = out->undo;
+  const unsigned days = std::min(state.undo_days, history_undo_max_days());
+  if (record_request(c, spec, o, change_sql, "done",
+                     window ? "current_timestamp::TIMESTAMP + INTERVAL " +
+                                  std::to_string(days) + " DAY"
+                            : std::string(),
+                     e))
+    return true;
+  if (window) out->undo_days = days;
+  return false;
 }
 
 bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
@@ -1465,8 +1810,8 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
            " privilege is required";
     return true;
   }
-  std::string db, tbl;
-  if (parse_restore_table(thd, a.table, &db, &tbl)) {
+  RestoreSpec s;
+  if (parse_restore_table(thd, a.table, &s.db, &s.tbl)) {
     *err = "the table must be given as db.table (or table, with a default "
            "database): '" +
            a.table + "'";
@@ -1494,7 +1839,14 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
       return true;
     }
   }
-  out->check_only = history_check_only(thd);
+  s.file = a.file;
+  s.options = a.options;
+  out->check_only = s.check_only = history_check_only(thd);
+  s.undo_wanted = history_undo_enabled(thd);
+  s.stmt = "duckdb_history_restore(" + quote_literal(a.table) + ", " +
+           quote_literal(a.file) +
+           (a.options.empty() ? "" : ", " + quote_literal(a.options)) + ")";
+  s.requested_by = requester(thd);
   std::string lake_err;
   std::unique_ptr<Lake::Connection> con =
       Lake::instance().connect(thd, &lake_err);
@@ -1502,354 +1854,125 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
     *err = lake_err;
     return true;
   }
-  std::string mode, from, to, source;
-  std::string refusal;
+  std::string mode, source;
+  bool replicate = false;
+  RestoreStop stop;
   if (con->execute(
           [&](duckdb_connection c, std::string *) {
-            restore_options(c, a.options, &mode, &from, &to, &source,
-                            &refusal);
+            restore_options(c, a.options, &mode, &s.from, &s.to, &source,
+                            &replicate, &stop.refusal);
             return false;
           },
           &lake_err)) {
     *err = lake_err;
     return true;
   }
-  if (!refusal.empty()) {
-    *err = refusal;
+  if (!stop.refusal.empty()) {
+    *err = stop.refusal;
     return true;
   }
-  out->replace = mode == "replace";
-  std::string src_db = db, src_tbl = tbl;
-  if (!source.empty() && parse_restore_table(thd, source, &src_db, &src_tbl)) {
+  out->replace = s.replace = mode == "replace";
+  s.src_db = s.db;
+  s.src_tbl = s.tbl;
+  if (!source.empty() &&
+      parse_restore_table(thd, source, &s.src_db, &s.src_tbl)) {
     *err = "options: source_table must be db.table: '" + source + "'";
     return true;
   }
+  // A check only counts here: there is nothing to replicate.
+  replicate = replicate && !s.check_only;
+  if (replicate) {
+    // As for the other replicated requests: the request must reach the
+    // binary log.
+    if (!opt_bin_log) {
+      *err = "replicated mode needs the binary log (log_bin)";
+      return true;
+    }
+    if ((thd->variables.option_bits & OPTION_BIN_LOG) == 0) {
+      *err = "replicated mode with sql_log_bin = 0: the request would not "
+             "reach the other servers";
+      return true;
+    }
+    if (read_only || super_read_only) {
+      *err = "replicated mode on a read-only server: run it on the source";
+      return true;
+    }
+  }
 
   // The table privileges the change itself would need.
-  Table_ref tl(db.c_str(), db.size(), tbl.c_str(), tbl.size(), tbl.c_str(),
-               TL_READ);
+  Table_ref tl(s.db.c_str(), s.db.size(), s.tbl.c_str(), s.tbl.size(),
+               s.tbl.c_str(), TL_READ);
   const Access_bitmask need =
-      out->check_only ? SELECT_ACL
-                      : (out->replace ? INSERT_ACL | UPDATE_ACL : INSERT_ACL);
+      s.check_only ? SELECT_ACL
+                   : (s.replace ? INSERT_ACL | UPDATE_ACL : INSERT_ACL);
   if (check_table_access(thd, need, &tl, false, 1, true)) {
-    *err = std::string(out->check_only ? "SELECT"
-                       : out->replace  ? "INSERT and UPDATE"
-                                       : "INSERT") +
-           " privilege on " + db + "." + tbl + " is required";
+    *err = std::string(s.check_only ? "SELECT"
+                       : s.replace  ? "INSERT and UPDATE"
+                                    : "INSERT") +
+           " privilege on " + s.db + "." + s.tbl + " is required";
     return true;
   }
   TableState state;
-  if (Registry::instance().snapshot(db, tbl, &state) && state.refreshing) {
+  if (Registry::instance().snapshot(s.db, s.tbl, &state) && state.refreshing) {
     const unsigned long seconds = history_request_wait_seconds(thd);
     const WaitResult w = wait_for_refresh(
-        thd, db, tbl, static_cast<unsigned long long>(seconds) * 1000,
+        thd, s.db, s.tbl, static_cast<unsigned long long>(seconds) * 1000,
         "a history restore waits for the copy");
     if (w == WaitResult::KILLED) {
-      *err = "interrupted while waiting for the refresh of " + db + "." + tbl;
+      *err = "interrupted while waiting for the refresh of " + s.db + "." +
+             s.tbl;
       return true;
     }
     if (w == WaitResult::TIMEOUT) {
-      *err = "the DuckDB copy of " + db + "." + tbl +
+      *err = "the DuckDB copy of " + s.db + "." + s.tbl +
              " is still being refreshed after a DDL "
              "(duckdb_history_request_wait_timeout)";
       return true;
     }
   }
+  // Replicated: the source counts the copy every applier will find at the
+  // request, so the binary log so far is applied first.
+  if (replicate) {
+    bool timed_out = false;
+    if (wait_binlog_end(thd, "the binary log end", &timed_out, err)) {
+      if (timed_out) *err += ": nothing changed, try again";
+      return true;
+    }
+  }
 
-  // Everything below runs under the apply mutex: no batch, refresh or
-  // unload changes the copy meanwhile, and the counts are those the change
-  // sees.
-  std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
-  if (!Registry::instance().snapshot(db, tbl, &state) || !state.usable()) {
-    *err = db + "." + tbl + " has no loaded DuckDB copy";
-    return true;
-  }
-  if (!state.retain_history) {
-    *err = db + "." + tbl +
-           " does not keep history: its copy is rebuilt from InnoDB with "
-           "SECONDARY_LOAD, there is nothing to restore";
-    return true;
-  }
-  const std::string live = "lake." + quote_ident(db) + "." + quote_ident(tbl);
-  const std::string src = std::string(kRestoreDb) + "." + quote_ident(src_db) +
-                          "." + quote_ident(src_tbl);
-  std::vector<std::string> diffs;      // structure: the restore is refused
+  // Under the apply mutex: no batch, refresh or unload changes the copy
+  // meanwhile, and the counts are those the change sees. Replicated, the
+  // source only counts here; every applier (this one included) changes.
   std::vector<std::string> different;  // rows that differ: reported
-  bool attached = false, began = false;
-  std::string change_sql;
-  const bool failed = con->execute(
-      [&](duckdb_connection c, std::string *e) {
-        std::string m;
-        if (run_sql(c,
-                    "ATTACH " + quote_literal(path) + " AS " + kRestoreDb +
-                        " (READ_ONLY)",
-                    &m)) {
-          refusal = "cannot open " + path + " as a DuckDB repository: " + m;
-          return false;
-        }
-        attached = true;
-        // The backup's registry: the table's copy, kept with history.
-        std::vector<std::string> b, l;
-        bool found = false;
-        if (query_row(c,
-                      std::string("SELECT retain_history, coalesce(pk_columns, "
-                                  "''), coalesce(column_defs, '') FROM ") +
-                          kRestoreDb + ".__mysql.tables WHERE db = " +
-                          quote_literal(src_db) +
-                          " AND tbl = " + quote_literal(src_tbl),
-                      &b, &found, &m)) {
-          refusal = path + " is not a copy of a DuckDB repository (" + m + ")";
-          return false;
-        }
-        if (!found) {
-          refusal = "the backup " + path + " has no copy of " + src_db + "." +
-                    src_tbl;
-          return false;
-        }
-        if (b[0] != "true") {
-          refusal = "the copy of " + src_db + "." + src_tbl + " in " + path +
-                    " does not keep history";
-          return false;
-        }
-        if (query_row(c,
-                      "SELECT coalesce(pk_columns, ''), coalesce(column_defs, "
-                      "'') FROM lake.__mysql.tables WHERE db = " +
-                          quote_literal(db) +
-                          " AND tbl = " + quote_literal(tbl),
-                      &l, &found, e))
-          return true;
-        if (!found) {
-          refusal = db + "." + tbl + " has no loaded DuckDB copy";
-          return false;
-        }
-        // Identical structure: column_defs (type, MySQL type with ENUM /
-        // SET values, nullability, collation) and the primary key.
-        if (b[2].empty() || l[1].empty()) {
-          refusal = std::string("the structure of ") +
-                    (b[2].empty() ? "the backup's copy" : "the live copy") +
-                    " is not recorded (a copy loaded before 2026-12-13 and "
-                    "not changed since): it cannot be compared, nothing "
-                    "restored";
-          return false;
-        }
-        std::map<std::string, std::string> bdefs, ldefs;
-        std::vector<std::string> border, lorder;
-        if (split_defs(b[2], &bdefs, &border) ||
-            split_defs(l[1], &ldefs, &lorder)) {
-          *e = "cannot read the recorded column definitions";
-          return true;
-        }
-        for (const std::string &n : lorder) {
-          auto it = bdefs.find(n);
-          if (it == bdefs.end())
-            diffs.push_back("column " + n +
-                            ": in the table, not in the backup's copy");
-          else if (it->second != ldefs[n])
-            diffs.push_back("column " + n + ": " + it->second +
-                            " in the backup's copy, " + ldefs[n] +
-                            " in the table");
-        }
-        for (const std::string &n : border)
-          if (ldefs.count(n) == 0)
-            diffs.push_back("column " + n +
-                            ": in the backup's copy, not in the table");
-        if (b[1] != l[0])
-          diffs.push_back("primary key: " + show_key(b[1]) +
-                          " in the backup's copy, " + show_key(l[0]) +
-                          " in the table");
-        if (!diffs.empty()) return false;
-        // Every column of the live copy (hidden ones included) is in the
-        // backup's: the same definitions give the same hidden columns.
-        std::vector<std::string> lcols, bcols;
-        if (query_list(c,
-                       "SELECT column_name FROM duckdb_columns() WHERE "
-                       "database_name = 'lake' AND schema_name = " +
-                           quote_literal(db) + " AND table_name = " +
-                           quote_literal(tbl) + " ORDER BY column_index",
-                       &lcols, e) ||
-            query_list(c,
-                       std::string("SELECT column_name FROM duckdb_columns() "
-                                   "WHERE database_name = '") +
-                           kRestoreDb + "' AND schema_name = " +
-                           quote_literal(src_db) + " AND table_name = " +
-                           quote_literal(src_tbl),
-                       &bcols, e))
-          return true;
-        if (bcols.empty()) {
-          refusal = "the backup " + path + " has no table " + src_db + "." +
-                    src_tbl + " (its registry names it)";
-          return false;
-        }
-        const std::set<std::string> bset(bcols.begin(), bcols.end());
-        const std::set<std::string> lset(lcols.begin(), lcols.end());
-        std::string cols, bvals, sets;
-        for (const std::string &col : lcols) {
-          if (col == "__deleted_by") continue;
-          if (bset.count(col) == 0) {
-            diffs.push_back("column " + col +
-                            ": in the copy, not in the backup's copy");
-            continue;
-          }
-          cols += (cols.empty() ? "" : ", ") + quote_ident(col);
-          bvals += (bvals.empty() ? "" : ", ") + std::string("b.") +
-                   quote_ident(col);
-          if (col != "__archived_at")
-            sets += (sets.empty() ? "" : ", ") + quote_ident(col) + " = b." +
-                    quote_ident(col);
-        }
-        if (!diffs.empty()) return false;
-
-        // The backup's archived rows to consider.
-        std::string filter = "b.\"__archived_at\" IS NOT NULL";
-        if (bset.count("__deleted_by") > 0)
-          filter += " AND b.\"__deleted_by\" IS NULL";
-        if (!from.empty())
-          filter += " AND b.\"__archived_at\" >= CAST(" + quote_literal(from) +
-                    " AS TIMESTAMP)";
-        if (!to.empty())
-          filter += " AND b.\"__archived_at\" <= CAST(" + quote_literal(to) +
-                    " AS TIMESTAMP)";
-        const std::string rows = " FROM " + src + " AS b WHERE " + filter;
-        std::string match = "t.\"__archived_at\" = b.\"__archived_at\"";
-        for (const std::string &k : split_names(l[0]))
-          match += " AND t." + quote_ident(k) + " = b." + quote_ident(k);
-        std::string same;  // the table's columns compare equal
-        for (const std::string &n : lorder)
-          same += (same.empty() ? "" : " AND ") + std::string("t.") +
-                  quote_ident(n) + " IS NOT DISTINCT FROM b." + quote_ident(n);
-        const bool live_marks = lset.count("__deleted_by") > 0;
-        const std::string unmarked =
-            live_marks ? " AND t.\"__deleted_by\" IS NULL" : "";
-        const std::string marked =
-            live_marks ? " AND t.\"__deleted_by\" IS NOT NULL" : " AND false";
-        const std::string here =
-            "SELECT 1 FROM " + live + " AS t WHERE " + match;
-        const std::string is_pending = "EXISTS (" + here + marked + ")";
-        const std::string is_same =
-            "EXISTS (" + here + unmarked + " AND " + same + ")";
-        const std::string is_here = "EXISTS (" + here + unmarked + ")";
-        const std::string is_different = is_here + " AND NOT " + is_same +
-                                         " AND NOT " + is_pending;
-        auto count = [&](const std::string &cond, unsigned long long *n) {
-          return query_count(c, "SELECT count(*)" + rows + " AND " + cond, n,
-                             e);
-        };
-        if (count(is_pending, &out->pending) ||
-            count(is_same + " AND NOT " + is_pending, &out->present) ||
-            count(is_different, &out->different) ||
-            count("NOT EXISTS (" + here + ")", &out->restored))
-          return true;
-        // The first rows that differ, by key, for SHOW WARNINGS.
-        if (out->different > 0) {
-          std::string key = "'archived at ' || CAST(b.\"__archived_at\" AS "
-                            "VARCHAR)";
-          std::string head;
-          for (const std::string &k : split_names(l[0]))
-            head += quote_literal(k + " = ") + " || coalesce(CAST(b." +
-                    quote_ident(k) + " AS VARCHAR), 'NULL') || ', ' || ";
-          if (query_list(c,
-                         "SELECT " + head + key + rows + " AND " +
-                             is_different + " LIMIT 10",
-                         &different, e))
-            return true;
-        }
-        if (out->check_only) return false;
-        if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
-        began = true;
-        if (next_request_id(c, &out->id, e)) return true;
-        // Undo (DWL#8 rules: a table with history_undo_days, the session's
-        // duckdb_history_undo): undo_<id> keeps the keys of the rows added
-        // ('added') and the old values of the rows replaced ('replaced').
-        const bool table_undo = state.undo_days > 0;
-        const bool undo = table_undo && history_undo_enabled(thd);
-        const bool window =
-            undo && (out->restored > 0 || (out->replace && out->different > 0));
-        out->undo = window       ? "table"
-                    : undo       ? "none (nothing changed)"
-                    : table_undo ? "skipped (session)"
-                                 : "none";
-        if (window) {
-          const std::string ut = undo_table(out->id);
-          std::string keys = "\"__archived_at\"", bkeys = "b.\"__archived_at\"";
-          for (const std::string &k : split_names(l[0])) {
-            keys += ", " + quote_ident(k);
-            bkeys += ", b." + quote_ident(k);
-          }
-          if (run_sql(c,
-                      "CREATE TABLE " + ut + " AS SELECT " + cols +
-                          ", CAST(NULL AS VARCHAR) AS \"__undo_kind\" FROM " +
-                          live + " WHERE false",
-                      e) ||
-              run_sql(c,
-                      "INSERT INTO " + ut + " (" + keys +
-                          ", \"__undo_kind\") SELECT " + bkeys + ", 'added'" +
-                          rows + " AND NOT EXISTS (" + here + ")",
-                      e))
-            return true;
-          if (out->replace && out->different > 0) {
-            std::string tvals;
-            for (const std::string &col : lcols)
-              if (col != "__deleted_by")
-                tvals += (tvals.empty() ? "" : ", ") + std::string("t.") +
-                         quote_ident(col);
-            if (run_sql(c,
-                        "INSERT INTO " + ut + " (" + cols +
-                            ", \"__undo_kind\") SELECT " + tvals +
-                            ", 'replaced' FROM " + live +
-                            " AS t WHERE t.\"__archived_at\" IS NOT NULL" +
-                            unmarked + " AND EXISTS (SELECT 1 FROM " + src +
-                            " AS b WHERE " + match + " AND NOT (" + same +
-                            ") AND " + filter + ")",
-                        e))
-              return true;
-          }
-        }
-        change_sql = "INSERT INTO " + live + " (" + cols + ") SELECT " +
-                     bvals + rows + " AND NOT EXISTS (" + here + ")";
-        unsigned long long inserted = 0;
-        if (changed_rows(c, change_sql, &inserted, e)) return true;
-        if (inserted != out->restored) {
-          *e = "restored " + std::to_string(inserted) + " rows, counted " +
-               std::to_string(out->restored) + ": nothing changed";
-          return true;
-        }
-        if (out->replace && out->different > 0) {
-          const std::string upd = "UPDATE " + live + " AS t SET " + sets +
-                                  " FROM " + src + " AS b WHERE " + match +
-                                  unmarked + " AND NOT (" + same + ") AND " +
-                                  filter;
-          if (changed_rows(c, upd, &out->replaced, e)) return true;
-          change_sql += "; " + upd;
-        }
-        ChangeSpec spec;
-        spec.kind = "RESTORE";
-        spec.db = db;
-        spec.tbl = tbl;
-        spec.stmt = "duckdb_history_restore(" + quote_literal(a.table) + ", " +
-                    quote_literal(a.file) +
-                    (a.options.empty() ? "" : ", " + quote_literal(a.options)) +
-                    ")";
-        spec.requested_by = requester(thd);
-        Outcome o;
-        o.id = out->id;
-        o.rows = out->restored + out->replaced;
-        o.undo = out->undo;
-        const unsigned days =
-            std::min(state.undo_days, history_undo_max_days());
-        if (record_request(c, spec, o, change_sql, "done",
-                           window ? "current_timestamp::TIMESTAMP + INTERVAL " +
-                                        std::to_string(days) + " DAY"
-                                  : std::string(),
-                           e))
-          return true;
-        if (window) out->undo_days = days;
-        crash_point("duckdb_crash_history_restore");
-        if (run_sql(c, "COMMIT", e)) return true;
-        began = false;
-        return false;
-      },
-      &lake_err);
+  bool failed = false;
   {
+    std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
+    if (!Registry::instance().snapshot(s.db, s.tbl, &state) ||
+        !state.usable()) {
+      *err = s.db + "." + s.tbl + " has no loaded DuckDB copy";
+      return true;
+    }
+    if (!state.retain_history) {
+      *err = s.db + "." + s.tbl +
+             " does not keep history: its copy is rebuilt from InnoDB with "
+             "SECONDARY_LOAD, there is nothing to restore";
+      return true;
+    }
+    RestoreSpec run = s;
+    if (replicate) run.check_only = true;
+    bool attached = false, began = false;
+    failed = con->execute(
+        [&](duckdb_connection c, std::string *e) {
+          if (restore_core(c, run, state, path, out, &stop, &different,
+                           &attached, &began, e))
+            return true;
+          if (!began) return false;
+          crash_point("duckdb_crash_history_restore");
+          if (run_sql(c, "COMMIT", e)) return true;
+          began = false;
+          return false;
+        },
+        &lake_err);
     std::string ignored;
     con->execute_cleanup(
         [&](duckdb_connection c, std::string *e) {
@@ -1863,30 +1986,276 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
     *err = lake_err;
     return true;
   }
-  for (const std::string &d : diffs) restore_warning(thd, d);
-  if (!diffs.empty()) {
-    *err = "the structure of " + db + "." + tbl +
+  for (const std::string &d : stop.diffs) restore_warning(thd, d);
+  if (!stop.diffs.empty()) {
+    *err = "the structure of " + s.db + "." + s.tbl +
            " does not match its copy in the backup (" +
-           std::to_string(diffs.size()) +
+           std::to_string(stop.diffs.size()) +
            " differences, see SHOW WARNINGS); nothing restored";
     return true;
   }
-  if (!refusal.empty()) {
-    *err = refusal;
+  if (!stop.refusal.empty()) {
+    *err = stop.refusal;
     return true;
   }
   for (const std::string &d : different)
-    restore_warning(thd, (out->replace && !out->check_only
-                              ? "replaced in the copy: "
-                              : "different in the copy: ") +
+    restore_warning(thd, (s.replace && !s.check_only ? "replaced in the copy: "
+                                                     : "different in the copy: ") +
                              d);
+  if (!replicate) {
+    DUCKDB_LOG_INFO(
+        "history restore %s of %s.%s by %s from %s: %llu rows restored, %llu "
+        "already present, %llu different%s, %llu pending a delete",
+        s.check_only ? "(check only)"
+                     : ("request " + std::to_string(out->id)).c_str(),
+        s.db.c_str(), s.tbl.c_str(), s.requested_by.c_str(), path.c_str(),
+        out->restored, out->present, out->different,
+        out->replaced > 0 ? " (replaced)" : "", out->pending);
+    return false;
+  }
+
+  // Replicated mode: the request row, with the file, the options, the
+  // source table resolved here and the counts, goes through the binary
+  // log; every server's applier restores from its own duckdb_restore_path.
+  ChangeSpec spec;
+  spec.kind = "RESTORE";
+  spec.db = s.db;
+  spec.tbl = s.tbl;
+  spec.undo_wanted = s.undo_wanted;
+  spec.stmt = s.stmt;
+  spec.requested_by = s.requested_by;
+  spec.mode = "replicated";
+  spec.source_key = new_source_key();
+  if (con->execute(
+          [&](duckdb_connection c, std::string *e) {
+            std::vector<std::string> row;
+            bool found = false;
+            if (query_row(
+                    c,
+                    "SELECT CAST(json_object('file', " + quote_literal(s.file) +
+                        ", 'options', " + quote_literal(s.options) +
+                        ", 'source_db', " + quote_literal(s.src_db) +
+                        ", 'source_tbl', " + quote_literal(s.src_tbl) +
+                        ", 'restored', " + std::to_string(out->restored) +
+                        ", 'present', " + std::to_string(out->present) +
+                        ", 'different', " + std::to_string(out->different) +
+                        ", 'pending', " + std::to_string(out->pending) +
+                        ") AS VARCHAR)",
+                    &row, &found, e))
+              return true;
+            spec.sets = found ? row[0] : "";
+            return false;
+          },
+          &lake_err)) {
+    *err = lake_err;
+    return true;
+  }
+  if (write_replicated(spec, err)) return true;
+  out->replicated = true;  // in the binary log: the appliers count it
+  out->key = spec.source_key;
+  bool timed_out = false;
+  if (wait_binlog_end(thd, "the replicated history restore", &timed_out,
+                      err)) {
+    if (timed_out) {
+      // Not a failure: every server applies it when its applier gets there.
+      out->pending_here = true;
+      err->clear();
+      return false;
+    }
+    *err += " (the restore is in the binary log: every server applies it "
+            "when its applier runs)";
+    return true;
+  }
+  Outcome o;
+  std::string state_text;
+  if (con->execute(
+          [&](duckdb_connection c, std::string *e) {
+            return read_replicated_outcome(c, spec.source_key, &o, &state_text,
+                                           e);
+          },
+          &lake_err)) {
+    *err = lake_err;
+    return true;
+  }
+  if (state_text != "done") {
+    *err = "the replicated restore was not applied on this server (" +
+           state_text + "); the other servers apply it with their copy";
+    return true;
+  }
+  out->id = o.id;
+  out->replaced = o.rows > out->restored ? o.rows - out->restored : 0;
+  out->undo = o.undo;
+  out->undo_days = o.undo_days;
+  return false;
+}
+
+// A replicated restore (history_apply_replicated, the applier holds
+// apply_mutex, no transaction open). A backup this server cannot read stops
+// the applier (the request must be applied everywhere, in binary log
+// order); a copy that compares differently is recorded as failed.
+bool restore_apply_replicated(duckdb_connection c, const ReplicatedRequest &rq,
+                              const BinlogPos &pos, const std::string &gtid,
+                              std::string *err) {
+  RestoreSpec s;
+  s.db = rq.db;
+  s.tbl = rq.tbl;
+  s.undo_wanted = rq.undo_wanted;
+  s.stmt = rq.stmt;
+  s.requested_by = rq.requested_by;
+  s.mode = "replicated";
+  s.gtid = gtid;
+  s.source_key = rq.key;
+  s.expect = true;
+  {
+    const std::string j = "CAST(" + quote_literal(rq.sets) + " AS JSON)";
+    std::vector<std::string> row;
+    bool found = false;
+    std::string e;
+    if (query_row(c,
+                  "SELECT coalesce(json_extract_string(" + j +
+                      ", '$.file'), ''), coalesce(json_extract_string(" + j +
+                      ", '$.options'), ''), coalesce(json_extract_string(" +
+                      j + ", '$.source_db'), ''), coalesce("
+                          "json_extract_string(" +
+                      j + ", '$.source_tbl'), ''), CAST(json_extract(" + j +
+                      ", '$.restored') AS UBIGINT), CAST(json_extract(" + j +
+                      ", '$.present') AS UBIGINT), CAST(json_extract(" + j +
+                      ", '$.different') AS UBIGINT), CAST(json_extract(" + j +
+                      ", '$.pending') AS UBIGINT)",
+                  &row, &found, &e) ||
+        !found || row[0].empty() || row[2].empty() || row[3].empty() ||
+        row[4].empty() || row[5].empty() || row[6].empty() || row[7].empty()) {
+      *err = "the restore's parameters cannot be read (GTID " + gtid + ")" +
+             (e.empty() ? "" : ": " + e);
+      return true;
+    }
+    s.file = row[0];
+    s.options = row[1];
+    s.src_db = row[2];
+    s.src_tbl = row[3];
+    s.e_restored = std::stoull(row[4]);
+    s.e_present = std::stoull(row[5]);
+    s.e_different = std::stoull(row[6]);
+    s.e_pending = std::stoull(row[7]);
+  }
+  const std::string &dir = Lake::instance().restore_path();
+  const std::string path = dir + "/" + s.file;
+  std::error_code ec;
+  if (dir.empty() || !std::filesystem::is_regular_file(path, ec)) {
+    *err = "history restore of " + s.db + "." + s.tbl + ": " +
+           (dir.empty() ? std::string("duckdb_restore_path is not set on "
+                                      "this server (set it, then restart)")
+                        : path + " is not a file on this server") +
+           "; every server reads the backup at the same path: make it "
+           "readable there, then SET GLOBAL duckdb_enable = OFF and ON to "
+           "resume the applier";
+    return true;
+  }
+  std::string why;  // not applied here: recorded as failed
+  std::string mode, source;
+  bool replicate = false;
+  restore_options(c, s.options, &mode, &s.from, &s.to, &source, &replicate,
+                  &why);
+  s.replace = mode == "replace";
+  TableState state;
+  if (why.empty()) {
+    if (!Registry::instance().snapshot(s.db, s.tbl, &state) ||
+        !state.usable())
+      why = s.db + "." + s.tbl + " has no loaded DuckDB copy";
+    else if (!state.retain_history)
+      why = s.db + "." + s.tbl + " does not keep history";
+    else if (!state.load_position.empty() && !(state.load_position < pos))
+      why = "the copy was loaded after the request";
+  }
+  RestoreOutcome out;
+  RestoreStop stop;
+  std::vector<std::string> different;
+  bool attached = false, began = false;
+  auto cleanup = [&]() {
+    std::string ignored;
+    if (began) run_sql(c, "ROLLBACK", &ignored);
+    began = false;
+    if (attached) run_sql(c, std::string("DETACH ") + kRestoreDb, &ignored);
+    attached = false;
+  };
+  if (why.empty()) {
+    if (restore_core(c, s, state, path, &out, &stop, &different, &attached,
+                     &began, err)) {
+      cleanup();
+      return true;
+    }
+    if (stop.open_failed) {
+      cleanup();
+      *err = "history restore of " + s.db + "." + s.tbl + ": " +
+             stop.refusal +
+             "; every server reads the same backup: make it readable, then "
+             "SET GLOBAL duckdb_enable = OFF and ON to resume the applier";
+      return true;
+    }
+    if (!stop.diffs.empty()) {
+      why = "the structure differs from the backup's copy:";
+      for (const std::string &d : stop.diffs) why += " " + d + ";";
+      why.pop_back();
+    } else if (!stop.refusal.empty()) {
+      why = stop.refusal;
+    }
+  }
+  if (!why.empty()) {
+    cleanup();
+    // Recorded, so the source's caller (when this is the source) and the
+    // administrator see why; the applier goes on.
+    ChangeSpec spec;
+    spec.kind = "RESTORE";
+    spec.db = s.db;
+    spec.tbl = s.tbl;
+    spec.stmt = s.stmt;
+    spec.requested_by = s.requested_by;
+    spec.mode = s.mode;
+    spec.gtid = gtid;
+    spec.source_key = s.source_key;
+    std::string ignored;
+    if (run_sql(c, "BEGIN TRANSACTION", err)) return true;
+    Outcome none;
+    if (next_request_id(c, &none.id, err) ||
+        record_request(c, spec, none, "", "failed: " + why, "", err) ||
+        write_applied_position(c, pos, gtid, err)) {
+      run_sql(c, "ROLLBACK", &ignored);
+      return true;
+    }
+    if (run_sql(c, "COMMIT", err)) return true;
+    g_failures++;
+    DUCKDB_LOG_WARNING("replicated history restore %s (%s.%s) not applied "
+                       "here: %s",
+                       rq.key.c_str(), s.db.c_str(), s.tbl.c_str(),
+                       why.c_str());
+    return false;
+  }
+  if (write_applied_position(c, pos, gtid, err)) {
+    cleanup();
+    return true;
+  }
+  crash_point("duckdb_crash_history_restore");
+  if (run_sql(c, "COMMIT", err)) {
+    cleanup();
+    return true;
+  }
+  began = false;
+  cleanup();  // detaches
+  g_requests++;
+  g_rows += out.restored + out.replaced;
+  if (out.undo == "skipped (session)")
+    DUCKDB_LOG_WARNING(
+        "history request on %s.%s by %s without undo: the session had "
+        "duckdb_history_undo = OFF (request %llu)",
+        s.db.c_str(), s.tbl.c_str(), s.requested_by.c_str(), out.id);
   DUCKDB_LOG_INFO(
-      "history restore %s of %s.%s by %s from %s: %llu rows restored, %llu "
-      "already present, %llu different%s, %llu pending a delete",
-      out->check_only ? "(check only)" : ("request " + std::to_string(out->id)).c_str(),
-      db.c_str(), tbl.c_str(), requester(thd).c_str(), path.c_str(),
-      out->restored, out->present, out->different,
-      out->replaced > 0 ? " (replaced)" : "", out->pending);
+      "history restore request %llu (replicated %s) of %s.%s by %s from %s: "
+      "%llu rows restored, %llu already present, %llu different%s, %llu "
+      "pending a delete (undo: %s)",
+      out.id, rq.key.c_str(), s.db.c_str(), s.tbl.c_str(),
+      s.requested_by.c_str(), path.c_str(), out.restored, out.present,
+      out.different, out.replaced > 0 ? " (replaced)" : "", out.pending,
+      out.undo.c_str());
   return false;
 }
 
@@ -1897,6 +2266,8 @@ bool run_restore(THD *thd, const RestoreArgs &a, RestoreOutcome *out,
 bool history_apply_replicated(duckdb_connection c, const ReplicatedRequest &rq,
                               const BinlogPos &pos, const std::string &gtid,
                               std::string *err) {
+  if (rq.kind == "RESTORE")
+    return restore_apply_replicated(c, rq, pos, gtid, err);
   ChangeSpec spec;
   spec.update = rq.update;
   spec.db = rq.db;
@@ -2289,9 +2660,15 @@ char *restore_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
     }
     if (failed) {
       st->failed = true;
-      if (!out.check_only) g_failures++;
+      // Once in the binary log, the appliers count it (this one included).
+      if (!out.check_only && !out.replicated) g_failures++;
       if (!thd->is_error())
         my_error(ER_UDF_ERROR, MYF(0), "duckdb_history_restore", err.c_str());
+    } else if (out.pending_here) {
+      st->text = "request pending (replicated): in the binary log, applied "
+                 "by each server when its applier reaches it; see "
+                 "INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS (REQUEST_KEY " +
+                 out.key + ")";
     } else {
       const std::string counts =
           std::to_string(out.present) + " already present, " +
@@ -2304,11 +2681,13 @@ char *restore_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
         st->text = "check only: " + std::to_string(out.restored) +
                    " archived rows would be restored, " + counts;
       } else {
-        g_requests++;
-        g_rows += out.restored + out.replaced;
+        if (!out.replicated) {
+          g_requests++;
+          g_rows += out.restored + out.replaced;
+        }
         st->text = "request " + std::to_string(out.id) + ": " +
                    std::to_string(out.restored) + " archived rows restored, " +
-                   counts;
+                   counts + (out.replicated ? " (replicated)" : "");
       }
       if (out.different > 0 && !out.replace)
         st->text += "; see SHOW WARNINGS, mode \"replace\" replaces them";

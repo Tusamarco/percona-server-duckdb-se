@@ -1,0 +1,1 @@
+--loose-duckdb_restore_path=$MYSQLTEST_VARDIR/tmp/duckdb_restore_2

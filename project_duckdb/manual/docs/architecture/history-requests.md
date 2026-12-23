@@ -158,6 +158,14 @@ SELECT duckdb_history_delete('DELETE FROM shop.orders_h WHERE created_at < ''202
   reads their own binary log.
 - **A server without the copy** records the request as failed and goes on;
   the applier does not stop.
+- **A restore** (`duckdb_history_restore` with `'{"replicate": true}'`,
+  [Backup and restore](../operations/backup.md#history-restore)) travels
+  the same way, with no SQL to run: the row carries the backup file, the
+  options, the source table and the counts the source found. Each applier
+  restores from its own `duckdb_restore_path` and records the request as
+  failed when its counts differ from the source's. A file it cannot read
+  stops the applier: the restore must be applied everywhere, in binary log
+  order.
 - Each server keeps its own undo and its own request ids. The `GTID` and
   `REQUEST_KEY` columns of `DUCKDB_HISTORY_REQUESTS` are the same on every
   server and link the records.

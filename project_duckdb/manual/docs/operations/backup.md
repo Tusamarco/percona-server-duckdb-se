@@ -411,8 +411,23 @@ DuckDB follows the link and refuses the path.
    other [history requests](../using/history-requests.md#undo).
 
 The table's structure must be the one it had at the backup: after a column
-change the backup's rows cannot be restored into it. Only this server
-changes: on replicas we run the same restore with the same backup.
+change the backup's rows cannot be restored into it.
+
+By default only this server changes. With `'{"replicate": true}'`, run on
+the source, the restore goes through the binary log and every server
+restores from the same file under its own `duckdb_restore_path`: the backup
+volume mounted at each of them, the same relative path everywhere.
+
+```sql
+SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb',
+                              '{"replicate": true}');
+-- request 12: 1520 archived rows restored, 48210 already present, 0 different (replicated)
+```
+
+Each server checks that it finds the source's counts; a server whose
+history differs records the restore as failed and is repaired with a local
+restore. A server where the file is missing stops its applier: see
+[Troubleshooting](troubleshooting.md#restore-file-missing).
 
 ## Not available yet {#not-yet}
 

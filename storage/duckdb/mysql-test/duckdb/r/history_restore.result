@@ -245,7 +245,7 @@ SET SESSION duckdb_history_undo = ON;
 SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"mode": "all"}');
 ERROR HY000: duckdb_history_restore UDF failed; options: mode is "missing" (the default) or "replace"
 SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"when": 1}');
-ERROR HY000: duckdb_history_restore UDF failed; options: unknown key "when" (mode, archived_from, archived_to, source_table)
+ERROR HY000: duckdb_history_restore UDF failed; options: unknown key "when" (mode, archived_from, archived_to, source_table, replicate)
 SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"archived_to": "yesterday"}');
 ERROR HY000: duckdb_history_restore UDF failed; options: "yesterday" is not a time (YYYY-MM-DD hh:mm:ss, UTC, as the archive times are kept)
 SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '[1]');

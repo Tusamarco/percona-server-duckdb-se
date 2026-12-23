@@ -3085,7 +3085,9 @@ window, or without undo), or lost. The procedure is in
 <li><code>"archived_from"</code>, <code>"archived_to"</code>: only rows archived in that range
   (UTC, as the binary log times the archive times come from);</li>
 <li><code>"source_table"</code>: the table's name in the backup, for a table renamed
-  since.</li>
+  since;</li>
+<li><code>"replicate"</code>: <code>true</code> restores on every server (replicated mode, below);
+  <code>false</code> (default) on this server only.</li>
 </ul>
 </li>
 </ul>
@@ -3111,15 +3113,28 @@ undone like the other requests (<a href="#undo">Undo</a>): <code>duckdb_history_
 removes the rows it added and gives the replaced rows their values back.
 With
 <a href="../variables/#duckdb_history_check_only"><code>duckdb_history_check_only</code></a> <code>ON</code>
-it only counts. Only this server changes (local mode).</p>
+it only counts, on this server, also with <code>"replicate": true</code>.</p>
+<p>In replicated mode the request goes through the binary log, like a
+<a href="../../architecture/history-requests/#replicated-mode">replicated history request</a>:
+it is run on the source (binary log on, <code>sql_log_bin = 1</code>, not read only).
+The source counts its copy against the backup, then every server's applier,
+the source's included, restores from the same <code>file</code> under its own
+<code>duckdb_restore_path</code>. Each server must find the source's counts: a copy
+whose history differs records the request as <code>failed: the backup's rows
+compare differently here ...</code> and the applier goes on (a local restore
+there repairs it). A server that cannot read the file stops its applier
+until the file is there and the applier is restarted
+(<a href="../../operations/troubleshooting/#restore-file-missing">Troubleshooting</a>).</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'2026-12-22/duckdb/repository.duckdb'</span><span class="p">);</span>
 <span class="c1">-- request 12: 1520 archived rows restored, 48210 already present, 0 different</span>
 </code></pre></div>
 <ul>
 <li><strong>Result</strong>: <code>request &lt;id&gt;: &lt;n&gt; archived rows restored, &lt;n&gt; already
-  present, &lt;n&gt; different</code> (with <code>(replaced)</code>, and <code>&lt;n&gt; pending a delete</code>
+  present, &lt;n&gt; different</code> (with <code>(replaced)</code>, <code>(replicated)</code>, and <code>&lt;n&gt; pending a delete</code>
   when there are some), then the undo window or <code>undo skipped (session:
-  duckdb_history_undo = OFF)</code> as for the other requests; with check only, <code>check only: &lt;n&gt; archived rows
+  duckdb_history_undo = OFF)</code> as for the other requests; replicated, after
+  <code>duckdb_history_request_wait_timeout</code>, <code>request pending (replicated) ...</code>
+  as for the other requests; with check only, <code>check only: &lt;n&gt; archived rows
   would be restored, ...</code>.</li>
 <li><strong>Errors</strong>: <code>duckdb_restore_path is not set ...</code>; <code>the file must be a
   path relative to duckdb_restore_path ...</code>; <code>... is not a file</code>; <code>cannot
@@ -3128,7 +3143,10 @@ it only counts. Only this server changes (local mode).</p>
   copy in the backup (n differences, see SHOW WARNINGS); nothing
   restored</code>; <code>the structure of ... is not recorded (a copy loaded before
   2026-12-13 ...)</code>: such a backup cannot be used by the restore; options (<code>unknown key</code>, <code>mode is "missing" ... or
-  "replace"</code>, <code>... is not a time</code>).</li>
+  "replace"</code>, <code>... is not a time</code>, <code>replicate is true or false</code>); replicated
+  mode refused without the binary log, with <code>sql_log_bin = 0</code> or on a
+  read-only server; <code>the replicated restore was not applied on this server
+  (failed: ...)</code>).</li>
 </ul>
 <h3 id="counters">Counters<a class="headerlink" href="#counters" title="Permanent link">&para;</a></h3>
 <p><a href="../status/#duckdb_history_requests"><code>duckdb_history_requests</code></a>,

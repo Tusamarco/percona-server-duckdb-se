@@ -2195,6 +2195,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#restore-file-missing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A replicated restore cannot read its backup
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2568,6 +2579,17 @@
     <span class="md-ellipsis">
       
         The binary log is not the one the copies follow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore-file-missing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A replicated restore cannot read its backup
       
     </span>
   </a>
@@ -3012,6 +3034,22 @@ there are none, restart the applier on this log and reload every copy:</p>
 <p>The repoint forgets every load position (all of them name the other log).
 History copies cannot be rebuilt this way: their archived rows exist only
 in the copies of the server they came from.</p>
+<h3 id="restore-file-missing">A replicated restore cannot read its backup<a class="headerlink" href="#restore-file-missing" title="Permanent link">&para;</a></h3>
+<p>A replicated <code>duckdb_history_restore</code> (see
+<a href="../backup/#history-restore">Backup and restore</a>) is applied by every
+server's applier from the same file under its own <code>duckdb_restore_path</code>.
+When the file is not there, the applier stops (<code>duckdb_apply_reader_state</code>)
+with "history restore of db.t: .../repository.duckdb is not a file on this
+server" (or "duckdb_restore_path is not set on this server", or "cannot
+open ... as a DuckDB repository"). It stops instead of skipping because
+the restore must be applied in binary log order, as on the source.</p>
+<p>We make the file readable at that path (mount the backup volume), then
+restart the applier; it applies the restore and goes on:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">OFF</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">ON</span><span class="p">;</span>
+</code></pre></div>
+<p><code>duckdb_restore_path</code> is read only: when it is not set, we set it in the
+configuration and restart the server.</p>
 <h2 id="not-offloaded">A query does not run in DuckDB<a class="headerlink" href="#not-offloaded" title="Permanent link">&para;</a></h2>
 <ul>
 <li><code>SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal'</code> gives the reason

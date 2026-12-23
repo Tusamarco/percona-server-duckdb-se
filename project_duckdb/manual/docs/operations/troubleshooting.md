@@ -242,6 +242,28 @@ The repoint forgets every load position (all of them name the other log).
 History copies cannot be rebuilt this way: their archived rows exist only
 in the copies of the server they came from.
 
+### A replicated restore cannot read its backup {#restore-file-missing}
+
+A replicated `duckdb_history_restore` (see
+[Backup and restore](backup.md#history-restore)) is applied by every
+server's applier from the same file under its own `duckdb_restore_path`.
+When the file is not there, the applier stops (`duckdb_apply_reader_state`)
+with "history restore of db.t: .../repository.duckdb is not a file on this
+server" (or "duckdb_restore_path is not set on this server", or "cannot
+open ... as a DuckDB repository"). It stops instead of skipping because
+the restore must be applied in binary log order, as on the source.
+
+We make the file readable at that path (mount the backup volume), then
+restart the applier; it applies the restore and goes on:
+
+```sql
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_enable = ON;
+```
+
+`duckdb_restore_path` is read only: when it is not set, we set it in the
+configuration and restart the server.
+
 ## A query does not run in DuckDB {#not-offloaded}
 
 - `SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal'` gives the reason

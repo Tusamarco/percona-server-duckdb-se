@@ -394,7 +394,9 @@ window, or without undo), or lost. The procedure is in
     - `"archived_from"`, `"archived_to"`: only rows archived in that range
       (UTC, as the binary log times the archive times come from);
     - `"source_table"`: the table's name in the backup, for a table renamed
-      since.
+      since;
+    - `"replicate"`: `true` restores on every server (replicated mode, below);
+      `false` (default) on this server only.
 
 Rows are matched on the primary key and the archive time. Each archived row
 of the backup is:
@@ -418,7 +420,19 @@ undone like the other requests ([Undo](#undo)): `duckdb_history_undo`
 removes the rows it added and gives the replaced rows their values back.
 With
 [`duckdb_history_check_only`](variables.md#duckdb_history_check_only) `ON`
-it only counts. Only this server changes (local mode).
+it only counts, on this server, also with `"replicate": true`.
+
+In replicated mode the request goes through the binary log, like a
+[replicated history request](../architecture/history-requests.md#replicated-mode):
+it is run on the source (binary log on, `sql_log_bin = 1`, not read only).
+The source counts its copy against the backup, then every server's applier,
+the source's included, restores from the same `file` under its own
+`duckdb_restore_path`. Each server must find the source's counts: a copy
+whose history differs records the request as `failed: the backup's rows
+compare differently here ...` and the applier goes on (a local restore
+there repairs it). A server that cannot read the file stops its applier
+until the file is there and the applier is restarted
+([Troubleshooting](../operations/troubleshooting.md#restore-file-missing)).
 
 ```sql
 SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb');
@@ -426,9 +440,11 @@ SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duck
 ```
 
 - **Result**: `request <id>: <n> archived rows restored, <n> already
-  present, <n> different` (with `(replaced)`, and `<n> pending a delete`
+  present, <n> different` (with `(replaced)`, `(replicated)`, and `<n> pending a delete`
   when there are some), then the undo window or `undo skipped (session:
-  duckdb_history_undo = OFF)` as for the other requests; with check only, `check only: <n> archived rows
+  duckdb_history_undo = OFF)` as for the other requests; replicated, after
+  `duckdb_history_request_wait_timeout`, `request pending (replicated) ...`
+  as for the other requests; with check only, `check only: <n> archived rows
   would be restored, ...`.
 - **Errors**: `duckdb_restore_path is not set ...`; `the file must be a
   path relative to duckdb_restore_path ...`; `... is not a file`; `cannot
@@ -437,7 +453,10 @@ SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duck
   copy in the backup (n differences, see SHOW WARNINGS); nothing
   restored`; `the structure of ... is not recorded (a copy loaded before
   2026-12-13 ...)`: such a backup cannot be used by the restore; options (`unknown key`, `mode is "missing" ... or
-  "replace"`, `... is not a time`).
+  "replace"`, `... is not a time`, `replicate is true or false`); replicated
+  mode refused without the binary log, with `sql_log_bin = 0` or on a
+  read-only server; `the replicated restore was not applied on this server
+  (failed: ...)`).
 
 ### Counters
 

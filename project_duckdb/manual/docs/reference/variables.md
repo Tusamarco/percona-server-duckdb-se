@@ -368,7 +368,7 @@ SECONDARY_LOAD of a history table only checks that it can take over a history co
 | Minimum Value | 0 |
 | Maximum Value | 86400 |
 
-How long `duckdb_history_delete` / `duckdb_history_update` wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says `request pending` (the request is in the binary log; every server applies it).
+How long `duckdb_history_delete` / `duckdb_history_update` (and a replicated `duckdb_history_restore`) wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says `request pending` (the request is in the binary log; every server applies it).
 
 ### `duckdb_history_scope` {#duckdb_history_scope}
 

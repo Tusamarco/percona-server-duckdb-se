@@ -2957,8 +2957,19 @@ DuckDB follows the link and refuses the path.</p>
    other <a href="../../using/history-requests/#undo">history requests</a>.</li>
 </ol>
 <p>The table's structure must be the one it had at the backup: after a column
-change the backup's rows cannot be restored into it. Only this server
-changes: on replicas we run the same restore with the same backup.</p>
+change the backup's rows cannot be restored into it.</p>
+<p>By default only this server changes. With <code>'{"replicate": true}'</code>, run on
+the source, the restore goes through the binary log and every server
+restores from the same file under its own <code>duckdb_restore_path</code>: the backup
+volume mounted at each of them, the same relative path everywhere.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'2026-12-22/duckdb/repository.duckdb'</span><span class="p">,</span>
+<span class="w">                              </span><span class="s1">'{"replicate": true}'</span><span class="p">);</span>
+<span class="c1">-- request 12: 1520 archived rows restored, 48210 already present, 0 different (replicated)</span>
+</code></pre></div>
+<p>Each server checks that it finds the source's counts; a server whose
+history differs records the restore as failed and is repaired with a local
+restore. A server where the file is missing stops its applier: see
+<a href="../troubleshooting/#restore-file-missing">Troubleshooting</a>.</p>
 <h2 id="not-yet">Not available yet<a class="headerlink" href="#not-yet" title="Permanent link">&para;</a></h2>
 <ul>
 <li>XtraBackup taking and restoring the copy itself, in one command.</li>
