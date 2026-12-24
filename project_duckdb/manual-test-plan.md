@@ -1807,10 +1807,37 @@ directory).
 | 5 | `mysqlbinlog --exclude-gtids='<step 3 GTID>' <source datadir>/binlog.0000* \| mysql`; wait for `idle` | exit 0 |
 | 6 | `LIVE`, `FULL`, `PURGED`, `@@gtid_executed`; `duckdb_check_copy('shop.orders')` | equal to step 2, tagged GTIDs included; identical |
 
+## 56. Restore one table's history, replicated (DWL-14 step 14f, 2026-12-23)
+
+Two throwaway instances: a source and a replica (`SOURCE_AUTO_POSITION =
+1`, `log_replica_updates` on, the default), each with the DuckDB plugin
+and its own `duckdb_restore_path` (`/mnt/backup` on each, its own mount of
+the backup volume; on one host, two directories with the same files, copied
+with `rsync -av`). The setup of section 53 on the source, with
+`"history_undo_days": 1` in the table's attribute, the user with
+`DUCKDB_HISTORY_ADMIN` too, and a tagged purge of `id <= 50` first (50
+archived rows). The load of section 53 runs on the source during steps
+1-8. "History" below is `SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */
+COUNT(*), SUM(id) FROM shop.orders WHERE id <= 1000` on each server (the
+purges archive the oldest rows, the load inserts ids above 100000).
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | source: `duckdb_backup_begin('/mnt/backup/b1/duckdb')`, then `duckdb_backup_end(...)`; the file is on both servers' mounts | `backup begun ...`, `binary log segment ...` |
+| 2 | source: `SET SESSION duckdb_history_undo = OFF; SELECT duckdb_history_delete('DELETE FROM shop.orders WHERE id <= 30', FALSE, TRUE);` | `30 rows deleted (replicated)`; history 970 on both servers |
+| 3 | source: `duckdb_history_check_only = ON`, `SELECT duckdb_history_restore('shop.orders', 'b1/duckdb/repository.duckdb', '{"replicate": true}');` | `check only: 30 archived rows would be restored, <n> already present, 0 different`; nothing changes |
+| 4 | check only OFF, the same restore | `request <id>: 30 archived rows restored, ... (replicated); undo possible ...`; history 1000 on both |
+| 5 | move the file away on the replica only; source: a replicated delete of `id BETWEEN 31 AND 40` (undo OFF), then (undo ON) the replicated restore | source: 10 restored; replica: `duckdb_apply_reader_state` `error: ... history restore of shop.orders: ... is not a file on this server; ... SET GLOBAL duckdb_enable = OFF and ON ...`; replication (SQL thread) goes on; a FULL query on the replica is refused (`applier_not_running`), never run on InnoDB |
+| 6 | the file back on the replica; `SET GLOBAL duckdb_enable = OFF; SET GLOBAL duckdb_enable = ON;` | applier resumes; the restore applied: history 1000 on the replica, request `done` |
+| 7 | source: `SELECT duckdb_history_undo(<step 5 restore id>);` | `10 restored rows removed, 0 replaced ...`; history 990 on the source, still 1000 on the replica (undo is per server) |
+| 8 | source: the replicated restore again | source: 10 restored; replica: request `failed: the backup's rows compare differently here (0 to restore, ...) than on the source (10 to restore, ...)`, applier goes on; history 1000 on both |
+| 9 | stop the load; `LIVE`, `FULL`, `PURGED`, `@@gtid_executed`, `duckdb_check_copy('shop.orders')` on both; `DUCKDB_HISTORY_REQUESTS` on both | equal on both servers, `FULL - LIVE = PURGED`, both copies identical; the same requests (KIND `RESTORE`, MODE `replicated`) with the per-server states of steps 7-8 |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |
 |---|---|---|---|---|
+| 2026-12-23 | clang-21, C++23, debug | 56 steps 1-9, source 3399 and GTID replica 3398 on one host, each with its own duckdb_restore_path, under the write load (script `rs14f.sh` in the session scratchpad; MTR history_restore, history_restore_rpl) | pass | backup begun at binlog.000001:21263, segment to binlog.000001:28563; 52 archived rows in the backup; replicated delete of 30, check only 30 to restore / 22 present, replicated restore 30 on both (history 1000 = 1000); file missing on the replica: its applier stopped with the remedy in the message, SQL thread ON, FULL refused (applier_not_running); file back, duckdb_enable OFF/ON: restore applied, history 1000; undo on the source only: 990 there, 1000 on the replica; restore again: source 10 restored, replica failed (0 to restore, 52 present vs 10, 42), applier went on; at the end LIVE 2431, FULL 2851, PURGED 420 on both, same gtid_executed, both copies identical. First runs failed on script mistakes only (`\G` in `mysql -e`, backup directory not created, a session left with undo OFF) |
 | 2026-12-23 | clang-21, C++23, debug | 55 steps 1-6 with XtraBackup 9.7.2-3 (throwaway instance xb14c, port 3399) | pass | segment binlog.000001:22610 to binlog.000002:9474; before the disaster LIVE 1089, FULL 1111, PURGED 22, gtid_executed ...:1-117:duckdb_avoid_purge:1-11; the untagged DELETE (GTID :118) removed 478 rows; restored at the backup point LIVE 1035, FULL 1043, PURGED 8; after the replay without :118 LIVE 1089, FULL 1111, PURGED 22, the same gtid_executed, copy identical (22 archived rows): the tag survives mysqlbinlog |
 | 2026-12-23 | clang-21, C++23, debug | 54 steps 1-9, remote clone on one host between two throwaway instances (donor 3399, recipient 3398) under the write load | pass | round 1 (step 9 variant): begun at binlog.000001:41973, segment to binlog.000001:120549; old lake refused with the gtid_executed error; after the swap replayed to binlog.000001:100878, LIVE 1059, FULL 1073, PURGED 14, both copies identical, old table gone; after new writes 17 archived = 17 purged, identical. Round 2 (steps 1-8, recipient already a copy of the donor): duckdb_enable OFF survived the clone, queries on InnoDB; restore ran at SET PERSIST duckdb_enable = ON, replayed to binlog.000001:122057, both identical |
 | 2026-12-23 | clang-21, C++23, debug | 53 steps 1-10 and 12 with XtraBackup 9.7.2-3 under the write load (throwaway instance xb14b, port 3399; MTR backup_restore, backup_restore_debug) | pass | begun at binlog.000001:21968 with the load running; second begin refused (holds a backup already); XtraBackup point binlog.000002:258, GTID set 1-49 plus duckdb_avoid_purge:1-4, no `duckdb_data` in the backup; end: segment binlog.000001:21968 to binlog.000002:8194, 2 files, 38461 bytes, `duckdb_backup_state` empty after it. Source at the end: LIVE 1054, FULL 1066, PURGED 12, identical. Restored: replayed up to binlog.000002:258, applying from binlog.000002; LIVE 1035, FULL 1043, PURGED 8 (the 4 purges at X), identical; 30 new writes with purges: FULL - LIVE = PURGED = 20, identical. Copy without its segment: applier error, queries on InnoDB. Fixed in the plan: the load loop reused keys on the restored server (now starts after MAX(id)). Steps 13-14 by MTR; step 15 (sysbench-tpcc) not run yet |

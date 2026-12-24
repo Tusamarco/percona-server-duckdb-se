@@ -234,8 +234,9 @@ after checking it finds the source's counts; different counts, structure
 or no history copy: recorded as `failed:` and the applier goes on; the
 file missing or not readable: the applier stops (the restore must be
 applied in binary log order) until the file is there and `duckdb_enable`
-is turned OFF and ON. MTR `history_restore_rpl`. 14f done; next: hand test
-56 on throwaways.
+is turned OFF and ON. MTR `history_restore_rpl`. Hand test 56 run
+2026-12-23 (source and replica under a write load, each with its own
+restore path): pass. 14f done.
 
 **14g. Import and export** (requirements 6 and 7): independent of the
 rest, can go first or last.
