@@ -2036,6 +2036,8 @@
       
         
       
+        
+      
     
     
     
@@ -2096,6 +2098,34 @@
     
   
     Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
   
 
     
@@ -2545,6 +2575,10 @@ off only for the operation. See <a href="../../config/replicas/">Replicas</a>.</
 <tr>
 <td><a href="../functions/#duckdb_backup_begin"><code>duckdb_backup_begin</code></a>, <a href="../functions/#duckdb_backup_end"><code>duckdb_backup_end</code></a></td>
 <td><code>BACKUP_ADMIN</code> and <code>FILE</code>; the target directory inside <code>secure_file_priv</code>.</td>
+</tr>
+<tr>
+<td><a href="../functions/#duckdb_export"><code>duckdb_export</code></a></td>
+<td><code>FILE</code> and <code>SELECT</code> on every table; <code>DUCKDB_HISTORY_READER</code> for scope <code>FULL</code> on history tables. Files only under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>.</td>
 </tr>
 <tr>
 <td>Global plugin variables (<code>SET GLOBAL duckdb_...</code>, including the command variables <code>duckdb_apply_start_position</code> and <code>duckdb_discard_stale_copy</code>)</td>

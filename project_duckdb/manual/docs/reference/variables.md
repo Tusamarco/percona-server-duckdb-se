@@ -25,6 +25,7 @@ The plugin's system variables, in the format of the MySQL [server system variabl
 | [`duckdb_encryption`](#duckdb_encryption) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_executor_stack_size`](#duckdb_executor_stack_size) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_executor_threads`](#duckdb_executor_threads) | Yes | Yes | Yes | Global | Yes | No |
+| [`duckdb_files_path`](#duckdb_files_path) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_grouped_spelling`](#duckdb_grouped_spelling) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_history_check_only`](#duckdb_history_check_only) | Yes | Yes | Yes | Both | Yes | No |
 | [`duckdb_history_request_wait_timeout`](#duckdb_history_request_wait_timeout) | Yes | Yes | Yes | Both | Yes | No |
@@ -321,6 +322,21 @@ Stack size of the executor threads. Each thread reserves it as address space (40
 | Maximum Value | the CPUs available ([Resources](../config/resources.md)) |
 
 Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`). Above the CPUs available: lowered at startup with five `duckdb_executor_threads LOWERED` warnings ([Resources](../config/resources.md)), refused by `SET GLOBAL`.
+
+### `duckdb_files_path` {#duckdb_files_path}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-files-path=value` |
+| System Variable | `duckdb_files_path` |
+| Scope | Global |
+| Dynamic | No |
+| SET_VAR Hint Applies | No |
+| Persistable | Yes |
+| Type | String |
+| Default Value | empty |
+
+Directory where `duckdb_export` writes Parquet, CSV and JSON files (DWL#14). Empty (the default): no exports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports also need the `FILE` privilege, as `SELECT ... INTO OUTFILE`. Read only: set it in the configuration file.
 
 ### `duckdb_grouped_spelling` {#duckdb_grouped_spelling}
 

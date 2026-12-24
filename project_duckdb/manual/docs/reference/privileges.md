@@ -86,6 +86,7 @@ GRANT SELECT, DELETE, UPDATE ON shop.orders_h TO 'dba'@'localhost';
 | Read [`INFORMATION_SCHEMA.DUCKDB_TABLES`](information-schema.md#duckdb_tables) and [`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests) | `PROCESS`. Without it the tables are empty, as InnoDB's INFORMATION_SCHEMA tables. |
 | [`duckdb_check_copy`](functions.md#duckdb_check_copy) | `SELECT` on the table. |
 | [`duckdb_backup_begin`](functions.md#duckdb_backup_begin), [`duckdb_backup_end`](functions.md#duckdb_backup_end) | `BACKUP_ADMIN` and `FILE`; the target directory inside `secure_file_priv`. |
+| [`duckdb_export`](functions.md#duckdb_export) | `FILE` and `SELECT` on every table; `DUCKDB_HISTORY_READER` for scope `FULL` on history tables. Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |
 | Global plugin variables (`SET GLOBAL duckdb_...`, including the command variables `duckdb_apply_start_position` and `duckdb_discard_stale_copy`) | `SYSTEM_VARIABLES_ADMIN` (or `SUPER`), as for any global variable. |
 | Session plugin variables and `SET_VAR` hints | None, except `duckdb_history_scope = FULL` (above). [`duckdb_query_lane`](variables.md#duckdb_query_lane) needs no privilege. |
 | `SET sql_log_bin = 0` (loads and GRANTs on replicas) | `SYSTEM_VARIABLES_ADMIN` or `SESSION_VARIABLES_ADMIN`, as in the server. |

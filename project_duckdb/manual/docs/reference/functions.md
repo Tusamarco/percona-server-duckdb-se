@@ -1,6 +1,6 @@
 # Functions
 
-The plugin registers eight loadable functions when it is loaded, and removes
+The plugin registers ten loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
@@ -9,6 +9,7 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_check_copy`](#duckdb_check_copy) | string | Compare a copy with InnoDB, row by row. |
 | [`duckdb_backup_begin`](#duckdb_backup_begin) | string | Start an online backup: copy the DuckDB repository and hold the binary logs. |
 | [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup or CLONE: copy the binary log segment for the restore. |
+| [`duckdb_export`](#duckdb_export) | string | Write tables from their copies to Parquet, CSV or JSON files, at one point. |
 | [`duckdb_history_count`](#duckdb_history_count) | integer | Count the rows a history DELETE or UPDATE would change. |
 | [`duckdb_history_delete`](#duckdb_history_delete) | string | Delete archived rows of a history table. |
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
@@ -170,6 +171,68 @@ written to the error log.
   the range ("take the backup again (XtraBackup with --lock-ddl=ON)": the
   backup is ended, its hold released); P's binary log file no longer in
   the index.
+
+## duckdb_export
+
+```sql
+duckdb_export('{"dir": "<directory>", "tables": ["db.table", ...]
+                [, "format": "parquet" | "csv" | "json"] [, "scope": "LIVE" | "FULL"]}')
+```
+
+Writes a batch of tables, read from their DuckDB copies, into a new
+directory under [`duckdb_files_path`](variables.md#duckdb_files_path): one
+file per table and a `manifest.json`. Guide:
+[Import and export](../operations/import-export.md).
+
+- `dir`: the new directory, relative to `duckdb_files_path` (subdirectories
+  are created); without `..`, not absolute; it must not exist.
+- `tables`: the tables (`db.table`, or `table` in the current database);
+  each must have a usable copy.
+- `format`: `parquet` (default), `csv` (with a header) or `json` (one object
+  per line).
+- `scope`: `LIVE` (default) writes the live rows; `FULL` also writes the
+  archived rows of history tables, with their `__archived_at` as the last
+  column (other tables: live rows).
+
+All tables are read at one point: the function waits for the binlog applier
+to reach the binary log end (at most
+[`duckdb_offload_wait_timeout_ms`](variables.md#duckdb_offload_wait_timeout_ms)),
+then reads every table in one DuckDB transaction begun while no batch
+commits. The manifest records that applied position, and per table the
+file, scope, rows, SHA-256 and columns with their MySQL types. Rows pending
+an undoable history delete are not written. Each file is read back after
+writing: the rows it holds must be the rows written. On an error the
+directory is removed.
+
+```sql
+SELECT duckdb_export('{"dir": "2026-12-24", "tables": ["shop.orders", "shop.customers"]}');
+-- exported 2 table(s), 1520433 rows (parquet, scope LIVE) to 2026-12-24: manifest.json
+```
+
+Values are written as MySQL returns them, except:
+
+- `TIMESTAMP` and `__archived_at`: in UTC. Parquet: a timestamp marked as
+  UTC (`isAdjustedToUTC`); CSV and JSON: text ending in `+00:00`.
+- `TIME`: MySQL's text (`-838:59:59.000000`), since DuckDB's TIME holds
+  only one day.
+- `BINARY`, `VARBINARY`, `BLOB`, `GEOMETRY`: bytes in Parquet; in CSV and
+  JSON, DuckDB's text for bytes (`\x00\xFF`, printable ASCII as is).
+- JSON columns: JSON in JSON files, text elsewhere.
+- CSV: NULL is an unquoted empty field, an empty string is `""`. Readers
+  must keep them apart (DuckDB: `read_csv(..., allow_quoted_nulls = false)`).
+
+- **Result**: `exported <n> table(s), <n> rows (<format>, scope <scope>) to
+  <dir>: manifest.json`.
+- **Privileges**: `FILE`; `SELECT` on every table; `DUCKDB_HISTORY_READER`
+  when `scope` is `FULL` and a table keeps history.
+- **Errors**: `duckdb_files_path is not set ...`; `... exists: an export
+  writes a new directory`; `"dir" must be a path relative to
+  duckdb_files_path ...`; options (`unknown key`, `format is ...`, `scope is
+  ...`, `"tables" is required ...`, `... listed twice`); `db.t has no DuckDB
+  copy: an export reads the copies ...`; `the DuckDB copy of db.t is not
+  usable now ...`; `the structure of db.t is not recorded ...: reload it to
+  export it`; `the binlog applier did not reach the binary log end ...`;
+  `another export is running`.
 
 ## History maintenance functions
 

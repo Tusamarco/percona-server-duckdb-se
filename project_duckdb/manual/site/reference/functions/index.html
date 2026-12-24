@@ -1903,6 +1903,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_export
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#history-maintenance-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2157,6 +2168,8 @@
       
         
       
+        
+      
     
     
     
@@ -2217,6 +2230,34 @@
     
   
     Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
   
 
     
@@ -2502,6 +2543,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_export
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#history-maintenance-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2660,7 +2712,7 @@
 
 
 <h1 id="functions">Functions<a class="headerlink" href="#functions" title="Permanent link">&para;</a></h1>
-<p>The plugin registers eight loadable functions when it is loaded, and removes
+<p>The plugin registers ten loadable functions when it is loaded, and removes
 them when it is unloaded. There is no <code>CREATE FUNCTION</code> to run. This page
 gives the syntax, arguments, result, privileges and errors of each.</p>
 <table>
@@ -2686,6 +2738,11 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <td><a href="#duckdb_backup_end"><code>duckdb_backup_end</code></a></td>
 <td>string</td>
 <td>End it after XtraBackup or CLONE: copy the binary log segment for the restore.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_export"><code>duckdb_export</code></a></td>
+<td>string</td>
+<td>Write tables from their copies to Parquet, CSV or JSON files, at one point.</td>
 </tr>
 <tr>
 <td><a href="#duckdb_history_count"><code>duckdb_history_count</code></a></td>
@@ -2876,6 +2933,65 @@ written to the error log.</p>
   the range ("take the backup again (XtraBackup with --lock-ddl=ON)": the
   backup is ended, its hold released); P's binary log file no longer in
   the index.</li>
+</ul>
+<h2 id="duckdb_export">duckdb_export<a class="headerlink" href="#duckdb_export" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_export</span><span class="p">(</span><span class="s1">'{"dir": "&lt;directory&gt;", "tables": ["db.table", ...]</span>
+<span class="s1">                [, "format": "parquet" | "csv" | "json"] [, "scope": "LIVE" | "FULL"]}'</span><span class="p">)</span>
+</code></pre></div>
+<p>Writes a batch of tables, read from their DuckDB copies, into a new
+directory under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>: one
+file per table and a <code>manifest.json</code>. Guide:
+<a href="../../operations/import-export/">Import and export</a>.</p>
+<ul>
+<li><code>dir</code>: the new directory, relative to <code>duckdb_files_path</code> (subdirectories
+  are created); without <code>..</code>, not absolute; it must not exist.</li>
+<li><code>tables</code>: the tables (<code>db.table</code>, or <code>table</code> in the current database);
+  each must have a usable copy.</li>
+<li><code>format</code>: <code>parquet</code> (default), <code>csv</code> (with a header) or <code>json</code> (one object
+  per line).</li>
+<li><code>scope</code>: <code>LIVE</code> (default) writes the live rows; <code>FULL</code> also writes the
+  archived rows of history tables, with their <code>__archived_at</code> as the last
+  column (other tables: live rows).</li>
+</ul>
+<p>All tables are read at one point: the function waits for the binlog applier
+to reach the binary log end (at most
+<a href="../variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a>),
+then reads every table in one DuckDB transaction begun while no batch
+commits. The manifest records that applied position, and per table the
+file, scope, rows, SHA-256 and columns with their MySQL types. Rows pending
+an undoable history delete are not written. Each file is read back after
+writing: the rows it holds must be the rows written. On an error the
+directory is removed.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_export</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24", "tables": ["shop.orders", "shop.customers"]}'</span><span class="p">);</span>
+<span class="c1">-- exported 2 table(s), 1520433 rows (parquet, scope LIVE) to 2026-12-24: manifest.json</span>
+</code></pre></div>
+<p>Values are written as MySQL returns them, except:</p>
+<ul>
+<li><code>TIMESTAMP</code> and <code>__archived_at</code>: in UTC. Parquet: a timestamp marked as
+  UTC (<code>isAdjustedToUTC</code>); CSV and JSON: text ending in <code>+00:00</code>.</li>
+<li><code>TIME</code>: MySQL's text (<code>-838:59:59.000000</code>), since DuckDB's TIME holds
+  only one day.</li>
+<li><code>BINARY</code>, <code>VARBINARY</code>, <code>BLOB</code>, <code>GEOMETRY</code>: bytes in Parquet; in CSV and
+  JSON, DuckDB's text for bytes (<code>\x00\xFF</code>, printable ASCII as is).</li>
+<li>JSON columns: JSON in JSON files, text elsewhere.</li>
+<li>
+<p>CSV: NULL is an unquoted empty field, an empty string is <code>""</code>. Readers
+  must keep them apart (DuckDB: <code>read_csv(..., allow_quoted_nulls = false)</code>).</p>
+</li>
+<li>
+<p><strong>Result</strong>: <code>exported &lt;n&gt; table(s), &lt;n&gt; rows (&lt;format&gt;, scope &lt;scope&gt;) to
+  &lt;dir&gt;: manifest.json</code>.</p>
+</li>
+<li><strong>Privileges</strong>: <code>FILE</code>; <code>SELECT</code> on every table; <code>DUCKDB_HISTORY_READER</code>
+  when <code>scope</code> is <code>FULL</code> and a table keeps history.</li>
+<li><strong>Errors</strong>: <code>duckdb_files_path is not set ...</code>; <code>... exists: an export
+  writes a new directory</code>; <code>"dir" must be a path relative to
+  duckdb_files_path ...</code>; options (<code>unknown key</code>, <code>format is ...</code>, <code>scope is
+  ...</code>, <code>"tables" is required ...</code>, <code>... listed twice</code>); <code>db.t has no DuckDB
+  copy: an export reads the copies ...</code>; <code>the DuckDB copy of db.t is not
+  usable now ...</code>; <code>the structure of db.t is not recorded ...: reload it to
+  export it</code>; <code>the binlog applier did not reach the binary log end ...</code>;
+  <code>another export is running</code>.</li>
 </ul>
 <h2 id="history-maintenance-functions">History maintenance functions<a class="headerlink" href="#history-maintenance-functions" title="Permanent link">&para;</a></h2>
 <p>Archived rows of a history table exist only in the DuckDB copy: no DML

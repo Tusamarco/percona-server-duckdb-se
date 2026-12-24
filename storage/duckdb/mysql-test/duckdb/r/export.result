@@ -1,0 +1,157 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+SET SESSION time_zone = '+05:00';
+CREATE TABLE h (id INT PRIMARY KEY, amount DECIMAL(10,2), s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+e ENUM('x', 'y'), t TIME(3), ts TIMESTAMP(6) NULL, d DATETIME, j JSON, b VARBINARY(4))
+SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h VALUES
+(1, 1.50, 'One', 'x', '-838:59:59.000', '2026-12-24 15:00:00.123456', '2026-12-24 10:00:00', '{"a": 1}', 0x00FF),
+(2, 2.00, '', 'y', '12:34:56.500', NULL, NULL, NULL, NULL),
+(3, 3.25, NULL, NULL, '00:00:01.000', '2026-06-01 05:00:00', '2020-01-01 00:00:00', '[1, "x"]', 0x41),
+(4, 4.00, 'Four', 'x', '100:00:00.000', '2026-01-01 05:00:00', NULL, NULL, NULL);
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE c (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO c VALUES (1, 'a'), (2, NULL);
+ALTER TABLE c SECONDARY_LOAD;
+CREATE TABLE plain (id INT PRIMARY KEY);
+# row 3 archived, row 4 pending an undoable delete of its archived row
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (3, 4);
+SET gtid_next = 'AUTOMATIC';
+SELECT duckdb_history_delete('DELETE FROM h WHERE id = 4', FALSE) AS result;
+result
+request 1: 1 rows deleted; undo possible for 1 day(s): SELECT duckdb_history_undo(1)
+# LIVE, JSON: both tables at one applied position
+SELECT duckdb_export('{"dir": "e1", "tables": ["test.h", "c"], "format": "json"}') AS result;
+result
+exported 2 table(s), 4 rows (json, scope LIVE) to e1: manifest.json
+{"id":1,"amount":1.5,"s":"One","e":"x","t":"-838:59:59.000","ts":"2026-12-24 10:00:00.123456+00:00","d":"2026-12-24 10:00:00","j":{"a":1},"b":"\\x00\\xFF"}
+{"id":2,"amount":2.0,"s":"","e":"y","t":"12:34:56.500","ts":null,"d":null,"j":null,"b":null}
+{"id":1,"v":"a"}
+{"id":2,"v":null}
+{
+  "duckdb_se_export": 1,
+  "created": "T",
+  "server_uuid": "U",
+  "applied_position": {"file": "F", "pos": P, "gtid": "G"},
+  "format": "json",
+  "scope": "LIVE",
+  "timestamps": "TIMESTAMP and __archived_at in UTC",
+  "tables": [
+    {"table": "test.h", "file": "test.h.json", "scope": "LIVE", "rows": 2, "sha256": "S",
+     "columns": [{"name": "id", "mysql_type": "int"}, {"name": "amount", "mysql_type": "decimal(10,2)"}, {"name": "s", "mysql_type": "varchar(10)"}, {"name": "e", "mysql_type": "enum('x','y')"}, {"name": "t", "mysql_type": "time(3)"}, {"name": "ts", "mysql_type": "timestamp(6)"}, {"name": "d", "mysql_type": "datetime"}, {"name": "j", "mysql_type": "json"}, {"name": "b", "mysql_type": "varbinary(4)"}]},
+    {"table": "test.c", "file": "test.c.json", "scope": "LIVE", "rows": 2, "sha256": "S",
+     "columns": [{"name": "id", "mysql_type": "int"}, {"name": "v", "mysql_type": "varchar(10)"}]}
+  ]
+}
+# FULL, CSV: the archived row with its __archived_at
+SELECT duckdb_export('{"dir": "e2", "tables": ["test.h"], "format": "csv", "scope": "full"}') AS result;
+result
+exported 1 table(s), 3 rows (csv, scope FULL) to e2: manifest.json
+id,amount,s,e,t,ts,d,j,b,__archived_at
+1,1.50,One,x,-838:59:59.000,2026-12-24 10:00:00.123456+00:00,2026-12-24 10:00:00,"{""a"": 1}",\x00\xFF,
+2,2.00,"",y,12:34:56.500,,,,,
+3,3.25,,,00:00:01.000,2026-06-01 00:00:00.000000+00:00,2020-01-01 00:00:00,"[1, ""x""]",A,ARCHIVED_AT
+# Parquet (the default), nested directory
+SELECT duckdb_export('{"dir": "2026/e3", "tables": ["test.h", "test.c"], "scope": "FULL"}') AS result;
+result
+exported 2 table(s), 5 rows (parquet, scope FULL) to 2026/e3: manifest.json
+{
+  "duckdb_se_export": 1,
+  "created": "T",
+  "server_uuid": "U",
+  "applied_position": {"file": "F", "pos": P, "gtid": "G"},
+  "format": "parquet",
+  "scope": "FULL",
+  "timestamps": "TIMESTAMP and __archived_at in UTC",
+  "tables": [
+    {"table": "test.h", "file": "test.h.parquet", "scope": "FULL", "rows": 3, "sha256": "S",
+     "columns": [{"name": "id", "mysql_type": "int"}, {"name": "amount", "mysql_type": "decimal(10,2)"}, {"name": "s", "mysql_type": "varchar(10)"}, {"name": "e", "mysql_type": "enum('x','y')"}, {"name": "t", "mysql_type": "time(3)"}, {"name": "ts", "mysql_type": "timestamp(6)"}, {"name": "d", "mysql_type": "datetime"}, {"name": "j", "mysql_type": "json"}, {"name": "b", "mysql_type": "varbinary(4)"}, {"name": "__archived_at", "mysql_type": "timestamp(6)"}]},
+    {"table": "test.c", "file": "test.c.parquet", "scope": "LIVE", "rows": 2, "sha256": "S",
+     "columns": [{"name": "id", "mysql_type": "int"}, {"name": "v", "mysql_type": "varchar(10)"}]}
+  ]
+}
+# Refused
+SELECT duckdb_export('{"dir": "e1", "tables": ["test.h"]}');
+ERROR HY000: duckdb_export UDF failed; /opt/mysql_source/percona-server-9.7-build/mysql-test/var/tmp/duckdb_files/e1 exists: an export writes a new directory
+SELECT duckdb_export('{"dir": "../x", "tables": ["test.h"]}');
+ERROR HY000: duckdb_export UDF failed; "dir" must be a path relative to duckdb_files_path, without '..' or quotes: '../x'
+SELECT duckdb_export('{"dir": "/tmp/x", "tables": ["test.h"]}');
+ERROR HY000: duckdb_export UDF failed; "dir" must be a path relative to duckdb_files_path, without '..' or quotes: '/tmp/x'
+SELECT duckdb_export('{"tables": ["test.h"]}');
+ERROR HY000: duckdb_export UDF failed; "dir" is required: a new directory under duckdb_files_path
+SELECT duckdb_export('{"dir": "x", "tables": []}');
+ERROR HY000: duckdb_export UDF failed; "tables" is empty
+SELECT duckdb_export('{"dir": "x", "tables": "test.h"}');
+ERROR HY000: duckdb_export UDF failed; "tables" is required: a list of table names, for example ["shop.orders", "shop.customers"]
+SELECT duckdb_export('{"dir": "x", "tables": [1]}');
+ERROR HY000: duckdb_export UDF failed; "tables" lists table names as strings
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"], "when": 1}');
+ERROR HY000: duckdb_export UDF failed; unknown key "when" (dir, tables, format, scope)
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"], "format": "xml"}');
+ERROR HY000: duckdb_export UDF failed; format is "parquet" (the default), "csv" or "json"
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"], "scope": "ALL"}');
+ERROR HY000: duckdb_export UDF failed; scope is "LIVE" (the default) or "FULL"
+SELECT duckdb_export('[1]');
+ERROR HY000: duckdb_export UDF failed; a JSON object is expected, for example '{"dir": "exp1", "tables": ["shop.orders"]}'
+SELECT duckdb_export('{"dir": "x", "tables": ["test.plain"]}');
+ERROR HY000: duckdb_export UDF failed; test.plain has no DuckDB copy: an export reads the copies (InnoDB and the copies are not at one point while writes go on)
+SELECT duckdb_export('{"dir": "x", "tables": ["test.nosuch"]}');
+ERROR HY000: duckdb_export UDF failed; test.nosuch has no DuckDB copy: an export reads the copies (InnoDB and the copies are not at one point while writes go on)
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h", "h"]}');
+ERROR HY000: duckdb_export UDF failed; test.h is listed twice
+SELECT duckdb_export();
+ERROR HY000: Can't initialize function 'duckdb_export'; duckdb_export('{"dir": ..., "tables": [...]}'): one constant argument
+BEGIN;
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"]}');
+ERROR HY000: duckdb_export UDF failed; not accepted inside a transaction
+ROLLBACK;
+# privileges: FILE, SELECT, and DUCKDB_HISTORY_READER for FULL
+# (in a schema of its own: MTR lets every user read test)
+CREATE DATABASE exdb;
+CREATE TABLE exdb.h2 (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO exdb.h2 VALUES (1);
+ALTER TABLE exdb.h2 SECONDARY_LOAD;
+CREATE TABLE exdb.c2 (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+INSERT INTO exdb.c2 VALUES (1);
+ALTER TABLE exdb.c2 SECONDARY_LOAD;
+CREATE USER exp@localhost;
+GRANT SELECT ON exdb.* TO exp@localhost;
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.h2"]}');
+ERROR HY000: duckdb_export UDF failed; the FILE privilege is required
+# FILE is read at login: a new session
+GRANT FILE ON *.* TO exp@localhost;
+REVOKE SELECT ON exdb.* FROM exp@localhost;
+GRANT SELECT ON exdb.c2 TO exp@localhost;
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.h2"]}');
+ERROR HY000: duckdb_export UDF failed; SELECT privilege on exdb.h2 is required
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.c2", "exdb.h2"]}');
+ERROR HY000: duckdb_export UDF failed; SELECT privilege on exdb.h2 is required
+SELECT duckdb_export('{"dir": "e4", "tables": ["c2"], "scope": "FULL"}') AS result;
+result
+exported 1 table(s), 1 rows (parquet, scope FULL) to e4: manifest.json
+GRANT SELECT ON exdb.h2 TO exp@localhost;
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.h2"], "scope": "FULL"}');
+ERROR HY000: duckdb_export UDF failed; scope FULL reads archived rows: the DUCKDB_HISTORY_READER privilege is required
+SELECT duckdb_export('{"dir": "e5", "tables": ["exdb.h2"]}') AS result;
+result
+exported 1 table(s), 1 rows (parquet, scope LIVE) to e5: manifest.json
+# nothing left behind by the refusals
+2026
+e1
+e2
+e4
+e5
+# cleanup
+SET SESSION time_zone = DEFAULT;
+DROP USER exp@localhost;
+DROP TABLE h, c, plain;
+Warnings:
+Warning	3877	DuckDB copy of test.h kept and marked stale: it holds archived rows
+DROP DATABASE exdb;
+Warnings:
+Warning	3877	DuckDB copy of exdb.h2 kept and marked stale: it holds archived rows
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;

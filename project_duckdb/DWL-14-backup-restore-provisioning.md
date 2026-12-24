@@ -238,8 +238,38 @@ is turned OFF and ON. MTR `history_restore_rpl`. Hand test 56 run
 2026-12-23 (source and replica under a write load, each with its own
 restore path): pass. 14f done.
 
-**14g. Import and export** (requirements 6 and 7): independent of the
-rest, can go first or last.
+**14g. Import and export** (requirements 6 and 7). Design agreed with
+Marco 2026-12-24:
+
+- files only under a new read-only variable `duckdb_files_path` (added to
+  DuckDB's allowed directories, apart from the datadir, the repository and
+  the spill directory), plus the `FILE` privilege, as `INTO OUTFILE`;
+- a batch is the set of tables exported or imported together (not a
+  script): an export reads every table in one DuckDB transaction at one
+  applied position, one file per table plus `manifest.json` (applied
+  position, per table rows, SHA-256, columns with MySQL types); an import
+  reads that manifest;
+- formats Parquet (default), CSV, JSON; scope LIVE or FULL; under FULL the
+  archive time is the column `__archived_at` (UTC);
+- import: live rows through InnoDB (the applier follows) in chunks of
+  10,000 rows, each its own transaction, with a `"skip": n` option to
+  resume; archived rows straight into the history copy with the rules of
+  14f (overlap, check only, undo, replicated option);
+- a table without a copy may be part of an import batch that holds a table
+  with a copy; an export refuses it (InnoDB and the copies have no common
+  point while writes go on).
+
+Steps: 14g-1 `duckdb_files_path` and `duckdb_export`; 14g-2 history
+import; 14g-3 live import.
+
+14g-1 done 2026-12-24: `duckdb_export('{"dir", "tables", "format",
+"scope"}')` waits for the applier at the binary log end, reads the tables
+in one transaction begun under the apply mutex, writes with DuckDB's COPY,
+reads each file back to check its row count, and removes the directory on
+an error. TIMESTAMP in UTC, TIME as MySQL's text (DuckDB's TIME holds one
+day), CSV NULL unquoted and empty string `""` (read back with
+`allow_quoted_nulls = false`), rows pending an undoable delete left out.
+MTR `export`; manual page Import and export.
 
 **14h. Logical backup and restore of history tables (requirement 8,
 mydumper / myloader), added 2026-12-22.** After 14b, built on 14g's

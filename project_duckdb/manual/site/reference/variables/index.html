@@ -1996,6 +1996,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_files_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_files_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_grouped_spelling" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2432,6 +2443,8 @@
       
         
       
+        
+      
     
     
     
@@ -2492,6 +2505,34 @@
     
   
     Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
   
 
     
@@ -2954,6 +2995,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_files_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_files_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_grouped_spelling" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3378,6 +3430,15 @@
 <td>Yes</td>
 <td>Global</td>
 <td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_files_path"><code>duckdb_files_path</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
 <td>No</td>
 </tr>
 <tr>
@@ -4392,6 +4453,50 @@
 </tbody>
 </table>
 <p>Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (<code>duckdb_executor_queue_waits</code>). Above the CPUs available: lowered at startup with five <code>duckdb_executor_threads LOWERED</code> warnings (<a href="../../config/resources/">Resources</a>), refused by <code>SET GLOBAL</code>.</p>
+<h3 id="duckdb_files_path"><code>duckdb_files_path</code><a class="headerlink" href="#duckdb_files_path" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-files-path=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_files_path</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Directory where <code>duckdb_export</code> writes Parquet, CSV and JSON files (DWL#14). Empty (the default): no exports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports also need the <code>FILE</code> privilege, as <code>SELECT ... INTO OUTFILE</code>. Read only: set it in the configuration file.</p>
 <h3 id="duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code><a class="headerlink" href="#duckdb_grouped_spelling" title="Permanent link">&para;</a></h3>
 <table>
 <thead>

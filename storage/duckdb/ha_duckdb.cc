@@ -44,6 +44,7 @@
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_backup.h"
+#include "storage/duckdb/duckdb_files.h"
 #include "storage/duckdb/duckdb_check.h"
 #include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_executor.h"
@@ -80,6 +81,7 @@ bool srv_enable = true;
 char *srv_data_path = nullptr;
 char *srv_tmp_path = nullptr;
 char *srv_restore_path = nullptr;
+char *srv_files_path = nullptr;
 unsigned long long srv_memory_limit = 0;  // 0: not set
 unsigned int srv_threads = 0;             // 0: not set
 // 256 MiB, not DuckDB's 16 MiB (DWL#12 step 5, measured 2026-12-19): a
@@ -263,7 +265,8 @@ LakeSettings lake_settings() {
           executor_threads_value(srv_executor_threads),
           srv_executor_stack_size,
           srv_tmp_path,
-          srv_restore_path};
+          srv_restore_path,
+          srv_files_path};
 }
 
 // The server calls our entry points (handler methods, variable callbacks,
@@ -656,6 +659,15 @@ MYSQL_SYSVAR_STR(restore_path, srv_restore_path,
                  "resolved against the datadir.",
                  nullptr, nullptr, "");
 
+MYSQL_SYSVAR_STR(files_path, srv_files_path,
+                 PLUGIN_VAR_READONLY | PLUGIN_VAR_RQCMDARG |
+                     PLUGIN_VAR_MEMALLOC,
+                 "Directory where the import and export functions read and "
+                 "write Parquet, CSV and JSON files (DWL#14 14g); outside "
+                 "the repository directory. Empty: no imports or exports. "
+                 "A relative path is resolved against the datadir.",
+                 nullptr, nullptr, "");
+
 MYSQL_SYSVAR_ULONGLONG(memory_limit, srv_memory_limit, PLUGIN_VAR_RQCMDARG,
                        "Memory limit of DuckDB in bytes, at least 256 MiB. "
                        "Mandatory: the plugin does not load without it.",
@@ -1016,6 +1028,7 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(history_request_wait_timeout),
                                       MYSQL_SYSVAR(tmp_path),
                                       MYSQL_SYSVAR(restore_path),
+                                      MYSQL_SYSVAR(files_path),
                                       MYSQL_SYSVAR(executor_stack_size),
                                       MYSQL_SYSVAR(apply_debug_log),
                                       MYSQL_SYSVAR(apply_batch_max_trx),
@@ -1637,6 +1650,7 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
     unregister_backup_functions(reg_srv);
+    unregister_files_functions(reg_srv);
     release_privilege();
     unregister_offload_observer(plugin_handle);
     deinit_container_aware();
@@ -1708,6 +1722,12 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
         "duckdb_backup_end. Plugin not loaded.");
     return fail();
   }
+  // Import and export as files (DWL#14 14g).
+  if (register_files_functions(reg_srv)) {
+    DUCKDB_LOG_ERROR(
+        "cannot register the function duckdb_export. Plugin not loaded.");
+    return fail();
+  }
   if (srv_encryption) {
     DUCKDB_LOG_ERROR(
         "duckdb_encryption=ON is not supported in this version. Plugin not "
@@ -1763,6 +1783,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_history_functions(reg_srv);
   unregister_check_function(reg_srv);
   unregister_backup_functions(reg_srv);
+  unregister_files_functions(reg_srv);
   release_privilege();
   deinit_container_aware();
   deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
@@ -1782,6 +1803,7 @@ void cleanup_failed_init() {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
     unregister_backup_functions(reg_srv);
+    unregister_files_functions(reg_srv);
   }
   release_privilege();
   deinit_container_aware();

@@ -57,6 +57,9 @@ struct LakeSettings {
   /** duckdb_restore_path: where backups are read from by
       duckdb_history_restore (DWL#14 14f); empty: none. */
   const char *restore_path;
+  /** duckdb_files_path: where the import and export functions read and
+      write files (DWL#14 14g); empty: none. */
+  const char *files_path;
 };
 
 /**
@@ -128,6 +131,8 @@ class Lake {
   const std::string &path() const { return m_path; }
   /** Resolved duckdb_restore_path, empty when unset or closed. */
   const std::string &restore_path() const { return m_restore_path; }
+  /** Resolved duckdb_files_path, empty when unset or closed. */
+  const std::string &files_path() const { return m_files_path; }
 
   /**
     Resolves and checks the lake directory, creates what is missing, starts the
@@ -173,6 +178,7 @@ class Lake {
   duckdb_connection m_admin{nullptr};
   std::string m_path;
   std::string m_restore_path;
+  std::string m_files_path;
   /** The WAL file while the lake is open, for wal_bytes(). */
   std::mutex m_wal_mutex;
   std::string m_wal_path;

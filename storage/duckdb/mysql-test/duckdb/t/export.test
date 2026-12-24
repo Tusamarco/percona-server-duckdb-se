@@ -1,0 +1,156 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 step 14g-1: duckdb_export writes a batch of tables from their
+# copies, at one applied position, into a new directory under
+# duckdb_files_path (option file): one file per table and a manifest.json.
+# LIVE (live rows, rows pending an undoable delete left out) and FULL (with
+# the archived rows and __archived_at); JSON and CSV shown as written (TIME
+# as MySQL's text, TIMESTAMP in UTC, NULL and empty string kept apart in
+# CSV), Parquet counted; every refusal.
+--source ../include/have_duckdb.inc
+# The directory is created by the test, after the server started.
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+SET SESSION time_zone = '+05:00';
+
+CREATE TABLE h (id INT PRIMARY KEY, amount DECIMAL(10,2), s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+  e ENUM('x', 'y'), t TIME(3), ts TIMESTAMP(6) NULL, d DATETIME, j JSON, b VARBINARY(4))
+  SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h VALUES
+  (1, 1.50, 'One', 'x', '-838:59:59.000', '2026-12-24 15:00:00.123456', '2026-12-24 10:00:00', '{"a": 1}', 0x00FF),
+  (2, 2.00, '', 'y', '12:34:56.500', NULL, NULL, NULL, NULL),
+  (3, 3.25, NULL, NULL, '00:00:01.000', '2026-06-01 05:00:00', '2020-01-01 00:00:00', '[1, "x"]', 0x41),
+  (4, 4.00, 'Four', 'x', '100:00:00.000', '2026-01-01 05:00:00', NULL, NULL, NULL);
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE c (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO c VALUES (1, 'a'), (2, NULL);
+ALTER TABLE c SECONDARY_LOAD;
+CREATE TABLE plain (id INT PRIMARY KEY);
+--echo # row 3 archived, row 4 pending an undoable delete of its archived row
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (3, 4);
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+SELECT duckdb_history_delete('DELETE FROM h WHERE id = 4', FALSE) AS result;
+
+--echo # LIVE, JSON: both tables at one applied position
+SELECT duckdb_export('{"dir": "e1", "tables": ["test.h", "c"], "format": "json"}') AS result;
+--cat_file $fdir/e1/test.h.json
+--cat_file $fdir/e1/test.c.json
+--replace_regex /"created": "[^"]*"/"created": "T"/ /"server_uuid": "[^"]*"/"server_uuid": "U"/ /"file": "binlog[^"]*", "pos": [0-9]+, "gtid": "[^"]*"/"file": "F", "pos": P, "gtid": "G"/ /"sha256": "[0-9a-f]{64}"/"sha256": "S"/
+--cat_file $fdir/e1/manifest.json
+
+--echo # FULL, CSV: the archived row with its __archived_at
+SELECT duckdb_export('{"dir": "e2", "tables": ["test.h"], "format": "csv", "scope": "full"}') AS result;
+--replace_regex /,A,20[0-9-]+ [0-9:.]+\+00:00/,A,ARCHIVED_AT/
+--cat_file $fdir/e2/test.h.csv
+
+--echo # Parquet (the default), nested directory
+SELECT duckdb_export('{"dir": "2026/e3", "tables": ["test.h", "test.c"], "scope": "FULL"}') AS result;
+--replace_regex /"created": "[^"]*"/"created": "T"/ /"server_uuid": "[^"]*"/"server_uuid": "U"/ /"file": "binlog[^"]*", "pos": [0-9]+, "gtid": "[^"]*"/"file": "F", "pos": P, "gtid": "G"/ /"sha256": "[0-9a-f]{64}"/"sha256": "S"/
+--cat_file $fdir/2026/e3/manifest.json
+
+--echo # Refused
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "e1", "tables": ["test.h"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "../x", "tables": ["test.h"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "/tmp/x", "tables": ["test.h"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"tables": ["test.h"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": []}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": "test.h"}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": [1]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"], "when": 1}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"], "format": "xml"}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"], "scope": "ALL"}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('[1]');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["test.plain"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["test.nosuch"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h", "h"]}');
+--error ER_CANT_INITIALIZE_UDF
+SELECT duckdb_export();
+BEGIN;
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["test.h"]}');
+ROLLBACK;
+--echo # privileges: FILE, SELECT, and DUCKDB_HISTORY_READER for FULL
+--echo # (in a schema of its own: MTR lets every user read test)
+CREATE DATABASE exdb;
+CREATE TABLE exdb.h2 (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO exdb.h2 VALUES (1);
+ALTER TABLE exdb.h2 SECONDARY_LOAD;
+CREATE TABLE exdb.c2 (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+INSERT INTO exdb.c2 VALUES (1);
+ALTER TABLE exdb.c2 SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+CREATE USER exp@localhost;
+GRANT SELECT ON exdb.* TO exp@localhost;
+--connect (con_e, localhost, exp,,exdb)
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.h2"]}');
+--disconnect con_e
+--connection default
+--echo # FILE is read at login: a new session
+GRANT FILE ON *.* TO exp@localhost;
+REVOKE SELECT ON exdb.* FROM exp@localhost;
+GRANT SELECT ON exdb.c2 TO exp@localhost;
+--connect (con_e, localhost, exp,,exdb)
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.h2"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.c2", "exdb.h2"]}');
+SELECT duckdb_export('{"dir": "e4", "tables": ["c2"], "scope": "FULL"}') AS result;
+--connection default
+GRANT SELECT ON exdb.h2 TO exp@localhost;
+--connection con_e
+--error ER_UDF_ERROR
+SELECT duckdb_export('{"dir": "x", "tables": ["exdb.h2"], "scope": "FULL"}');
+SELECT duckdb_export('{"dir": "e5", "tables": ["exdb.h2"]}') AS result;
+--disconnect con_e
+--connection default
+--echo # nothing left behind by the refusals
+--list_files $fdir
+
+--echo # cleanup
+SET SESSION time_zone = DEFAULT;
+DROP USER exp@localhost;
+DROP TABLE h, c, plain;
+DROP DATABASE exdb;
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.h';
+SET GLOBAL duckdb_discard_stale_copy = 'exdb.h2';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--force-rmdir $fdir
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;

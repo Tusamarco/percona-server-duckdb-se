@@ -434,7 +434,10 @@ restore. A server where the file is missing stops its applier: see
 - XtraBackup taking and restoring the copy itself, in one command.
 - A logical backup (for example mydumper / myloader) of history tables: the
   archived rows are read only under FULL scope, and a restore must put them
-  back into the DuckDB copy, not into InnoDB as live rows.
+  back into the DuckDB copy, not into InnoDB as live rows. The archived rows
+  can already be written to files with
+  [`duckdb_export`](import-export.md#export) (scope FULL); importing them
+  back is being built.
 
 They are planned in DWL#14. Until then, a new replica with history tables is
 built from an online backup or with CLONE, with the procedures above.
