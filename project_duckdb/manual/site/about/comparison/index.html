@@ -2788,7 +2788,7 @@ DUCKDB_SE keeps InnoDB as the source of truth and a DuckDB copy beside it.</p>
 <td>Real MySQL 8.0, 8.4, 9.7 in CI; randomized copy checker</td>
 <td>MTR tests, replication crash tests included</td>
 <td>MTR tests, part of them disabled</td>
-<td>MTR and unit tests; no CI yet</td>
+<td>MTR and unit tests; no CI yet (planned for GA)</td>
 </tr>
 <tr>
 <td>License</td>
@@ -2969,7 +2969,8 @@ code, is listed here; each point links to where it can be checked.</p>
 <h3 id="duckdb_se">DUCKDB_SE<a class="headerlink" href="#duckdb_se" title="Permanent link">&para;</a></h3>
 <ul>
 <li>Young: beta since late 2026, one developer working with an AI assistant,
-  no production use yet, no CI, no sanitizer or randomized query testing.</li>
+  no production use yet, no CI, no sanitizer or randomized query testing
+  (planned for GA, DWL#15).</li>
 <li>XtraBackup does not copy the DuckDB copy itself: an online backup takes
   two plugin functions around XtraBackup (the copy, then the binary log
   written meanwhile, replayed at restore), and the same functions around

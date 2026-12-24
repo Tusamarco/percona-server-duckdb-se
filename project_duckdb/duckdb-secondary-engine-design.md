@@ -1063,8 +1063,8 @@ here is a summary of `worklog-index.md`, which wins.
 | Apply throughput and refresh after DDL | DWL#11 | done, merged 2026-12-17 (committer thread, growing batches, refresh worker, DDL in place, lag per table); lag targets left to the beta users' workloads |
 | Resource governance | DWL#12 | done 2026-12-21 (merged into `duckdb-beta`): design 2026-12-17; lanes for short and heavy queries done 2026-12-18; out of memory (queries refused with a reason, applier retries) done 2026-12-19; memory gate measured and parked (DWL#26); `duckdb_checkpoint_threshold` (default 256 MiB, measured) and `duckdb_wal_bytes` done 2026-12-19, a checkpoint thread measured and parked (DWL#26); batch byte cap `duckdb_apply_batch_max_bytes` (default 1 GiB, measured) and the retry of large transactions out of memory done 2026-12-20; CPUs available from the CPU affinity and the cgroup CPU quota done 2026-12-20; full suite 91 of 91 and library check (DuckDB v2.0.1, the latest) 2026-12-21 |
 | Storage space | DWL#13 | planned (Beta) |
-| Backup, restore, provisioning; Parquet import and export | DWL#14 | planned (Beta) |
-| CI and quality gates | DWL#15 | planned (Beta) |
+| Backup, restore, provisioning; Parquet import and export | DWL#14 | in progress (Beta): online backup, CLONE, point-in-time recovery, restore of one table's history and export done; import next |
+| CI and quality gates | DWL#15 | planned (GA; moved from Beta 2026-12-24) |
 | Target release | DWL#16 | planned (decision for the Beta) |
 | History retention completion | DWL#17 | planned (GA) |
 | Table and type coverage | DWL#18 | planned (GA) |
@@ -1537,7 +1537,7 @@ Needed for general availability:
 | Packaging | One tarball; plugin size (about 1.5 GB with debug info, stripped release); ICU symbol clash between the server (ICU 77) and DuckDB's icu extension (hidden visibility, to test) | missing (DWL#21) |
 | Security and compliance | Encryption (designed, keyring component), erasure requests against history copies (a purge keeps the personal data), privileges reviewed | designed (DWL#19, DWL#17) |
 | Upgrade policy | DuckDB version upgrades and the storage format of the lake file (the one-time DuckLake migration existed from 2026-11-25 to 2026-12-17; since then an upgrade path through the tag `duckdb-ducklake-migration`) | missing (DWL#22) |
-| CI | MTR suite in CI, Clang build, ASAN / UBSAN runs of the applier and the offload | missing (MTR suite exists, 62 tests; 43 unit tests) (DWL#15) |
+| CI | MTR suite in CI, Clang build, ASAN / UBSAN runs of the applier and the offload | missing (MTR suite exists, 97 tests; 54 unit tests; run by hand) (DWL#15, GA) |
 | Documentation | Operations guide (sizing, monitoring, failure scenarios), beyond the reference manual and TUTORIAL | partial (DWL#23) |
 
 #### SQL gaps by priority

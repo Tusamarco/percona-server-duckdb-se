@@ -81,9 +81,6 @@ Ready for production trials: governed, measured, backed up.
   archived rows apart (DWL#13)
 - Backup, restore and replica provisioning; import of history from
   Parquet, CSV and JSON, export to Parquet (DWL#14)
-- Continuous integration and quality gates: CI on every supported
-  server, a randomized copy checker, replication crash tests, a benchmark
-  others can repeat (DWL#15)
 - Runs on upstream MySQL 9.7 too, not only Percona Server (DWL#16)
 - Faster selective access: data clustered for the common filters
   (DWL#24)
@@ -96,6 +93,9 @@ Complete, secure, packaged, documented.
 - More tables and types (DWL#18)
 - Encryption and a privilege review (DWL#19)
 - Full observability: status, metrics, dashboards (DWL#20)
+- Continuous integration and quality gates: CI on every supported
+  server, a randomized copy checker, replication crash tests, a benchmark
+  others can repeat (DWL#15)
 - Packages (DWL#21), upgrade policy (DWL#22), operations guide (DWL#23)
 - The rest of the SQL: casts from strings, comparisons of mixed types,
   more functions, JSON and recursive queries (DWL#9, GA items)
