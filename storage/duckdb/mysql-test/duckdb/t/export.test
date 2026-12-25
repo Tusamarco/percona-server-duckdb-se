@@ -48,6 +48,7 @@ SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM h WHERE id IN (3, 4);
 SET gtid_next = 'AUTOMATIC';
 --source ../include/wait_applier.inc
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
 SELECT duckdb_history_delete('DELETE FROM h WHERE id = 4', FALSE) AS result;
 
 --echo # LIVE, JSON: both tables at one applied position

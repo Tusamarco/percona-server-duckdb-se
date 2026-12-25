@@ -22,7 +22,7 @@ DELETE FROM h WHERE id IN (3, 4);
 SET gtid_next = 'AUTOMATIC';
 SELECT duckdb_history_delete('DELETE FROM h WHERE id = 4', FALSE) AS result;
 result
-request 1: 1 rows deleted; undo possible for 1 day(s): SELECT duckdb_history_undo(1)
+request <n>: 1 rows deleted; undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
 # LIVE, JSON: both tables at one applied position
 SELECT duckdb_export('{"dir": "e1", "tables": ["test.h", "c"], "format": "json"}') AS result;
 result
