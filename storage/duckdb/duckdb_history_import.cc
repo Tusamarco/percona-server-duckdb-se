@@ -427,6 +427,52 @@ std::string column_sql(const Field &f, const std::string &duck_type,
   }
 }
 
+// The MySQL literal of a staged value v (a column of the stage, of the type
+// column_sql converted it to), for the live import's INSERT: exact text for
+// numbers and times (TIMESTAMP in UTC, the session runs with time_zone
+// '+00:00'), the bytes of strings in hex with their character set (the
+// conversion to the column's was checked), NULL as NULL.
+std::string literal_sql(const Field &f, const std::string &v) {
+  const std::string q = "''''";  // a quote, inside a DuckDB string
+  std::string lit;
+  switch (f.real_type()) {
+    case MYSQL_TYPE_TIME2: {
+      const std::string a = "abs(" + v + ")";
+      lit = q + " || (CASE WHEN " + v + " < 0 THEN '-' ELSE '' END) || CAST(" +
+            a + " // 3600000000 AS VARCHAR) || ':' || lpad(CAST((" + a +
+            " // 60000000) % 60 AS VARCHAR), 2, '0') || ':' || lpad(CAST((" +
+            a + " // 1000000) % 60 AS VARCHAR), 2, '0') || '.' || lpad(CAST(" +
+            a + " % 1000000 AS VARCHAR), 6, '0') || " + q;
+      break;
+    }
+    case MYSQL_TYPE_NEWDATE:
+    case MYSQL_TYPE_DATETIME2:
+    case MYSQL_TYPE_TIMESTAMP2:
+      lit = q + " || CAST(" + v + " AS VARCHAR) || " + q;
+      break;
+    case MYSQL_TYPE_JSON:
+      lit = "'_utf8mb4 X' || " + q + " || hex(encode(CAST(" + v +
+            " AS VARCHAR))) || " + q;
+      break;
+    case MYSQL_TYPE_ENUM:
+    case MYSQL_TYPE_SET:
+      lit = "'_utf8mb4 X' || " + q + " || hex(encode(" + v + ")) || " + q;
+      break;
+    case MYSQL_TYPE_STRING:
+    case MYSQL_TYPE_VARCHAR:
+    case MYSQL_TYPE_BLOB:
+      lit = f.charset() == &my_charset_bin
+                ? "'X' || " + q + " || hex(" + v + ") || " + q
+                : "'_utf8mb4 X' || " + q + " || hex(encode(" + v + ")) || " +
+                      q;
+      break;
+    default:  // integers, DECIMAL, FLOAT, DOUBLE, YEAR, BIT (as a number)
+      lit = "CAST(" + v + " AS VARCHAR)";
+      break;
+  }
+  return "(CASE WHEN " + v + " IS NULL THEN 'NULL' ELSE " + lit + " END)";
+}
+
 // ------------------------------------------------------------ options
 
 bool parse_options(const DuckRunner &run, const std::string &json,
@@ -449,19 +495,29 @@ bool parse_options(const DuckRunner &run, const std::string &json,
           *refusal = q;
           return false;
         }
-        for (const auto &k : keys)
-          if (k[0] != "dir" && k[0] != "tables" && k[0] != "mode" &&
-              k[0] != "archived_from" && k[0] != "archived_to" &&
-              k[0] != "replicate") {
-            *refusal = "unknown key \"" + k[0] +
-                       "\" (dir, tables, mode, archived_from, archived_to, "
-                       "replicate)";
+        // The live import (duckdb_import) and the history import take
+        // different keys.
+        for (const auto &k : keys) {
+          const bool known =
+              k[0] == "dir" || k[0] == "tables" || k[0] == "mode" ||
+              (opt->live ? (k[0] == "skip" || k[0] == "chunk_rows")
+                         : (k[0] == "archived_from" ||
+                            k[0] == "archived_to" || k[0] == "replicate"));
+          if (!known) {
+            *refusal = "unknown key \"" + k[0] + "\" (" +
+                       (opt->live ? "dir, tables, mode, skip, chunk_rows"
+                                  : "dir, tables, mode, archived_from, "
+                                    "archived_to, replicate") +
+                       ")";
             return false;
           }
+        }
         if (query_row(c,
                       "SELECT coalesce(json_extract_string(" + j +
                           ", '$.dir'), ''), coalesce(json_extract_string(" + j +
-                          ", '$.mode'), 'missing'), coalesce("
+                          ", '$.mode'), " +
+                          (opt->live ? "'insert'" : "'missing'") +
+                          "), coalesce("
                           "json_extract_string(" + j +
                           ", '$.archived_from'), ''), coalesce("
                           "json_extract_string(" + j +
@@ -480,9 +536,64 @@ bool parse_options(const DuckRunner &run, const std::string &json,
                      "duckdb_files_path holding a manifest.json";
           return false;
         }
-        if (opt->mode != "missing" && opt->mode != "replace") {
+        if (opt->live) {
+          if (opt->mode != "insert" && opt->mode != "missing" &&
+              opt->mode != "replace") {
+            *refusal = "mode is \"insert\" (the default), \"missing\" or "
+                       "\"replace\"";
+            return false;
+          }
+        } else if (opt->mode != "missing" && opt->mode != "replace") {
           *refusal = "mode is \"missing\" (the default) or \"replace\"";
           return false;
+        }
+        if (opt->live) {
+          // "chunk_rows": rows per InnoDB transaction; "skip": rows of a
+          // table already imported (a resume), by table name.
+          std::vector<std::vector<std::string>> kv;
+          std::vector<std::string> lrow;  // row is read again below
+          if (query_row(c,
+                        "SELECT coalesce(json_type(" + j +
+                            ", '$.chunk_rows'), ''), coalesce(json_extract_"
+                            "string(" + j + ", '$.chunk_rows'), ''), "
+                            "coalesce(json_type(" + j + ", '$.skip'), '')",
+                        &lrow, &found, e))
+            return true;
+          if (!lrow[0].empty()) {
+            if ((lrow[0] != "UBIGINT" && lrow[0] != "BIGINT") ||
+                std::atoll(lrow[1].c_str()) < 1 ||
+                std::atoll(lrow[1].c_str()) > kMaxChunkRows) {
+              *refusal = "chunk_rows is a number of rows from 1 to " +
+                         std::to_string(kMaxChunkRows);
+              return false;
+            }
+            opt->chunk_rows = std::atoll(lrow[1].c_str());
+          }
+          if (!lrow[2].empty()) {
+            if (lrow[2] != "OBJECT") {
+              *refusal = "\"skip\" is an object: {\"db.table\": rows}";
+              return false;
+            }
+            if (query_rows(c,
+                           "SELECT k, json_type(" + j +
+                               ", '$.skip.\"' || k || '\"'), json_extract_"
+                               "string(" + j + ", '$.skip.\"' || k || '\"') "
+                               "FROM (SELECT unnest(json_keys(" + j +
+                               ", '$.skip')) AS k)",
+                           &kv, &q)) {
+              *refusal = q;
+              return false;
+            }
+            for (const auto &r : kv) {
+              if ((r[1] != "UBIGINT" && r[1] != "BIGINT") ||
+                  std::atoll(r[2].c_str()) < 0) {
+                *refusal = "\"skip\" gives each table a number of rows: '" +
+                           r[0] + "'";
+                return false;
+              }
+              opt->skip.emplace_back(r[0], std::atoll(r[2].c_str()));
+            }
+          }
         }
         if (row[4] != "true" && row[4] != "false") {
           *refusal = "replicate is true or false";
@@ -721,35 +832,59 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
     *refusal = "the manifest lists no table";
     return false;
   }
+  // "skip" (live import): each name must be a table of the batch.
+  std::map<std::pair<std::string, std::string>, long long> skip_of;
+  for (const auto &[n, rows] : opt->skip) {
+    std::string db, tbl;
+    if (parse_table(thd, n, false, &db, &tbl)) {
+      *refusal = "\"skip\" names a table as db.table (or table, with a "
+                 "default database): '" + n + "'";
+      return false;
+    }
+    bool in_batch = false;
+    for (const Resolved &r : chosen)
+      if (r.db == db && r.tbl == tbl) in_batch = true;
+    if (!in_batch) {
+      *refusal = "\"skip\" names " + db + "." + tbl +
+                 ", which is not a table of this import";
+      return false;
+    }
+    skip_of[{db, tbl}] = rows;
+  }
 
   for (const Resolved &r : chosen) {
     const std::string name = r.db + "." + r.tbl;
     // The privileges the change needs (as for a restore).
     Table_ref tl(r.db.c_str(), r.db.size(), r.tbl.c_str(), r.tbl.size(),
                  r.tbl.c_str(), TL_READ);
+    // The live import's modes missing and replace run INSERT ... ON
+    // DUPLICATE KEY UPDATE, which MySQL allows only with UPDATE.
+    const bool with_update =
+        opt->mode == "replace" || (opt->live && opt->mode == "missing");
     const Access_bitmask need =
         check_only ? SELECT_ACL
-                   : (opt->mode == "replace" ? INSERT_ACL | UPDATE_ACL
-                                             : INSERT_ACL);
+                   : (with_update ? INSERT_ACL | UPDATE_ACL : INSERT_ACL);
     if (check_table_access(thd, need, &tl, false, 1, true)) {
-      *refusal = std::string(check_only ? "SELECT"
-                             : opt->mode == "replace" ? "INSERT and UPDATE"
-                                                      : "INSERT") +
+      *refusal = std::string(check_only    ? "SELECT"
+                             : with_update ? "INSERT and UPDATE"
+                                           : "INSERT") +
                  " privilege on " + name + " is required";
       return false;
     }
     TableState state;
-    if (!Registry::instance().snapshot(r.db, r.tbl, &state) ||
+    if (opt->live) {
+      // Rows go to InnoDB: a copy is not needed.
+    } else if (!Registry::instance().snapshot(r.db, r.tbl, &state) ||
         !state.usable()) {
       *refusal = name + " has no loaded DuckDB copy";
       return false;
     }
-    if (!state.retain_history) {
+    if (!opt->live && !state.retain_history) {
       *refusal = name + " does not keep history: archived rows go only into "
                         "a history copy";
       return false;
     }
-    if (state.refreshing) {
+    if (!opt->live && state.refreshing) {
       *refusal = "the DuckDB copy of " + name +
                  " is being refreshed after a DDL: try again";
       return false;
@@ -782,6 +917,9 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
     t.file = shown;
     t.sha256 = mt.sha256;
     t.pk_columns = state.pk_columns;
+    t.live = opt->live;
+    if (auto it = skip_of.find({r.db, r.tbl}); it != skip_of.end())
+      t.skip = it->second;
     if (!mt.rows.empty()) t.manifest_rows = std::atoll(mt.rows.c_str());
 
     // The copy: its recorded structure and its columns.
@@ -793,7 +931,7 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
             [&](duckdb_connection c, std::string *e) {
               std::vector<std::string> row;
               bool found = false;
-              if (query_row(c,
+              if (!opt->live && query_row(c,
                             "SELECT coalesce(column_defs, '') FROM "
                             "lake.__mysql.tables WHERE db = " +
                                 quote_literal(t.db) +
@@ -801,7 +939,7 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
                             &row, &found, e))
                 return true;
               defs_text = found ? row[0] : "";
-              if (query_rows(c,
+              if (!opt->live && query_rows(c,
                              "SELECT column_name FROM duckdb_columns() WHERE "
                              "database_name = 'lake' AND schema_name = " +
                                  quote_literal(t.db) + " AND table_name = " +
@@ -832,18 +970,50 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
                  read_err;
       return false;
     }
-    if (defs_text.empty()) {
-      *refusal = "the structure of " + name +
-                 " is not recorded (a copy loaded before 2026-12-13 and not "
-                 "changed since): reload it to import into it";
-      return false;
-    }
+    // The columns to stage, with a signature ("|not null" is what the
+    // checks read): the copy's recorded ones (history), or the table's
+    // stored columns with the primary key (live; generated columns are
+    // computed by InnoDB, their values in the file ignored).
     std::vector<std::pair<std::string, std::string>> defs;
-    if (split_defs(defs_text, &defs)) {
-      *err = "cannot read the recorded columns of " + name;
-      return true;
+    std::set<std::string> generated;
+    if (opt->live) {
+      if (with_share(
+              thd, t.db, t.tbl,
+              [&](const TABLE_SHARE &share) {
+                for (Field **p = share.field; *p != nullptr; ++p) {
+                  if ((*p)->is_gcol()) {
+                    generated.insert((*p)->field_name);
+                    continue;
+                  }
+                  defs.emplace_back((*p)->field_name,
+                                    (*p)->is_nullable() ? "" : "|not null");
+                  t.columns.push_back((*p)->field_name);
+                }
+                if (share.primary_key < MAX_KEY) {
+                  const KEY &k = share.key_info[share.primary_key];
+                  std::string pk;
+                  for (uint i = 0; i < k.user_defined_key_parts; i++)
+                    pk += (pk.empty() ? "" : "\x1f") +
+                          std::string(k.key_part[i].field->field_name);
+                  t.pk_columns = pk;
+                }
+              },
+              refusal))
+        return false;
+    } else {
+      if (defs_text.empty()) {
+        *refusal = "the structure of " + name +
+                   " is not recorded (a copy loaded before 2026-12-13 and "
+                   "not changed since): reload it to import into it";
+        return false;
+      }
+      if (split_defs(defs_text, &defs)) {
+        *err = "cannot read the recorded columns of " + name;
+        return true;
+      }
+      t.column_defs = defs_text;
     }
-    t.column_defs = defs_text;
+    const char *holder = opt->live ? "table" : "copy";
 
     // The table's fields, by the copy's column names; checks that the copy
     // and the table agree (no DDL in between) and that we can import them.
@@ -865,19 +1035,27 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
           file_type[n] = fc[1];
           known = true;
         }
-      if (!known) warnings->push_back(name + ": column " + fc[0] +
-                                      " is in the file, not in the copy");
+      for (const std::string &g : generated)
+        if (!known && same_name(g, fc[0])) {
+          t.notes.push_back(name + ": column " + g +
+                            " is generated: InnoDB computes it, the file's "
+                            "values are not used");
+          known = true;
+        }
+      if (!known)
+        warnings->push_back(name + ": column " + fc[0] +
+                            " is in the file, not in the " + holder);
     }
     for (const auto &[n, sig] : defs)
       if (file_col.count(n) == 0)
-        warnings->push_back(name + ": column " + n +
-                            " is in the copy, not in the file");
+        warnings->push_back(name + ": column " + n + " is in the " + holder +
+                            ", not in the file");
     if (!warnings->empty()) {
-      *refusal = "the columns of " + shown + " are not the columns "
-                 "of " + name + "'s copy (see SHOW WARNINGS)";
+      *refusal = "the columns of " + shown + " are not the columns of " +
+                 name + (opt->live ? "" : "'s copy") + " (see SHOW WARNINGS)";
       return false;
     }
-    if (!archive_in_file && mt.archived_at.empty()) {
+    if (!opt->live && !archive_in_file && mt.archived_at.empty()) {
       *refusal = shown +
                  " has no __archived_at column and the manifest gives no "
                  "\"archived_at\" for " + name +
@@ -902,9 +1080,12 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
                 for (Field **p = share.field; *p != nullptr; ++p)
                   if (same_name((*p)->field_name, n)) f = *p;
                 if (f == nullptr) {
-                  column_refusal = name + ": column " + n +
-                                   " of the copy is not in the table (a DDL "
-                                   "not applied yet): try again";
+                  column_refusal =
+                      opt->live ? name + ": column " + n +
+                                      " is no longer in the table: try again"
+                                : name + ": column " + n +
+                                      " of the copy is not in the table (a "
+                                      "DDL not applied yet): try again";
                   return;
                 }
                 // Generated first: its signature never matches the copy's
@@ -918,7 +1099,8 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
                 }
                 std::string type_err;
                 const std::string duck = duckdb_column_type(*f, &type_err);
-                if (duck.empty() || copy_column_signature(*f, duck) != sig) {
+                if (duck.empty() ||
+                    (!opt->live && copy_column_signature(*f, duck) != sig)) {
                   column_refusal = name + ": column " + n +
                                    " differs between the table and its copy "
                                    "(a DDL not applied yet): try again";
@@ -944,10 +1126,19 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
                   column_refusal = name + ": column " + n + ": " + why;
                   return;
                 }
+                if (opt->live) {
+                  // Strict mode refuses the empty ENUM value (MySQL writes
+                  // it only outside strict mode, with a warning).
+                  if (f->real_type() == MYSQL_TYPE_ENUM) {
+                    cs.bad = "(" + cs.bad + ") OR " + cs.conv + " = ''";
+                    cs.why += " (the empty value is refused in strict mode)";
+                  }
+                  t.literal_sql.push_back(literal_sql(*f, quote_ident(n)));
+                }
                 sql_of[n] = cs;
                 if (f->real_type() == MYSQL_TYPE_JSON)
                   t.json_columns.push_back(n);
-                if (weighted_set.count(n) > 0) {
+                if (!opt->live && weighted_set.count(n) > 0) {
                   // Only for values the character set holds: the others are
                   // refused with their reason (mysql_weight would fail).
                   const std::string cq = quote_ident("c:" + n);
@@ -958,7 +1149,7 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
                                   "mysql_weight(" + cq + ", " + cs_num +
                                   ") END)";
                 }
-                if (!index_column_type(*f).empty()) {
+                if (!opt->live && !index_column_type(*f).empty()) {
                   std::string idx, e;
                   if (index_from_value_sql(*f,
                                            "CAST(" + quote_ident("c:" + n) +
@@ -999,8 +1190,10 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
                     ", '(Z|[+-][0-9]{2}(:?[0-9]{2})?)$') THEN timezone('UTC', "
                     "TRY_CAST(" + text + " AS TIMESTAMPTZ)) ELSE TRY_CAST(" +
                     text + " AS TIMESTAMP) END)";
-    } else {
+    } else if (!mt.archived_at.empty()) {
       archive = "TRY_CAST(" + quote_literal(mt.archived_at) + " AS TIMESTAMP)";
+    } else {
+      archive = "CAST(NULL AS TIMESTAMP)";  // live import: every row is live
     }
 
     // The staging query: layer 1 converts (columns "c:<name>", the file's
@@ -1012,11 +1205,16 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
       l1 += ", " + sql_of[n].conv + " AS " + quote_ident("c:" + n) + ", f." +
             quote_ident(file_col[n]) + " AS " + quote_ident("r:" + n);
     }
-    std::string bad = "CASE WHEN \"__a\" IS NULL THEN ";
-    bad += archive_in_file
-               ? "(CASE WHEN \"__ar\" IS NOT NULL THEN '__archived_at: not a "
-                 "time' END)"
-               : std::string("'archived_at of the manifest: not a time'");
+    // The archive time first, when it does not read as a time. A row
+    // without one (a live row) goes on to the value checks: a CASE branch
+    // that matched every live row would skip them.
+    std::string bad = "CASE";
+    if (archive_in_file)
+      bad += " WHEN \"__a\" IS NULL AND \"__ar\" IS NOT NULL THEN "
+             "'__archived_at: not a time'";
+    else if (!mt.archived_at.empty())
+      bad += " WHEN \"__a\" IS NULL THEN 'archived_at of the manifest: not "
+             "a time'";
     // NOT NULL columns, then each column's own check (on the converted
     // value, with "f." standing for the layer's raw value).
     for (const auto &[n, sig] : defs) {
@@ -1045,6 +1243,13 @@ bool import_prepare(THD *thd, const DuckRunner &run, const std::string &json,
     }
     bad += " END";
     std::string l2;
+    if (opt->live) {
+      // The table's columns and the archive time (rows with one are not
+      // imported, only counted).
+      for (const auto &[n, sig] : defs)
+        l2 += quote_ident("c:" + n) + " AS " + quote_ident(n) + ", ";
+      l2 += "\"__a\" AS \"__archived_at\", ";
+    }
     for (const auto &lc : lcols) {
       const std::string &col = lc[0];
       std::string v;
@@ -1247,12 +1452,16 @@ bool import_stage(const DuckRunner &run, const ImportTable &t,
           return true;
         for (const auto &r : rows)
           out->problems.push_back(name + ", " + r[0] + ": " + r[1]);
+        // Duplicates among the rows this import writes: the archived ones
+        // (primary key and archive time) or the live ones (primary key).
+        const std::string which =
+            t.live ? " WHERE \"__archived_at\" IS NULL"
+                   : " WHERE \"__archived_at\" IS NOT NULL";
         if (!key.empty()) {
           if (query_row(c,
                         "SELECT count(*) FROM (SELECT " + key +
-                            "\"__archived_at\" FROM " + st +
-                            " WHERE \"__archived_at\" IS NOT NULL GROUP BY "
-                            "ALL HAVING count(*) > 1)",
+                            "\"__archived_at\" FROM " + st + which +
+                            " GROUP BY ALL HAVING count(*) > 1)",
                         &row, &found, e))
             return true;
           const unsigned long long dups = to_count(row[0]);
@@ -1260,10 +1469,11 @@ bool import_stage(const DuckRunner &run, const ImportTable &t,
             out->bad += dups;
             if (query_rows(c,
                            "SELECT " + key_text +
-                               " || ', archived at ' || CAST(\"__archived_at\" "
-                               "AS VARCHAR) FROM " + st +
-                               " WHERE \"__archived_at\" IS NOT NULL GROUP BY "
-                               "ALL HAVING count(*) > 1 LIMIT " +
+                               (t.live ? std::string()
+                                       : " || ', archived at ' || "
+                                         "CAST(\"__archived_at\" AS VARCHAR)") +
+                               " FROM " + st + which +
+                               " GROUP BY ALL HAVING count(*) > 1 LIMIT " +
                                std::to_string(kProblemsShown),
                            &rows, e))
               return true;

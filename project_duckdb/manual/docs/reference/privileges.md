@@ -88,6 +88,7 @@ GRANT SELECT, DELETE, UPDATE ON shop.orders_h TO 'dba'@'localhost';
 | [`duckdb_check_copy`](functions.md#duckdb_check_copy) | `SELECT` on the table. |
 | [`duckdb_backup_begin`](functions.md#duckdb_backup_begin), [`duckdb_backup_end`](functions.md#duckdb_backup_end) | `BACKUP_ADMIN` and `FILE`; the target directory inside `secure_file_priv`. |
 | [`duckdb_export`](functions.md#duckdb_export) | `FILE` and `SELECT` on every table; `DUCKDB_HISTORY_READER` for scope `FULL` on history tables. Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |
+| [`duckdb_import`](functions.md#duckdb_import) | `FILE`, and `INSERT` on every table (and `UPDATE` with modes `missing` and `replace`); the rows are written with the caller's account, so `read_only` and `super_read_only` apply. Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |
 | [`duckdb_history_import`](functions.md#duckdb_history_import) | `FILE`, `DUCKDB_HISTORY_ADMIN`, and `INSERT` on every table (see above). Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |
 | Global plugin variables (`SET GLOBAL duckdb_...`, including the command variables `duckdb_apply_start_position` and `duckdb_discard_stale_copy`) | `SYSTEM_VARIABLES_ADMIN` (or `SUPER`), as for any global variable. |
 | Session plugin variables and `SET_VAR` hints | None, except `duckdb_history_scope = FULL` (above). [`duckdb_query_lane`](variables.md#duckdb_query_lane) needs no privilege. |

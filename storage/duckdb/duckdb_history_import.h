@@ -37,6 +37,7 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "duckdb.h"
@@ -59,14 +60,32 @@ struct ImportTable {
   std::vector<std::string> json_columns;  // normalized after staging
   std::string sha256;        // from the manifest, "" if none
   long long manifest_rows{-1};
+  /* Live import: the table's columns the INSERT writes (table order,
+     generated columns left out) and the rows of the file to skip. */
+  bool live{false};
+  std::vector<std::string> columns;
+  std::vector<std::string> literal_sql;  // per column: its MySQL literal
+  long long skip{0};
+  std::vector<std::string> notes;  // reported with the result
 };
 
+/** The most rows a live import puts in one InnoDB transaction. */
+constexpr long long kMaxChunkRows = 1000000;
+
 struct ImportOptions {
+  /* Set by the caller before import_prepare: the live import
+     (duckdb_import, rows through InnoDB) instead of the history import. */
+  bool live{false};
   std::string dir;  // relative to duckdb_files_path
   std::vector<std::string> tables;  // a subset of the manifest; all if empty
-  std::string mode{"missing"};      // or "replace"
-  std::string from, to;             // archive time range (UTC)
-  bool replicate{false};
+  std::string mode{"missing"};  // history: missing | replace;
+                                // live: insert | missing | replace
+  std::string from, to;         // archive time range (UTC), history only
+  bool replicate{false};        // history only
+  long long chunk_rows{10000};  // live only: rows per InnoDB transaction
+  /* live only: rows of a table already imported (a resume), by the name
+     the caller wrote; import_prepare resolves them into ImportTable::skip. */
+  std::vector<std::pair<std::string, long long>> skip;
 };
 
 /** Runs fn on a DuckDB connection: Lake::Connection::execute for the
@@ -78,7 +97,9 @@ using DuckRunner = std::function<bool(
 /**
   Reads the options and the batch's manifest and resolves its tables:
   privileges (INSERT, UPDATE for mode replace, SELECT for a check only),
-  history copies, files, columns, value checks as SQL. A refusal goes to
+  history copies, files, columns, value checks as SQL. With opt->live set
+  (duckdb_import) the columns come from the table and no copy is needed;
+  the stage then has the table's columns and "__archived_at". A refusal goes to
   *refusal (details in *warnings, for SHOW WARNINGS); true on an internal
   error (*err).
 */
@@ -100,8 +121,9 @@ struct ImportStage {
   Builds the temporary table `stage` from t's file under files_path,
   normalizes its JSON values (MySQL's text; on the calling thread, which
   needs a server session), and counts the rows that cannot be imported
-  exactly and the duplicates (primary key and archive time) among the
-  archived rows. The checksum and row count of the manifest are checked
+  exactly and the duplicates among the rows the import writes: the
+  archived ones (primary key and archive time), or for a live import the
+  live ones (primary key). The checksum and row count of the manifest are checked
   first. true on an error (*err).
 */
 bool import_stage(const DuckRunner &run, const ImportTable &t,

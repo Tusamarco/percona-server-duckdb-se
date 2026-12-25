@@ -4,8 +4,8 @@
 
 The copies can be written to Parquet, CSV or JSON files, for other tools or
 another system, and archived rows can be imported from such files straight
-into a history copy. Importing live rows through InnoDB is being built
-(DWL#14 14g-3) and is not available yet.
+into a history copy. Live rows are imported into InnoDB, from where the
+binlog applier brings them to the copies and replication to the replicas.
 
 ## The files directory {#files-path}
 
@@ -140,9 +140,83 @@ its own `duckdb_files_path` (a server without the file stops its applier:
 - **One transaction.** Locally the whole batch goes in one DuckDB
   transaction; replicated, each table is its own request.
 
-### A batch written by hand {#import-manifest}
+## Import live rows into InnoDB {#live-import}
 
-A batch from another system needs only a manifest and the files:
+[`duckdb_import`](../reference/functions.md#duckdb_import) reads a batch
+directory under `duckdb_files_path` and inserts its live rows into the
+InnoDB tables, as ordinary transactions: the binlog applier brings them to
+the copies, replication to the replicas, triggers fire and foreign keys are
+checked. A table of the batch does not need a copy.
+
+```sql
+SELECT duckdb_import('{"dir": "2026-12-24"}');
+-- shop.orders: 48210 live rows inserted, 1520 archived rows in the file
+--   not imported (duckdb_history_import); shop.customers: 433 live rows inserted
+```
+
+- **Checked first, as the history import.** Every value of every file is
+  checked against its MySQL column before the first row is written; one
+  value MySQL would round, truncate, convert or refuse, and nothing is
+  imported, with the rows and their reasons in `SHOW WARNINGS`. So it is
+  for a primary key twice in a file, a file whose `sha256` or `rows` are
+  not the manifest's, and the empty `ENUM` value (strict mode refuses it).
+- **The table as it is now.** The file's columns must be the table's, in
+  any order and case: a column missing from the file, or one the table does
+  not have, is refused and listed in `SHOW WARNINGS`. Generated columns are
+  computed by InnoDB: their values in the file are not used (a note says
+  so). An `AUTO_INCREMENT` value of 0 is kept.
+- **Live rows only.** Rows with an archive time are counted, not imported:
+  they go into the history copy with
+  [`duckdb_history_import`](#history-import).
+- **Modes.** `"insert"` (the default) stops at a primary or unique key that
+  exists; `"missing"` leaves the rows whose key exists alone and inserts
+  the others; `"replace"` gives the rows whose key exists the file's
+  values.
+- **In chunks.** The rows go in the order of the manifest (or of
+  `"tables"`) and of each file, in transactions of `"chunk_rows"` rows
+  (default 10000). A chunk that fails (a duplicate key, a foreign key, a
+  lock wait timeout, `KILL`) is rolled back and the import stops; the
+  chunks before it stay committed, and the error gives the call that
+  resumes after them:
+
+```sql
+SELECT duckdb_import('{"dir": "k", "chunk_rows": 2}');
+-- ERROR: duckdb_import UDF failed; test.k: 4 of 9 live rows imported; the next
+--   chunk failed, nothing of it written: Duplicate entry '6' for key
+--   'k.PRIMARY' (error 1062). To resume: SELECT duckdb_import('{"dir": "k",
+--   "tables": ["test.k"], "skip": {"test.k": 4}, "chunk_rows": 2}')
+```
+
+- **As the caller.** The rows are written with the caller's account and
+  roles: `INSERT` on every table (and `UPDATE` for modes `missing` and
+  `replace`), `read_only` and `super_read_only` apply, and the caller's
+  `foreign_key_checks` is kept. With foreign keys, the manifest lists the
+  parent tables first, or the import runs with `foreign_key_checks = 0`.
+- **The binary log.** Each chunk is a transaction with its own GTID
+  (`gtid_next` must be `AUTOMATIC`). With `sql_log_bin = 0` only tables
+  without a copy can be imported: a copy follows the binary log, and would
+  differ from InnoDB.
+
+### Provision a server from an export {#provision}
+
+A new server with the same schema gets the archived rows and the live rows
+of a FULL export, in that order:
+
+```sql
+-- the tables created, with their copies loaded (empty)
+SELECT duckdb_history_import('{"dir": "2026-12-24"}');   -- archived rows, into the copies
+SELECT duckdb_import('{"dir": "2026-12-24"}');           -- live rows, into InnoDB
+```
+
+The two imports write to different places: the archived rows go straight
+into the copies of this server (with `"replicate": true`, of every server),
+the live rows into InnoDB and the binary log, and from there to the copies
+and the replicas.
+
+## A batch written by hand {#import-manifest}
+
+A batch from another system needs only a manifest and the files, for both
+imports:
 
 ```json
 {
@@ -160,7 +234,8 @@ A batch from another system needs only a manifest and the files:
   else the file's extension; `"rows"` and `"sha256"` are checked when
   given.
 - `"archived_at"` (UTC) is the archive time of every row of a file without
-  an `__archived_at` column.
+  an `__archived_at` column (history import only; without it the rows are
+  live rows).
 - CSV files have a header; an unquoted empty field is NULL and `""` is an
   empty string. JSON files have one object per line.
 

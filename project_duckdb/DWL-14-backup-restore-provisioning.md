@@ -298,6 +298,72 @@ replicated batch is not atomic across tables. MTR `history_import`,
 57 (replicated import under a write load, source and replica) passed on
 2026-12-25.
 
+14g-3 plan, agreed with Marco 2026-12-25: `duckdb_import('{"dir", "tables",
+"mode", "skip", "chunk_rows"}')` puts the live rows of a batch into InnoDB;
+the binlog applier brings them to the copies and replication to the
+replicas (no replicated mode).
+
+- Every file of the batch is staged and checked first, as in 14g-2 (every
+  value against its MySQL column, sha256, rows, columns): one bad value and
+  nothing is written. The staging takes the columns from the table
+  definition; the copy is optional (tables without a copy are allowed).
+- Rows go in manifest (or `"tables"`) order and file order, in chunks of
+  `chunk_rows` (default 10,000), each one InnoDB transaction of multi-row
+  INSERTs run by an internal session with the caller's security context
+  and active roles. That session is not marked internal, so `read_only`,
+  `super_read_only` and the privileges apply as for the caller; it takes
+  the caller's `sql_log_bin` and `foreign_key_checks` (with `sql_log_bin =
+  0` only tables without a copy can be imported: a copy follows the binary
+  log, the guard refuses such writes, and the import refuses them before
+  staging), and runs with
+  `STRICT_ALL_TABLES`, `NO_AUTO_VALUE_ON_ZERO` and `time_zone = '+00:00'`.
+  LOAD DATA was considered and set aside (server-side file, its own
+  conversion rules): to DWL#26 if a measurement asks for speed.
+- Values are written as exact literals generated in DuckDB (strings as
+  `_utf8mb4 X'..'`, bytes as `X'..'`, DECIMAL and integers as text, FLOAT and
+  DOUBLE as their shortest round-trip text, temporal as text with TIMESTAMP
+  in UTC, ENUM and SET by value, BIT as an integer, JSON as text).
+- `"mode"`: `"insert"` (default; a duplicate key fails its chunk),
+  `"missing"` (rows whose key exists skipped and counted; a clash on a
+  secondary unique key too), `"replace"` (existing rows get the file's
+  values: a plain update, also on a history table).
+- Committed chunks stay. An error or a KILL between chunks stops the
+  import with what was committed and how to resume (`"skip": {"db.t":
+  n}`); progress at info level.
+- Rows with an archive time are counted, not imported (they go through
+  `duckdb_history_import`: two functions, not one). Generated columns are
+  left out of the INSERT (InnoDB computes them; the file's values are
+  ignored, with a note). Columns of the table missing from the file are
+  refused (every one in SHOW WARNINGS); extra columns are refused.
+- Privileges: `FILE`, plus what MySQL checks for the caller (`INSERT`;
+  `UPDATE` too with modes missing and replace, which run INSERT ... ON
+  DUPLICATE KEY UPDATE: INSERT IGNORE was set aside because it also turns
+  foreign key errors into warnings). Triggers fire. A caller's
+  `gtid_next` must be AUTOMATIC (each chunk has its own GTID). The empty
+  ENUM value is refused (strict mode cannot write it).
+
+Steps: (1) staging from the table definition, shared with 14g-2; (2) the
+session runner; (3) `duckdb_import`; (4) MTR `live_import` and
+`live_import_rpl`; (5) docs, then hand test 58 (an empty server provisioned
+from a FULL export: history import, then live import, under a write load).
+
+14g-3 coded 2026-12-25 (steps 1-5; hand test 58 to run): `duckdb_import`
+in `duckdb_live_import.cc`, the staging shared with the history import
+(`ImportOptions::live`: columns from the table definition, no copy
+needed), `ClientSession` in `duckdb_session` (a server session with the
+caller's security context, not marked internal; closing it rolls back an
+open transaction). The literal of each value is built in DuckDB, so the
+INSERT text never goes through a C++ conversion. A bug found while
+testing and fixed in the shared staging: the first branch of the CASE that
+names a row's problem matched every live row, so the value checks were
+skipped for live rows (harmless for the history import, which does not
+import them; the empty ENUM value reached InnoDB in the live import); the
+history import now also refuses a batch whose live rows have a bad value.
+With `sql_log_bin = 0` a table with a copy is refused before staging (the
+guard would refuse its first chunk). MTR `live_import`, `live_import_rpl`
+(101 tests); manual pages Import and export (live import, provisioning),
+Functions, Privileges. LOAD DATA set aside: DWL#26 item 5.
+
 **14h. Logical backup and restore of history tables (requirement 8,
 mydumper / myloader), added 2026-12-22.** After 14b, built on 14g's
 export and history import. To design:

@@ -336,7 +336,7 @@ Threads that run DuckDB calls (DuckDB never runs on connection threads). An offl
 | Type | String |
 | Default Value | empty |
 
-Directory where `duckdb_export` writes Parquet, CSV and JSON files (DWL#14). Empty (the default): no exports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports also need the `FILE` privilege, as `SELECT ... INTO OUTFILE`. Read only: set it in the configuration file.
+Directory where `duckdb_export` writes Parquet, CSV and JSON files and `duckdb_import` and `duckdb_history_import` read them (DWL#14). Empty (the default): no exports or imports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports and imports also need the `FILE` privilege, as `SELECT ... INTO OUTFILE`. Read only: set it in the configuration file.
 
 ### `duckdb_grouped_spelling` {#duckdb_grouped_spelling}
 

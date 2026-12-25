@@ -1,0 +1,58 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+CREATE TABLE p (id INT PRIMARY KEY, v DECIMAL(10,2), s VARCHAR(20))
+SECONDARY_ENGINE = duckdb;
+CREATE TABLE nc (id INT PRIMARY KEY, v INT, s VARCHAR(20));
+ALTER TABLE p SECONDARY_LOAD;
+# A batch written by hand: a table with a copy, one without
+include/rpl/sync_to_replica.inc
+# The import on the source, two rows per transaction
+SELECT duckdb_import('{"dir": "e", "chunk_rows": 2}') AS result;
+result
+test.p: 5 live rows inserted; test.nc: 3 live rows inserted
+SELECT 'p' AS t, COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM p UNION ALL SELECT 'nc', COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM nc;
+t	COUNT(*)	SUM(id)	SUM(v)	GROUP_CONCAT(s ORDER BY id)
+p	5	15	8.30	one,dos,trois,café
+nc	3	6	30.00	a,b
+SELECT duckdb_check_copy('test.p') AS result;
+result
+test.p: identical, 5 rows in InnoDB and in the copy at POS
+include/rpl/sync_to_replica.inc
+# on the replica: the same rows, and its copy follows
+SELECT 'p' AS t, COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM p UNION ALL SELECT 'nc', COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM nc;
+t	COUNT(*)	SUM(id)	SUM(v)	GROUP_CONCAT(s ORDER BY id)
+p	5	15	8.30	one,dos,trois,café
+nc	3	6	30.00	a,b
+SELECT duckdb_check_copy('test.p') AS result;
+result
+test.p: identical, 5 rows in InnoDB and in the copy at POS
+# replace: the file's values back on both servers
+UPDATE p SET v = 0, s = 'changed';
+UPDATE nc SET v = 0;
+DELETE FROM p WHERE id = 5;
+SELECT duckdb_import('{"dir": "e", "mode": "replace"}') AS result;
+result
+test.p: 5 live rows written (new or replaced); test.nc: 3 live rows written (new or replaced)
+SELECT 'p' AS t, COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM p UNION ALL SELECT 'nc', COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM nc;
+t	COUNT(*)	SUM(id)	SUM(v)	GROUP_CONCAT(s ORDER BY id)
+p	5	15	8.30	one,dos,trois,café
+nc	3	6	30.00	a,b
+include/rpl/sync_to_replica.inc
+SELECT 'p' AS t, COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM p UNION ALL SELECT 'nc', COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM nc;
+t	COUNT(*)	SUM(id)	SUM(v)	GROUP_CONCAT(s ORDER BY id)
+p	5	15	8.30	one,dos,trois,café
+nc	3	6	30.00	a,b
+SELECT duckdb_check_copy('test.p') AS result;
+result
+test.p: identical, 5 rows in InnoDB and in the copy at POS
+# cleanup
+DROP TABLE p, nc;
+include/rpl/sync_to_replica.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+copies
+0
+include/rpl/deinit.inc

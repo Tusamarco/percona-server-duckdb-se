@@ -4496,7 +4496,7 @@
 </tr>
 </tbody>
 </table>
-<p>Directory where <code>duckdb_export</code> writes Parquet, CSV and JSON files (DWL#14). Empty (the default): no exports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports also need the <code>FILE</code> privilege, as <code>SELECT ... INTO OUTFILE</code>. Read only: set it in the configuration file.</p>
+<p>Directory where <code>duckdb_export</code> writes Parquet, CSV and JSON files and <code>duckdb_import</code> and <code>duckdb_history_import</code> read them (DWL#14). Empty (the default): no exports or imports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports and imports also need the <code>FILE</code> privilege, as <code>SELECT ... INTO OUTFILE</code>. Read only: set it in the configuration file.</p>
 <h3 id="duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code><a class="headerlink" href="#duckdb_grouped_spelling" title="Permanent link">&para;</a></h3>
 <table>
 <thead>

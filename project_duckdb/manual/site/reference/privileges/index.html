@@ -2585,6 +2585,10 @@ off only for the operation. See <a href="../../config/replicas/">Replicas</a>.</
 <td><code>FILE</code> and <code>SELECT</code> on every table; <code>DUCKDB_HISTORY_READER</code> for scope <code>FULL</code> on history tables. Files only under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>.</td>
 </tr>
 <tr>
+<td><a href="../functions/#duckdb_import"><code>duckdb_import</code></a></td>
+<td><code>FILE</code>, and <code>INSERT</code> on every table (and <code>UPDATE</code> with modes <code>missing</code> and <code>replace</code>); the rows are written with the caller's account, so <code>read_only</code> and <code>super_read_only</code> apply. Files only under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>.</td>
+</tr>
+<tr>
 <td><a href="../functions/#duckdb_history_import"><code>duckdb_history_import</code></a></td>
 <td><code>FILE</code>, <code>DUCKDB_HISTORY_ADMIN</code>, and <code>INSERT</code> on every table (see above). Files only under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>.</td>
 </tr>

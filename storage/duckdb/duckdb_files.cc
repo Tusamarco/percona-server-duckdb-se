@@ -41,11 +41,13 @@
 #include "sql/auth/auth_common.h"  // check_table_access
 #include "sql/auth/sql_security_ctx.h"
 #include "sql/binlog.h"  // mysql_bin_log
+#include "sql/derror.h"  // ER_THD
 #include "sql/mysqld.h"  // opt_bin_log, server_uuid
 #include "sql/sql_class.h"
 #include "sql/table.h"  // Table_ref
 #include "storage/duckdb/duckdb_applier.h"  // read_applied_position
 #include "storage/duckdb/duckdb_lake.h"
+#include "storage/duckdb/duckdb_live_import.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_offload.h"   // offload_wait_timeout_ms
 #include "storage/duckdb/duckdb_progress.h"  // wait_for_applier
@@ -59,6 +61,7 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr const char *kExport = "duckdb_export";
+constexpr const char *kImport = "duckdb_import";
 constexpr const char *kManifestFile = "manifest.json";
 constexpr char kReaderPrivilege[] = "DUCKDB_HISTORY_READER";
 
@@ -791,7 +794,69 @@ char *export_main(UDF_INIT *initid, UDF_ARGS *args, char *,
   return const_cast<char *>(st->text.data());
 }
 
+// duckdb_import('{"dir": ...}') (DWL#14 14g-3): live rows into InnoDB.
+bool import_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  if (args->arg_count != 1 || args->args[0] == nullptr) {
+    snprintf(message, MYSQL_ERRMSG_SIZE,
+             "%s('{\"dir\": ...}'): one constant argument", kImport);
+    return true;
+  }
+  args->arg_type[0] = STRING_RESULT;
+  initid->maybe_null = false;
+  initid->const_item = false;
+  initid->max_length = 65535;
+  try {
+    initid->ptr = reinterpret_cast<char *>(new UdfState);
+  } catch (...) {
+    snprintf(message, MYSQL_ERRMSG_SIZE, "%s: out of memory", kImport);
+    return true;
+  }
+  return false;
+}
+
+char *import_main(UDF_INIT *initid, UDF_ARGS *args, char *,
+                  unsigned long *length, unsigned char *is_null,
+                  unsigned char *error) {
+  auto *st = reinterpret_cast<UdfState *>(initid->ptr);
+  if (!st->done) {
+    st->done = true;
+    THD *thd = current_thd;
+    std::string err;
+    std::vector<std::string> warnings, notes;
+    try {
+      st->failed =
+          run_live_import(thd, std::string(args->args[0], args->lengths[0]),
+                          &st->text, &warnings, &notes, &err);
+    } catch (const std::exception &e) {
+      st->failed = true;
+      err = std::string("internal error: ") + e.what();
+    } catch (...) {
+      st->failed = true;
+      err = "internal error";
+    }
+    for (const std::string &w : warnings)
+      push_warning_printf(thd, Sql_condition::SL_WARNING,
+                          ER_SECONDARY_ENGINE_PLUGIN,
+                          ER_THD(thd, ER_SECONDARY_ENGINE_PLUGIN), w.c_str());
+    for (const std::string &n : notes)
+      push_warning_printf(thd, Sql_condition::SL_NOTE,
+                          ER_SECONDARY_ENGINE_PLUGIN,
+                          ER_THD(thd, ER_SECONDARY_ENGINE_PLUGIN), n.c_str());
+    if (st->failed && !thd->is_error())
+      my_error(ER_UDF_ERROR, MYF(0), kImport, err.c_str());
+  }
+  if (st->failed) {
+    *error = 1;
+    *is_null = 1;
+    return nullptr;
+  }
+  *is_null = 0;
+  *length = st->text.size();
+  return const_cast<char *>(st->text.data());
+}
+
 bool registered_export = false;
+bool registered_import = false;
 
 }  // namespace
 
@@ -845,6 +910,12 @@ bool register_files_functions(SERVICE_TYPE(registry) * reg) {
                         export_init, export_deinit))
     return true;
   registered_export = true;
+  // export_deinit frees the state of either function.
+  if (udf->udf_register(kImport, STRING_RESULT,
+                        reinterpret_cast<Udf_func_any>(import_main),
+                        import_init, export_deinit))
+    return true;
+  registered_import = true;
   return false;
 }
 
@@ -854,6 +925,9 @@ void unregister_files_functions(SERVICE_TYPE(registry) * reg) {
   if (registered_export && udf.is_valid())
     udf->udf_unregister(kExport, &was_present);
   registered_export = false;
+  if (registered_import && udf.is_valid())
+    udf->udf_unregister(kImport, &was_present);
+  registered_import = false;
 }
 
 }  // namespace duckdb_se

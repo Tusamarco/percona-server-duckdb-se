@@ -1,6 +1,6 @@
 # Functions
 
-The plugin registers eleven loadable functions when it is loaded, and removes
+The plugin registers twelve loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
@@ -10,6 +10,7 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_backup_begin`](#duckdb_backup_begin) | string | Start an online backup: copy the DuckDB repository and hold the binary logs. |
 | [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup or CLONE: copy the binary log segment for the restore. |
 | [`duckdb_export`](#duckdb_export) | string | Write tables from their copies to Parquet, CSV or JSON files, at one point. |
+| [`duckdb_import`](#duckdb_import) | string | Insert the live rows of Parquet, CSV or JSON files into InnoDB tables. |
 | [`duckdb_history_count`](#duckdb_history_count) | integer | Count the rows a history DELETE or UPDATE would change. |
 | [`duckdb_history_delete`](#duckdb_history_delete) | string | Delete archived rows of a history table. |
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
@@ -234,6 +235,71 @@ Values are written as MySQL returns them, except:
   usable now ...`; `the structure of db.t is not recorded ...: reload it to
   export it`; `the binlog applier did not reach the binary log end ...`;
   `another export is running`.
+
+## duckdb_import
+
+```sql
+duckdb_import('{"dir": "<directory>"[, "tables": ["db.table", ...]]
+                [, "mode": "insert" | "missing" | "replace"]
+                [, "chunk_rows": <n>] [, "skip": {"db.table": <n>, ...}]}')
+```
+
+Inserts the live rows of a batch directory under
+[`duckdb_files_path`](variables.md#duckdb_files_path) (an export, or a
+[batch written by hand](../operations/import-export.md#import-manifest))
+into the InnoDB tables, as ordinary transactions: the binlog applier brings
+them to the copies, replication to the replicas. Guide:
+[Import live rows into InnoDB](../operations/import-export.md#live-import).
+
+- `dir`: the batch directory, relative to `duckdb_files_path`, with its
+  `manifest.json`.
+- `tables`: import only these tables of the batch, in this order (default:
+  every table, in manifest order). A table does not need a copy.
+- `mode`: `insert` (default) stops at a key that exists; `missing` leaves
+  the rows whose key exists alone (`INSERT ... ON DUPLICATE KEY UPDATE` that
+  changes nothing); `replace` gives them the file's values.
+- `chunk_rows`: rows per transaction, 1 to 1000000 (default 10000).
+- `skip`: per table, the number of live rows of its file not imported (the
+  first ones, in file order): to resume after a stop.
+
+Every file is checked before the first row is written, as in
+[`duckdb_history_import`](#duckdb_history_import): every value against its
+MySQL column, keys twice in a file, `sha256` and `rows` of the manifest,
+the file's columns against the table's (missing or extra columns are
+refused). The rows are then inserted table by table, in file order, in
+multi-row `INSERT` statements, one transaction per chunk, with the
+caller's account and roles, `sql_mode`
+`STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO`, `time_zone = '+00:00'` and the
+caller's `foreign_key_checks`. Generated columns are left to InnoDB. Rows
+with an archive time are counted, not imported. A chunk that fails is
+rolled back and the import stops: the chunks before it stay committed, and
+the error gives the call that resumes. `KILL` is acted on between chunks.
+
+```sql
+SELECT duckdb_import('{"dir": "2026-12-24"}');
+-- shop.orders: 48210 live rows inserted, 1520 archived rows in the file
+--   not imported (duckdb_history_import); shop.customers: 433 live rows inserted
+```
+
+- **Result**: per table, `<db.t>: <n> live rows inserted`, then, when not
+  zero, `<n> already there (key exists)` (mode `missing`), `<n> skipped
+  ("skip")` and `<n> archived rows in the file not imported
+  (duckdb_history_import)`; mode `replace` says `<n> live rows written (new
+  or replaced)`. Tables are separated by `; `. Notes for generated columns.
+- **Privileges**: `FILE`; on every table `INSERT`, and `UPDATE` for modes
+  `missing` and `replace`.
+- **Errors**: those of `duckdb_history_import` for the batch and its
+  values (`... row(s) of the batch cannot be imported exactly (see SHOW
+  WARNINGS ...)`, `the columns of <file> are not the columns of <db.t> (see
+  SHOW WARNINGS)`); `<db.t>: <n> of <n> live rows imported; the next chunk
+  failed, nothing of it written: <error>`, followed by `To resume: SELECT
+  duckdb_import(...)` or, when nothing was written, `nothing imported`;
+  `"skip" for <db.t> is <n>, the file has <n> live rows`; `"skip" names
+  <db.t>, which is not a table of this import`; `chunk_rows is a number of
+  rows from 1 to 1000000`; `gtid_next must be AUTOMATIC: each chunk is a
+  transaction with its own GTID`; `sql_log_bin = 0: the rows of <db.t>
+  would not be written to the binary log, and its DuckDB copy follows the
+  binary log ...`.
 
 ## History maintenance functions
 

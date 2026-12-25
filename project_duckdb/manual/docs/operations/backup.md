@@ -438,7 +438,7 @@ restore. A server where the file is missing stops its applier: see
   can be written to files with
   [`duckdb_export`](import-export.md#export) (scope FULL) and put back into
   the copy with [`duckdb_history_import`](import-export.md#history-import);
-  the live rows' import through InnoDB is being built.
+  the live rows into InnoDB with [`duckdb_import`](import-export.md#live-import).
 
 They are planned in DWL#14. Until then, a new replica with history tables is
 built from an online backup or with CLONE, with the procedures above.

@@ -21,6 +21,7 @@
 
 class THD;
 class Security_context;
+class Srv_session;
 
 namespace duckdb_se {
 
@@ -66,6 +67,35 @@ void session_thread_end(bool attached);
 bool run_statements_as(const std::vector<std::string> &setup,
                        const std::string &query, const Security_context *as,
                        std::string *err, unsigned *sql_errno);
+
+/**
+  A session that runs statements as a client account (the live import,
+  DWL#14 14g-3, writes InnoDB rows through it). The setup statements run
+  first with the internal privileges (session variables the caller chose,
+  such as its sql_log_bin); then the session takes the client's security
+  context with its active roles, so MySQL checks every later statement
+  against that account. It is never marked internal: read_only and
+  super_read_only apply to it as to the client. Opened and used on the
+  client's own thread, which waits. Closed by the destructor.
+*/
+class ClientSession {
+ public:
+  ClientSession() = default;
+  ClientSession(const ClientSession &) = delete;
+  ClientSession &operator=(const ClientSession &) = delete;
+  ~ClientSession() { close(); }
+
+  /* true on error (*err, *sql_errno). */
+  bool open(const Security_context *as, const std::vector<std::string> &setup,
+            std::string *err, unsigned *sql_errno);
+  /* One statement; *affected gets its affected rows. true on error. */
+  bool run(const std::string &sql, unsigned long long *affected,
+           std::string *err, unsigned *sql_errno);
+  void close();
+
+ private:
+  Srv_session *session_{nullptr};
+};
 
 bool run_internal_statements(const std::vector<std::string> &statements,
                              std::string *err, unsigned *sql_errno,

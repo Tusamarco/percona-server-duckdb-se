@@ -2139,14 +2139,25 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Import archived rows into a history copy">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#live-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Import live rows into InnoDB
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Import live rows into InnoDB">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#import-manifest" class="md-nav__link">
+  <a href="#provision" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A batch written by hand
+        Provision a server from an export
       
     </span>
   </a>
@@ -2155,6 +2166,17 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#import-manifest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A batch written by hand
+      
+    </span>
+  </a>
   
 </li>
       
@@ -2464,14 +2486,25 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Import archived rows into a history copy">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#live-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Import live rows into InnoDB
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Import live rows into InnoDB">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#import-manifest" class="md-nav__link">
+  <a href="#provision" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A batch written by hand
+        Provision a server from an export
       
     </span>
   </a>
@@ -2480,6 +2513,17 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#import-manifest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A batch written by hand
+      
+    </span>
+  </a>
   
 </li>
       
@@ -2508,8 +2552,8 @@
 <h1 id="import-and-export">Import and export<a class="headerlink" href="#import-and-export" title="Permanent link">&para;</a></h1>
 <p>The copies can be written to Parquet, CSV or JSON files, for other tools or
 another system, and archived rows can be imported from such files straight
-into a history copy. Importing live rows through InnoDB is being built
-(DWL#14 14g-3) and is not available yet.</p>
+into a history copy. Live rows are imported into InnoDB, from where the
+binlog applier brings them to the copies and replication to the replicas.</p>
 <h2 id="files-path">The files directory<a class="headerlink" href="#files-path" title="Permanent link">&para;</a></h2>
 <p>DuckDB reads and writes files only in the repository directory, the spill
 directory, <a href="../../reference/variables/#duckdb_restore_path"><code>duckdb_restore_path</code></a>
@@ -2643,8 +2687,73 @@ its own <code>duckdb_files_path</code> (a server without the file stops its appl
 <li><strong>One transaction.</strong> Locally the whole batch goes in one DuckDB
   transaction; replicated, each table is its own request.</li>
 </ul>
-<h3 id="import-manifest">A batch written by hand<a class="headerlink" href="#import-manifest" title="Permanent link">&para;</a></h3>
-<p>A batch from another system needs only a manifest and the files:</p>
+<h2 id="live-import">Import live rows into InnoDB<a class="headerlink" href="#live-import" title="Permanent link">&para;</a></h2>
+<p><a href="../../reference/functions/#duckdb_import"><code>duckdb_import</code></a> reads a batch
+directory under <code>duckdb_files_path</code> and inserts its live rows into the
+InnoDB tables, as ordinary transactions: the binlog applier brings them to
+the copies, replication to the replicas, triggers fire and foreign keys are
+checked. A table of the batch does not need a copy.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_import</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24"}'</span><span class="p">);</span>
+<span class="c1">-- shop.orders: 48210 live rows inserted, 1520 archived rows in the file</span>
+<span class="c1">--   not imported (duckdb_history_import); shop.customers: 433 live rows inserted</span>
+</code></pre></div>
+<ul>
+<li><strong>Checked first, as the history import.</strong> Every value of every file is
+  checked against its MySQL column before the first row is written; one
+  value MySQL would round, truncate, convert or refuse, and nothing is
+  imported, with the rows and their reasons in <code>SHOW WARNINGS</code>. So it is
+  for a primary key twice in a file, a file whose <code>sha256</code> or <code>rows</code> are
+  not the manifest's, and the empty <code>ENUM</code> value (strict mode refuses it).</li>
+<li><strong>The table as it is now.</strong> The file's columns must be the table's, in
+  any order and case: a column missing from the file, or one the table does
+  not have, is refused and listed in <code>SHOW WARNINGS</code>. Generated columns are
+  computed by InnoDB: their values in the file are not used (a note says
+  so). An <code>AUTO_INCREMENT</code> value of 0 is kept.</li>
+<li><strong>Live rows only.</strong> Rows with an archive time are counted, not imported:
+  they go into the history copy with
+  <a href="#history-import"><code>duckdb_history_import</code></a>.</li>
+<li><strong>Modes.</strong> <code>"insert"</code> (the default) stops at a primary or unique key that
+  exists; <code>"missing"</code> leaves the rows whose key exists alone and inserts
+  the others; <code>"replace"</code> gives the rows whose key exists the file's
+  values.</li>
+<li><strong>In chunks.</strong> The rows go in the order of the manifest (or of
+  <code>"tables"</code>) and of each file, in transactions of <code>"chunk_rows"</code> rows
+  (default 10000). A chunk that fails (a duplicate key, a foreign key, a
+  lock wait timeout, <code>KILL</code>) is rolled back and the import stops; the
+  chunks before it stay committed, and the error gives the call that
+  resumes after them:</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_import</span><span class="p">(</span><span class="s1">'{"dir": "k", "chunk_rows": 2}'</span><span class="p">);</span>
+<span class="c1">-- ERROR: duckdb_import UDF failed; test.k: 4 of 9 live rows imported; the next</span>
+<span class="c1">--   chunk failed, nothing of it written: Duplicate entry '6' for key</span>
+<span class="c1">--   'k.PRIMARY' (error 1062). To resume: SELECT duckdb_import('{"dir": "k",</span>
+<span class="c1">--   "tables": ["test.k"], "skip": {"test.k": 4}, "chunk_rows": 2}')</span>
+</code></pre></div>
+<ul>
+<li><strong>As the caller.</strong> The rows are written with the caller's account and
+  roles: <code>INSERT</code> on every table (and <code>UPDATE</code> for modes <code>missing</code> and
+  <code>replace</code>), <code>read_only</code> and <code>super_read_only</code> apply, and the caller's
+  <code>foreign_key_checks</code> is kept. With foreign keys, the manifest lists the
+  parent tables first, or the import runs with <code>foreign_key_checks = 0</code>.</li>
+<li><strong>The binary log.</strong> Each chunk is a transaction with its own GTID
+  (<code>gtid_next</code> must be <code>AUTOMATIC</code>). With <code>sql_log_bin = 0</code> only tables
+  without a copy can be imported: a copy follows the binary log, and would
+  differ from InnoDB.</li>
+</ul>
+<h3 id="provision">Provision a server from an export<a class="headerlink" href="#provision" title="Permanent link">&para;</a></h3>
+<p>A new server with the same schema gets the archived rows and the live rows
+of a FULL export, in that order:</p>
+<div class="highlight"><pre><span></span><code><span class="c1">-- the tables created, with their copies loaded (empty)</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_import</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24"}'</span><span class="p">);</span><span class="w">   </span><span class="c1">-- archived rows, into the copies</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_import</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24"}'</span><span class="p">);</span><span class="w">           </span><span class="c1">-- live rows, into InnoDB</span>
+</code></pre></div>
+<p>The two imports write to different places: the archived rows go straight
+into the copies of this server (with <code>"replicate": true</code>, of every server),
+the live rows into InnoDB and the binary log, and from there to the copies
+and the replicas.</p>
+<h2 id="import-manifest">A batch written by hand<a class="headerlink" href="#import-manifest" title="Permanent link">&para;</a></h2>
+<p>A batch from another system needs only a manifest and the files, for both
+imports:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"csv"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"csv"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"delimiter"</span><span class="p">:</span><span class="w"> </span><span class="s2">","</span><span class="p">,</span><span class="w"> </span><span class="nt">"quote"</span><span class="p">:</span><span class="w"> </span><span class="s2">"\""</span><span class="p">},</span>
@@ -2660,7 +2769,8 @@ its own <code>duckdb_files_path</code> (a server without the file stops its appl
   else the file's extension; <code>"rows"</code> and <code>"sha256"</code> are checked when
   given.</li>
 <li><code>"archived_at"</code> (UTC) is the archive time of every row of a file without
-  an <code>__archived_at</code> column.</li>
+  an <code>__archived_at</code> column (history import only; without it the rows are
+  live rows).</li>
 <li>CSV files have a header; an unquoted empty field is NULL and <code>""</code> is an
   empty string. JSON files have one object per line.</li>
 </ul>
