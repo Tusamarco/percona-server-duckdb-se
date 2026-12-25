@@ -2130,6 +2130,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#history-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Import archived rows into a history copy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Import archived rows into a history copy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#import-manifest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A batch written by hand
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2427,6 +2455,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#history-import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Import archived rows into a history copy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Import archived rows into a history copy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#import-manifest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A batch written by hand
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2451,22 +2507,23 @@
 
 <h1 id="import-and-export">Import and export<a class="headerlink" href="#import-and-export" title="Permanent link">&para;</a></h1>
 <p>The copies can be written to Parquet, CSV or JSON files, for other tools or
-another system. Importing files back (live rows through InnoDB, archived rows
-straight into a history copy) is being built (DWL#14 14g) and is not
-available yet.</p>
+another system, and archived rows can be imported from such files straight
+into a history copy. Importing live rows through InnoDB is being built
+(DWL#14 14g-3) and is not available yet.</p>
 <h2 id="files-path">The files directory<a class="headerlink" href="#files-path" title="Permanent link">&para;</a></h2>
 <p>DuckDB reads and writes files only in the repository directory, the spill
 directory, <a href="../../reference/variables/#duckdb_restore_path"><code>duckdb_restore_path</code></a>
 and <a href="../../reference/variables/#duckdb_files_path"><code>duckdb_files_path</code></a>. Exports
-go to the last one, set in the configuration (read only: a restart applies
+go to the last one, and imports read from it, set in the configuration (read only: a restart applies
 it):</p>
 <div class="highlight"><pre><span></span><code><span class="k">[mysqld]</span>
 <span class="na">loose-duckdb_files_path</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">/data/duckdb-files</span>
 </code></pre></div>
 <p>It must be apart from the datadir, the repository directory and the spill
 directory: DuckDB writes there, and must never overwrite the repository. As
-for <code>SELECT ... INTO OUTFILE</code>, an export needs the <code>FILE</code> privilege, and the
-files belong to the user mysqld runs as.</p>
+for <code>SELECT ... INTO OUTFILE</code> and <code>LOAD DATA INFILE</code>, an export or an import
+needs the <code>FILE</code> privilege, and the files belong to the user mysqld runs
+as.</p>
 <h2 id="export">Export a batch of tables<a class="headerlink" href="#export" title="Permanent link">&para;</a></h2>
 <p><a href="../../reference/functions/#duckdb_export"><code>duckdb_export</code></a> writes the tables
 listed, read from their copies, into a new directory:</p>
@@ -2550,6 +2607,69 @@ the table names, with characters other than letters, digits, <code>_</code>, <co
 reader must keep them apart; with DuckDB:
 <code>read_csv('t.csv', allow_quoted_nulls = false)</code>.</p>
 <p>Rows pending an undoable <code>duckdb_history_delete</code> are not written.</p>
+<h2 id="history-import">Import archived rows into a history copy<a class="headerlink" href="#history-import" title="Permanent link">&para;</a></h2>
+<p><a href="../../reference/functions/#duckdb_history_import"><code>duckdb_history_import</code></a>
+reads a batch directory under <code>duckdb_files_path</code> and puts its archived rows
+into the history copies: for example the archived rows of a FULL export
+taken on another server, or before the history was deleted.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_import</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24"}'</span><span class="p">);</span>
+<span class="c1">-- shop.orders: request 14, 1520 archived rows imported, 0 already present, 0 different,</span>
+<span class="c1">--   48210 live rows in the file not imported (they go through InnoDB),</span>
+<span class="c1">--   undo for 7 day(s): SELECT duckdb_history_undo(14)</span>
+</code></pre></div>
+<p>It follows the rules of the
+<a href="../backup/#history-restore">history restore</a>: rows are matched on the
+primary key and the archive time; missing rows are added, rows present with
+the same values are left alone, rows that differ are listed in <code>SHOW
+WARNINGS</code> (or replaced with <code>"mode": "replace"</code>); <code>"archived_from"</code> and
+<code>"archived_to"</code> limit the archive times; <code>duckdb_history_check_only</code> only
+counts; the request can be undone within the table's <code>history_undo_days</code>;
+<code>"replicate": true</code> applies it on every server, each reading the batch from
+its own <code>duckdb_files_path</code> (a server without the file stops its applier:
+<a href="../troubleshooting/#restore-file-missing">Troubleshooting</a>).</p>
+<ul>
+<li><strong>Nothing that MySQL would not keep.</strong> Before anything is written, every
+  value of every file is checked against its MySQL column: one value MySQL
+  would round, truncate, convert or refuse, and the whole batch is refused,
+  with the rows and their reasons in <code>SHOW WARNINGS</code> (the first 10 per
+  table). So it is when a primary key and archive time appear twice in a
+  file, or when a file's <code>sha256</code> or <code>rows</code> are not the manifest's.</li>
+<li><strong>Archived rows only.</strong> Rows without an archive time are live rows: they
+  are counted, not imported. They go into InnoDB.</li>
+<li><strong>The table as it is now.</strong> The file's columns must be the copy's (names,
+  in any order and case, plus <code>__archived_at</code>); the manifest's column types,
+  when given, are compared with the table's and differences are warned
+  about. Tables with generated or geometry columns are refused.</li>
+<li><strong>One transaction.</strong> Locally the whole batch goes in one DuckDB
+  transaction; replicated, each table is its own request.</li>
+</ul>
+<h3 id="import-manifest">A batch written by hand<a class="headerlink" href="#import-manifest" title="Permanent link">&para;</a></h3>
+<p>A batch from another system needs only a manifest and the files:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"csv"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"csv"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"delimiter"</span><span class="p">:</span><span class="w"> </span><span class="s2">","</span><span class="p">,</span><span class="w"> </span><span class="nt">"quote"</span><span class="p">:</span><span class="w"> </span><span class="s2">"\""</span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"tables"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="nt">"table"</span><span class="p">:</span><span class="w"> </span><span class="s2">"shop.orders"</span><span class="p">,</span><span class="w"> </span><span class="nt">"file"</span><span class="p">:</span><span class="w"> </span><span class="s2">"orders.csv"</span><span class="p">,</span><span class="w"> </span><span class="nt">"rows"</span><span class="p">:</span><span class="w"> </span><span class="mi">1520</span><span class="p">,</span>
+<span class="w">     </span><span class="nt">"archived_at"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2010-06-30 12:00:00"</span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><code>"table"</code> (required) and <code>"file"</code> (a name in the batch directory) per
+  table; <code>"format"</code> (<code>parquet</code>, <code>csv</code>, <code>json</code>) for the batch or per table,
+  else the file's extension; <code>"rows"</code> and <code>"sha256"</code> are checked when
+  given.</li>
+<li><code>"archived_at"</code> (UTC) is the archive time of every row of a file without
+  an <code>__archived_at</code> column.</li>
+<li>CSV files have a header; an unquoted empty field is NULL and <code>""</code> is an
+  empty string. JSON files have one object per line.</li>
+</ul>
+<p>Values are read as the <a href="#values">export writes them</a>: <code>TIMESTAMP</code> and
+<code>__archived_at</code> in UTC (text without an offset is UTC; an offset is
+converted), <code>TIME</code> as MySQL's text, <code>ENUM</code> and <code>SET</code> as text, bytes as
+DuckDB's text for bytes (<code>\x00\xFF</code>) in CSV and JSON. JSON values are
+kept as MySQL prints them (<code>{"b":1,"a":[1, 2.50]}</code> becomes
+<code>{"a": [1, 2.5], "b": 1}</code>).</p>
 
 
 

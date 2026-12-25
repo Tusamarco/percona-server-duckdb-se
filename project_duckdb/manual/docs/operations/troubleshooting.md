@@ -242,7 +242,7 @@ The repoint forgets every load position (all of them name the other log).
 History copies cannot be rebuilt this way: their archived rows exist only
 in the copies of the server they came from.
 
-### A replicated restore cannot read its backup {#restore-file-missing}
+### A replicated restore or import cannot read its file {#restore-file-missing}
 
 A replicated `duckdb_history_restore` (see
 [Backup and restore](backup.md#history-restore)) is applied by every
@@ -253,16 +253,23 @@ server" (or "duckdb_restore_path is not set on this server", or "cannot
 open ... as a DuckDB repository"). It stops instead of skipping because
 the restore must be applied in binary log order, as on the source.
 
-We make the file readable at that path (mount the backup volume), then
-restart the applier; it applies the restore and goes on:
+A replicated `duckdb_history_import`
+([Import and export](import-export.md#history-import)) stops the applier
+the same way when a file of the batch is not under the server's own
+`duckdb_files_path` ("history import of db.t: .../db.t.parquet is not a
+file on this server", or "duckdb_files_path is not set on this server").
+
+We make the file readable at that path (mount the backup volume, or put
+the batch there), then restart the applier; it applies the request and goes
+on:
 
 ```sql
 SET GLOBAL duckdb_enable = OFF;
 SET GLOBAL duckdb_enable = ON;
 ```
 
-`duckdb_restore_path` is read only: when it is not set, we set it in the
-configuration and restart the server.
+`duckdb_restore_path` and `duckdb_files_path` are read only: when one is
+not set, we set it in the configuration and restart the server.
 
 ## A query does not run in DuckDB {#not-offloaded}
 

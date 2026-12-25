@@ -40,6 +40,7 @@ MYSQL_ADD_PLUGIN(duckdb
   duckdb_ddl.cc
   duckdb_executor.cc
   duckdb_files.cc
+  duckdb_history_import.cc
   duckdb_guard.cc
   duckdb_history_requests.cc
   duckdb_i_s.cc

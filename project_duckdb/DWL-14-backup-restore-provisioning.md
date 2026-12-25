@@ -271,6 +271,31 @@ day), CSV NULL unquoted and empty string `""` (read back with
 `allow_quoted_nulls = false`), rows pending an undoable delete left out.
 MTR `export`; manual page Import and export.
 
+14g-2 done 2026-12-24: `duckdb_history_import('{"dir", "tables", "mode",
+"archived_from", "archived_to", "replicate"}')` reads a batch (manifest,
+Parquet / CSV / JSON files) under `duckdb_files_path` and puts its archived
+rows into the history copies with the restore's rules (missing added,
+present left, different reported or replaced, pending left, check only,
+undo, KIND `IMPORT`). Each file is staged in a DuckDB temporary table that
+converts every value and checks it against its MySQL column (DECIMAL and
+integers exact, FLOAT / DOUBLE finite and in (M,D), YEAR, BIT, TIME up to
+838 hours, DATE / DATETIME / TIMESTAMP ranges in UTC and fractional digits,
+ENUM / SET values, JSON valid, CHAR trailing spaces, string length and
+character set conversion through MySQL's code, bytes, NOT NULL), computes
+the hidden weight and ENUM / SET columns, and finds duplicates of primary
+key and archive time; JSON values are normalized with MySQL's code. One bad
+value, a duplicate, or a file whose sha256 / rows differ from the manifest
+refuses the batch (first 10 rows per table in SHOW WARNINGS). Live rows of
+the files are counted, not imported (14g-3). Locally one DuckDB
+transaction for the batch; replicated, one request per table (one request
+row per binary log transaction, for exactly-once after a crash), each
+server staging the same file from its own `duckdb_files_path` and checking
+the source's counts; a missing file stops the applier. Refused: generated
+and geometry columns, a copy structure older than the table. Limits: the
+distinct JSON values of a file are held in memory while normalized; a
+replicated batch is not atomic across tables. MTR `history_import`,
+`history_import_rpl`; manual pages Import and export, Functions.
+
 **14h. Logical backup and restore of history tables (requirement 8,
 mydumper / myloader), added 2026-12-22.** After 14b, built on 14g's
 export and history import. To design:

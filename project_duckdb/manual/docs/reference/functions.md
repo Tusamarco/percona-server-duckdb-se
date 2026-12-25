@@ -1,6 +1,6 @@
 # Functions
 
-The plugin registers ten loadable functions when it is loaded, and removes
+The plugin registers eleven loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
@@ -16,6 +16,7 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_history_undo`](#duckdb_history_undo) | string | Undo a history request within its undo window. |
 | [`duckdb_history_undo_purge`](#duckdb_history_undo_purge) | string | Make a history request final now. |
 | [`duckdb_history_restore`](#duckdb_history_restore) | string | Bring back archived rows of one table from a backup copy of the repository. |
+| [`duckdb_history_import`](#duckdb_history_import) | string | Put archived rows from Parquet, CSV or JSON files into history copies. |
 
 Common rules:
 
@@ -286,6 +287,7 @@ applier's lock in one DuckDB transaction with its record in
 | `duckdb_history_update` | `DUCKDB_HISTORY_ADMIN` and `UPDATE` on the table |
 | `duckdb_history_undo`, `duckdb_history_undo_purge` | `DUCKDB_HISTORY_ADMIN` |
 | `duckdb_history_restore` | `DUCKDB_HISTORY_ADMIN` and `INSERT` on the table (`INSERT` and `UPDATE` with mode `replace`, `SELECT` with `duckdb_history_check_only`) |
+| `duckdb_history_import` | `FILE`, `DUCKDB_HISTORY_ADMIN` and, on every table of the batch, the privileges of `duckdb_history_restore` |
 
 The WHERE and the values also need what the same SELECT would need. See
 [Privileges](privileges.md#duckdb_history_admin).
@@ -408,7 +410,8 @@ Undoes a request made on this server, within its undo window.
   `DUCKDB_HISTORY_REQUESTS`).
 - **Result**: `request <id> undone: <n> rows restored`; for a
   [restore](#duckdb_history_restore), `request <id> undone: <n> restored
-  rows removed, <n> replaced rows given their values back`.
+  rows removed, <n> replaced rows given their values back`; for an
+  [import](#duckdb_history_import), `... <n> imported rows removed, ...`.
 - **Errors**: no such request on this server; a request that is not `done`
   (already undone or final); a request without undo (its table has no
   `history_undo_days`, the session had `duckdb_history_undo = OFF`, or it
@@ -425,12 +428,12 @@ duckdb_history_undo_purge(request_id)
 ```
 
 Makes a pending request final now: the marked rows are deleted (DELETE) or
-the old values dropped (UPDATE, RESTORE: the restored rows stay). Without it, the binlog applier makes a
+the old values dropped (UPDATE, RESTORE, IMPORT: the added rows stay). Without it, the binlog applier makes a
 request final when its window ends, when the applier is idle, about once an
 hour.
 
 - **Result**: `request <id> is final: <n> marked rows deleted` or `... <n>
-  before-image rows dropped` or `... <n> undo rows dropped` (RESTORE).
+  before-image rows dropped` or `... <n> undo rows dropped` (RESTORE, IMPORT).
 - **Errors**: as for `duckdb_history_undo`, except the window check.
 
 ### duckdb_history_restore
@@ -520,6 +523,73 @@ SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duck
   mode refused without the binary log, with `sql_log_bin = 0` or on a
   read-only server; `the replicated restore was not applied on this server
   (failed: ...)`).
+
+### duckdb_history_import
+
+```sql
+duckdb_history_import('{"dir": "<directory>"[, "tables": ["db.table", ...]]
+                       [, "mode": "missing" | "replace"]
+                       [, "archived_from": "<time>"] [, "archived_to": "<time>"]
+                       [, "replicate": true | false]}')
+```
+
+Puts the archived rows of a batch of files (a directory with a
+`manifest.json`, as [`duckdb_export`](#duckdb_export) writes it with scope
+FULL, or written by hand) straight into the history copies, with the rules
+of [`duckdb_history_restore`](#duckdb_history_restore). The procedure and
+the manifest are in
+[Import and export](../operations/import-export.md#history-import).
+
+- `"dir"`: the batch directory, relative to
+  [`duckdb_files_path`](variables.md#duckdb_files_path). Without `..`, not
+  absolute.
+- `"tables"`: only these tables of the manifest (default: all of them).
+- `"mode"`, `"archived_from"`, `"archived_to"`, `"replicate"`: as for
+  `duckdb_history_restore`.
+
+Every value is checked against the MySQL column before anything is written:
+a value MySQL would round, truncate, convert or refuse (a DECIMAL with more
+digits, a string longer than the column or with a character the column's
+character set does not have, a date out of range, a TIME beyond 838 hours,
+an ENUM or SET value not in the list, invalid JSON, a NULL in a NOT NULL
+column, ...) refuses the whole batch, with the first 10 rows per table and
+their reasons in `SHOW WARNINGS`. So are a primary key and archive time
+twice in a file, and a file whose `sha256` or `rows` differ from the
+manifest's. JSON values are kept as MySQL prints them; the hidden weight,
+ENUM and SET columns of the copy are computed as a load computes them.
+
+Live rows of the file (no archive time) are not imported: they are counted
+in the result; they belong in InnoDB. Each table is recorded in
+[`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests)
+with `KIND = 'IMPORT'` and can be undone like a restore. Locally the whole
+batch is one DuckDB transaction. In replicated mode each table is its own
+request in the binary log, and every server's applier reads the same file
+under its own `duckdb_files_path`, checks it again and must find the
+source's counts (as for a replicated restore).
+
+```sql
+SELECT duckdb_history_import('{"dir": "2026-12-24"}');
+-- shop.orders: request 14, 1520 archived rows imported, 0 already present, 0 different,
+--   48210 live rows in the file not imported (they go through InnoDB),
+--   undo for 7 day(s): SELECT duckdb_history_undo(14)
+```
+
+- **Result**: per table, joined by `; `: `db.t: request <id>, <n> archived
+  rows imported, <n> already present, <n> different` (with `(replaced)`,
+  `<n> pending a delete`, `<n> live rows in the file not imported` when
+  there are some), then the undo window; ` (replicated)` at the end; with
+  check only, `check only: db.t: <n> archived rows would be imported, ...`.
+- **Errors**: `duckdb_files_path is not set ...`; `"dir" must be a path
+  relative to duckdb_files_path ...`; `... is not a file: a batch directory
+  holds a manifest.json`; `... is not a manifest`; `db.t is not in the
+  batch's manifest`; `... does not keep history`; `column ... is
+  generated`; `geometry columns cannot be imported yet ...`;
+  `the columns of ... are not the columns of db.t's copy (see SHOW
+  WARNINGS)`; `... has no __archived_at column and the manifest gives no
+  "archived_at"`; `<n> row(s) of the batch cannot be imported exactly (see
+  SHOW WARNINGS ...); nothing imported`; `<n> file(s) of the batch are not
+  the files of the manifest ...`; the options and the replicated mode as for
+  `duckdb_history_restore`.
 
 ### Counters
 

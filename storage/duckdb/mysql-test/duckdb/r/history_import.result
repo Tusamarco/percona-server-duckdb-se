@@ -1,0 +1,299 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+SET SESSION time_zone = '+05:00';
+CREATE TABLE h (id INT PRIMARY KEY, amount DECIMAL(10,2), s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+e ENUM('x', 'y', 'z'), st SET('a', 'b', 'c'), t TIME(3), ts TIMESTAMP(6) NULL, d DATETIME,
+j JSON, b VARBINARY(8), ch CHAR(5), y YEAR, bt BIT(4), f FLOAT,
+l1 VARCHAR(5) CHARACTER SET latin1)
+SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h VALUES
+(1, 1.50, 'One', 'x', 'c,a', '-838:59:59.000', '2026-12-24 15:00:00.123456', '2026-12-24 10:00:00',
+'{"b": 1, "a": [1, 2]}', 0x07FF5C, 'ab', 2024, b'1010', 1.1, 'café'),
+(2, 2.00, '', 'y', '', '12:34:56.500', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+(3, 3.25, NULL, 'z', 'b', '00:00:01', '2026-06-01 05:00:00', '2020-01-01 00:00:00', '[1, "x"]', 0x41,
+'z', 1901, b'0001', -2.5, 'x'),
+(4, 4.00, 'Four', 'x', 'a', '100:00:00', '2026-01-01 05:00:00', NULL, NULL, NULL, NULL, NULL, NULL,
+NULL, NULL);
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE c (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO c VALUES (1, 1);
+ALTER TABLE c SECONDARY_LOAD;
+# rows 1, 3 and 4 archived
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (1, 3, 4);
+SET gtid_next = 'AUTOMATIC';
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
+1	1.50	One	x	a,c	-838:59:59.000	2026-12-24 15:00:00.123456	2026-12-24 10:00:00	{"a": [1, 2], "b": 1}	�\	ab	2024	10	1.1	café
+2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+3	3.25	NULL	z	b	00:00:01.000	2026-06-01 05:00:00.000000	2020-01-01 00:00:00	[1, "x"]	A	z	1901	1	-2.5	x
+4	4.00	Four	x	a	100:00:00.000	2026-01-01 05:00:00.000000	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
+id
+1
+3
+SELECT duckdb_export('{"dir": "p", "tables": ["test.h"], "scope": "FULL"}') AS result;
+result
+exported 1 table(s), 4 rows (parquet, scope FULL) to p: manifest.json
+SELECT duckdb_export('{"dir": "c", "tables": ["test.h"], "scope": "FULL", "format": "csv"}') AS result;
+result
+exported 1 table(s), 4 rows (csv, scope FULL) to c: manifest.json
+SELECT duckdb_export('{"dir": "j", "tables": ["test.h"], "scope": "FULL", "format": "json"}') AS result;
+result
+exported 1 table(s), 4 rows (json, scope FULL) to j: manifest.json
+# Check only: each format gives back the copy's rows exactly
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_import('{"dir": "p"}') AS result;
+result
+check only: test.h: 0 archived rows would be imported, 3 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB)
+SELECT duckdb_history_import('{"dir": "c"}') AS result;
+result
+check only: test.h: 0 archived rows would be imported, 3 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB)
+SELECT duckdb_history_import('{"dir": "j"}') AS result;
+result
+check only: test.h: 0 archived rows would be imported, 3 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB)
+SET SESSION duckdb_history_check_only = OFF;
+# The archived rows deleted (no undo), imported back from CSV
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id IN (1, 3, 4)', FALSE) AS result;
+result
+request <n>: 3 rows deleted; undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
+2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+SELECT duckdb_history_import('{"dir": "c"}') AS result;
+result
+test.h: request <n>, 3 archived rows imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
+1	1.50	One	x	a,c	-838:59:59.000	2026-12-24 15:00:00.123456	2026-12-24 10:00:00	{"a": [1, 2], "b": 1}	�\	ab	2024	10	1.1	café
+2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+3	3.25	NULL	z	b	00:00:01.000	2026-06-01 05:00:00.000000	2020-01-01 00:00:00	[1, "x"]	A	z	1901	1	-2.5	x
+4	4.00	Four	x	a	100:00:00.000	2026-01-01 05:00:00.000000	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
+id
+1
+3
+# undo, then from JSON, then Parquet finds them present
+result
+request <n> undone: 3 imported rows removed, 0 replaced rows given their values back
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM h;
+COUNT(*)
+1
+SELECT duckdb_history_import('{"dir": "j"}') AS result;
+result
+test.h: request <n>, 3 archived rows imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
+1	1.50	One	x	a,c	-838:59:59.000	2026-12-24 15:00:00.123456	2026-12-24 10:00:00	{"a": [1, 2], "b": 1}	�\	ab	2024	10	1.1	café
+2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+3	3.25	NULL	z	b	00:00:01.000	2026-06-01 05:00:00.000000	2020-01-01 00:00:00	[1, "x"]	A	z	1901	1	-2.5	x
+4	4.00	Four	x	a	100:00:00.000	2026-01-01 05:00:00.000000	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
+id
+1
+3
+SELECT duckdb_history_import('{"dir": "p"}') AS result;
+result
+test.h: request <n>, 0 archived rows imported, 3 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB)
+# A row changed in the copy: reported, then replaced, then undone
+SELECT duckdb_history_update('UPDATE h SET amount = 9.99 WHERE id = 3', FALSE) AS result;
+result
+request <n>: 1 rows updated; undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT duckdb_history_import('{"dir": "p"}') AS result;
+result
+test.h: request <n>, 0 archived rows imported, 2 already present, 1 different, 1 live rows in the file not imported (they go through InnoDB); see SHOW WARNINGS, mode "replace" replaces the different rows
+Warnings:
+Warning	3877	test.h, different in the copy: id = 3, archived at <time>
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.h, different in the copy: id = 3, archived at <time>
+SELECT duckdb_history_import('{"dir": "p", "mode": "replace"}') AS result;
+result
+test.h: request <n>, 0 archived rows imported, 2 already present, 1 different (replaced), 1 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>)
+Warnings:
+Warning	3877	test.h, replaced in the copy: id = 3, archived at <time>
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.h, replaced in the copy: id = 3, archived at <time>
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+id	amount
+3	3.25
+result
+request <n> undone: 0 imported rows removed, 1 replaced rows given their values back
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+id	amount
+3	9.99
+# An archive time range: only the rows archived in it
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id IN (1, 3, 4)', FALSE) AS result;
+result
+request <n>: 3 rows deleted; undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_import('{"dir": "p", "archived_to": "2000-01-01 00:00:00"}') AS result;
+result
+check only: test.h: 0 archived rows would be imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB)
+SELECT duckdb_history_import('{"dir": "p", "archived_from": "2000-01-01 00:00:00"}') AS result;
+result
+check only: test.h: 3 archived rows would be imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB)
+SET SESSION duckdb_history_check_only = OFF;
+# A hand-written JSON file with a fixed archive time
+SELECT duckdb_history_import('{"dir": "hand"}') AS result;
+result
+test.h: request <n>, 2 archived rows imported, 0 already present, 0 different, undo for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, e + 0 AS en, st + 0 AS sn, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h WHERE id >= 30 ORDER BY id;
+id	amount	s	e	st	en	sn	t	ts	d	j	b	ch	y	bt	f	l1
+30	7.50	Thirty	y	a,b	2	3	01:02:03.000	2026-12-24 10:00:00.000000	2026-12-24 00:00:00	{"a": [1, 2.5], "b": 1}		q	2000	15	0.5	été
+31	8.00	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+# Values that cannot be imported exactly: nothing imported, reasons
+SELECT duckdb_history_import('{"dir": "bad"}') AS result;
+ERROR HY000: duckdb_history_import UDF failed; 11 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.h, id = 40: amount: not exact in decimal(10,2) (rounding or overflow)
+Warning	3877	test.h, id = 41: s: longer than varchar(10) holds
+Warning	3877	test.h, id = 42: e: not a value of enum('x','y','z')
+Warning	3877	test.h, id = 43: st: an element not in set('a','b','c')
+Warning	3877	test.h, id = 44: t: not a TIME of time(3) (-838:59:59 to 838:59:59, its fractional digits)
+Warning	3877	test.h, id = 45: t: not a TIME of time(3) (-838:59:59 to 838:59:59, its fractional digits)
+Warning	3877	test.h, id = 46: ts: not a timestamp(6) (1970-01-01 00:00:01 to 2038-01-19 03:14:07 UTC, its fractional digits)
+Warning	3877	test.h, id = 47: d: not a datetime (its fractional digits; zero dates are not kept)
+Warning	3877	test.h, id = 48: j: not valid JSON
+Warning	3877	test.h, id = 49: y: not a YEAR (0, or 1901 to 2155)
+Warning	3877	test.h, id = 53, archived at 2010-01-01 00:00:00: more than once in the file
+Error	3200	duckdb_history_import UDF failed; 11 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+# more reasons (the first 10 per table are listed)
+SELECT duckdb_history_import('{"dir": "bad2"}') AS result;
+ERROR HY000: duckdb_history_import UDF failed; 7 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.h, id = NULL: id: NULL in a NOT NULL column
+Warning	3877	test.h, id = 50: bt: not a value of bit(4)
+Warning	3877	test.h, id = 51: l1: a character with no conversion to latin1
+Warning	3877	test.h, id = 52: ch: longer than char(5) holds
+Warning	3877	test.h, id = 54: b: longer than varbinary(8) holds
+Warning	3877	test.h, id = 55: amount: not exact in decimal(10,2) (rounding or overflow)
+Warning	3877	test.h, id = 56: f: not a number the column can hold as it is
+Error	3200	duckdb_history_import UDF failed; 7 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+# The manifest's row count and checksum
+SELECT duckdb_history_import('{"dir": "cnt"}') AS result;
+ERROR HY000: duckdb_history_import UDF failed; 1 file(s) of the batch are not the files of the manifest (see SHOW WARNINGS, the first ones per table); nothing imported
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.h: cnt/rows.json is not the file of the manifest (SHA-256 differs)
+Error	3200	duckdb_history_import UDF failed; 1 file(s) of the batch are not the files of the manifest (see SHOW WARNINGS, the first ones per table); nothing imported
+SELECT duckdb_history_import('{"dir": "cnt2"}') AS result;
+ERROR HY000: duckdb_history_import UDF failed; 1 file(s) of the batch are not the files of the manifest (see SHOW WARNINGS, the first ones per table); nothing imported
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.h: the manifest says 3 rows, the file has 2
+Error	3200	duckdb_history_import UDF failed; 1 file(s) of the batch are not the files of the manifest (see SHOW WARNINGS, the first ones per table); nothing imported
+# Refused
+SELECT duckdb_history_import('{"dir": "nosuch"}');
+ERROR HY000: duckdb_history_import UDF failed; nosuch/manifest.json is not a file: a batch directory holds a manifest.json (duckdb_export writes one)
+SELECT duckdb_history_import('{"dir": "../x"}');
+ERROR HY000: duckdb_history_import UDF failed; "dir" must be a path relative to duckdb_files_path, without '..' or quotes: '../x'
+SELECT duckdb_history_import('{"tables": ["test.h"]}');
+ERROR HY000: duckdb_history_import UDF failed; "dir" is required: a directory under duckdb_files_path holding a manifest.json
+SELECT duckdb_history_import('{"dir": "p", "when": 1}');
+ERROR HY000: duckdb_history_import UDF failed; unknown key "when" (dir, tables, mode, archived_from, archived_to, replicate)
+SELECT duckdb_history_import('{"dir": "p", "mode": "all"}');
+ERROR HY000: duckdb_history_import UDF failed; mode is "missing" (the default) or "replace"
+SELECT duckdb_history_import('{"dir": "p", "replicate": 1}');
+ERROR HY000: duckdb_history_import UDF failed; replicate is true or false
+SELECT duckdb_history_import('{"dir": "p", "archived_from": "yesterday"}');
+ERROR HY000: duckdb_history_import UDF failed; "yesterday" is not a time (YYYY-MM-DD hh:mm:ss, UTC, as the archive times are kept)
+SELECT duckdb_history_import('{"dir": "p", "tables": ["test.c"]}');
+ERROR HY000: duckdb_history_import UDF failed; test.c is not in the batch's manifest
+SELECT duckdb_history_import('[1]');
+ERROR HY000: duckdb_history_import UDF failed; a JSON object is expected, for example '{"dir": "exp1"}'
+SELECT duckdb_history_import();
+ERROR HY000: Can't initialize function 'duckdb_history_import'; duckdb_history_import('{"dir": ...}'): one constant argument
+BEGIN;
+SELECT duckdb_history_import('{"dir": "p"}');
+ERROR HY000: duckdb_history_import UDF failed; not accepted inside a transaction
+ROLLBACK;
+# a table that does not keep history
+SELECT duckdb_history_import('{"dir": "cls"}');
+ERROR HY000: duckdb_history_import UDF failed; test.c does not keep history: archived rows go only into a history copy
+# a file without the columns of the copy, and one without archive time
+SELECT duckdb_history_import('{"dir": "col"}');
+ERROR HY000: duckdb_history_import UDF failed; the columns of col/rows.json are not the columns of test.h's copy (see SHOW WARNINGS)
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.h: column extra is in the file, not in the copy
+Warning	3877	test.h: column s is in the copy, not in the file
+Warning	3877	test.h: column e is in the copy, not in the file
+Warning	3877	test.h: column st is in the copy, not in the file
+Warning	3877	test.h: column t is in the copy, not in the file
+Warning	3877	test.h: column ts is in the copy, not in the file
+Warning	3877	test.h: column d is in the copy, not in the file
+Warning	3877	test.h: column j is in the copy, not in the file
+Warning	3877	test.h: column b is in the copy, not in the file
+Warning	3877	test.h: column ch is in the copy, not in the file
+Warning	3877	test.h: column y is in the copy, not in the file
+Warning	3877	test.h: column bt is in the copy, not in the file
+Warning	3877	test.h: column f is in the copy, not in the file
+Warning	3877	test.h: column l1 is in the copy, not in the file
+Error	3200	duckdb_history_import UDF failed; the columns of col/rows.json are not the columns of test.h's copy (see SHOW WARNINGS)
+SELECT duckdb_history_import('{"dir": "noat"}');
+ERROR HY000: duckdb_history_import UDF failed; noat/rows.json has no __archived_at column and the manifest gives no "archived_at" for test.h: archived rows need their archive time
+# a generated column
+CREATE TABLE g (id INT PRIMARY KEY, v INT, w INT AS (v + 1) STORED)
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+ALTER TABLE g SECONDARY_LOAD;
+SELECT duckdb_history_import('{"dir": "gen"}');
+ERROR HY000: duckdb_history_import UDF failed; test.g: column w is generated: its values in the file cannot be checked against MySQL's expression
+# privileges: FILE, DUCKDB_HISTORY_ADMIN, INSERT on the table
+# (in a schema of its own: MTR lets every user write test)
+CREATE DATABASE imdb;
+CREATE TABLE imdb.h2 (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+ALTER TABLE imdb.h2 SECONDARY_LOAD;
+CREATE USER imp@localhost;
+GRANT SELECT ON imdb.* TO imp@localhost;
+SELECT duckdb_history_import('{"dir": "pr"}');
+ERROR HY000: duckdb_history_import UDF failed; the FILE privilege is required
+# FILE is read at login: a new session
+GRANT FILE ON *.* TO imp@localhost;
+SELECT duckdb_history_import('{"dir": "pr"}');
+ERROR HY000: duckdb_history_import UDF failed; the DUCKDB_HISTORY_ADMIN privilege is required
+GRANT DUCKDB_HISTORY_ADMIN ON *.* TO imp@localhost;
+SELECT duckdb_history_import('{"dir": "pr"}');
+ERROR HY000: duckdb_history_import UDF failed; INSERT privilege on imdb.h2 is required
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_import('{"dir": "pr"}') AS result;
+result
+check only: imdb.h2: 1 archived rows would be imported, 0 already present, 0 different
+SET SESSION duckdb_history_check_only = OFF;
+GRANT INSERT ON imdb.h2 TO imp@localhost;
+SELECT duckdb_history_import('{"dir": "pr"}') AS result;
+result
+imdb.h2: request <n>, 1 archived rows imported, 0 already present, 0 different
+# the request log
+n	MODE	KIND	TABLE_SCHEMA	TABLE_NAME	ROWS_CHANGED	STATE	UNDO_MODE
+1	local	DELETE	test	h	3	done	skipped (session)
+2	local	IMPORT	test	h	3	undone	table
+3	local	IMPORT	test	h	3	done	table
+4	local	IMPORT	test	h	0	done	none (nothing changed)
+5	local	UPDATE	test	h	1	done	table
+6	local	IMPORT	test	h	0	done	none (nothing changed)
+7	local	IMPORT	test	h	1	undone	table
+8	local	DELETE	test	h	3	done	skipped (session)
+9	local	IMPORT	test	h	2	done	table
+10	local	IMPORT	imdb	h2	1	done	none
+# cleanup
+SET SESSION time_zone = DEFAULT;
+DROP USER imp@localhost;
+DROP TABLE h, c, g;
+Warnings:
+Warning	3877	DuckDB copy of test.h kept and marked stale: it holds archived rows
+Warning	3877	DuckDB copy of test.g kept and marked stale: it holds archived rows
+DROP DATABASE imdb;
+Warnings:
+Warning	3877	DuckDB copy of imdb.h2 kept and marked stale: it holds archived rows
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;

@@ -2470,7 +2470,7 @@ registered, the plugin does not load.</p>
 </tr>
 <tr>
 <td><a href="#duckdb_history_admin"><code>DUCKDB_HISTORY_ADMIN</code></a></td>
-<td>The history maintenance functions <code>duckdb_history_count</code>, <code>duckdb_history_delete</code>, <code>duckdb_history_update</code>, <code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_restore</code>.</td>
+<td>The history maintenance functions <code>duckdb_history_count</code>, <code>duckdb_history_delete</code>, <code>duckdb_history_update</code>, <code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_restore</code>, <code>duckdb_history_import</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -2524,6 +2524,10 @@ together with a table privilege:</p>
 <tr>
 <td><code>duckdb_history_restore</code></td>
 <td><code>INSERT</code> (and <code>UPDATE</code> with mode <code>replace</code>; <code>SELECT</code> only, with <code>duckdb_history_check_only</code>)</td>
+</tr>
+<tr>
+<td><code>duckdb_history_import</code></td>
+<td><code>FILE</code>, and on every table of the batch <code>INSERT</code> (and <code>UPDATE</code> with mode <code>replace</code>; <code>SELECT</code> only, with <code>duckdb_history_check_only</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -2579,6 +2583,10 @@ off only for the operation. See <a href="../../config/replicas/">Replicas</a>.</
 <tr>
 <td><a href="../functions/#duckdb_export"><code>duckdb_export</code></a></td>
 <td><code>FILE</code> and <code>SELECT</code> on every table; <code>DUCKDB_HISTORY_READER</code> for scope <code>FULL</code> on history tables. Files only under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>.</td>
+</tr>
+<tr>
+<td><a href="../functions/#duckdb_history_import"><code>duckdb_history_import</code></a></td>
+<td><code>FILE</code>, <code>DUCKDB_HISTORY_ADMIN</code>, and <code>INSERT</code> on every table (see above). Files only under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>.</td>
 </tr>
 <tr>
 <td>Global plugin variables (<code>SET GLOBAL duckdb_...</code>, including the command variables <code>duckdb_apply_start_position</code> and <code>duckdb_discard_stale_copy</code>)</td>

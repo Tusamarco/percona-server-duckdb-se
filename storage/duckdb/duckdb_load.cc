@@ -1372,6 +1372,11 @@ InPlace change_in_place(THD *thd, const TABLE &table, const std::string &db,
 
 }  // namespace
 
+std::string copy_column_signature(const Field &f,
+                                  const std::string &duck_type) {
+  return column_signature(f, duck_type);
+}
+
 bool load_table_into_lake(THD *thd, const TABLE &table) {
   const auto start = std::chrono::steady_clock::now();
   const std::string db = table.s->db.str;

@@ -162,47 +162,6 @@ std::string json_string(const std::string &s) {
   return o + "\"";
 }
 
-// SHA-256 of a file, in hex.
-bool file_sha256(const fs::path &path, std::string *hex, std::string *err) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    *err = "cannot read " + path.string();
-    return true;
-  }
-  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),
-                                                             EVP_MD_CTX_free);
-  if (ctx == nullptr || EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1) {
-    *err = "cannot start SHA-256";
-    return true;
-  }
-  std::vector<char> buf(1 << 20);
-  while (in) {
-    in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-    const std::streamsize got = in.gcount();
-    if (got > 0 &&
-        EVP_DigestUpdate(ctx.get(), buf.data(), static_cast<size_t>(got)) != 1) {
-      *err = "SHA-256 failed";
-      return true;
-    }
-  }
-  if (in.bad()) {
-    *err = "cannot read " + path.string();
-    return true;
-  }
-  unsigned char md[EVP_MAX_MD_SIZE];
-  unsigned int len = 0;
-  if (EVP_DigestFinal_ex(ctx.get(), md, &len) != 1) {
-    *err = "SHA-256 failed";
-    return true;
-  }
-  static const char digits[] = "0123456789abcdef";
-  hex->clear();
-  for (unsigned int i = 0; i < len; i++) {
-    *hex += digits[md[i] >> 4];
-    *hex += digits[md[i] & 15];
-  }
-  return false;
-}
 
 // "db.table", or "table" in the session's database; backquotes ignored.
 bool parse_table(THD *thd, const std::string &spec, std::string *db,
@@ -465,7 +424,7 @@ bool run_export(THD *thd, const std::string &spec, std::string *text,
   {
     std::error_code ec;
     if (fs::exists(dir, ec)) {
-      *err = dir.string() + " exists: an export writes a new directory";
+      *err = dir_arg + " exists: an export writes a new directory";
       return true;
     }
   }
@@ -558,7 +517,7 @@ bool run_export(THD *thd, const std::string &spec, std::string *text,
 
   std::error_code ec;
   if (!fs::create_directories(dir, ec) || ec) {
-    *err = "cannot create " + dir.string() + ": " + ec.message();
+    *err = "cannot create " + dir_arg + ": " + ec.message();
     return true;
   }
   bool keep_dir = false;
@@ -709,7 +668,7 @@ bool run_export(THD *thd, const std::string &spec, std::string *text,
     return true;
   }
   for (ExportTable &t : tables)
-    if (file_sha256(dir / t.file, &t.sha256, err)) return true;
+    if (file_sha256((dir / t.file).string(), &t.sha256, err)) return true;
 
   // The manifest: what the directory holds, for an import or another tool.
   char when[32];
@@ -835,6 +794,48 @@ char *export_main(UDF_INIT *initid, UDF_ARGS *args, char *,
 bool registered_export = false;
 
 }  // namespace
+
+// SHA-256 of a file, in hex.
+bool file_sha256(const std::string &path, std::string *hex, std::string *err) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    *err = "cannot read " + path;
+    return true;
+  }
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),
+                                                             EVP_MD_CTX_free);
+  if (ctx == nullptr || EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1) {
+    *err = "cannot start SHA-256";
+    return true;
+  }
+  std::vector<char> buf(1 << 20);
+  while (in) {
+    in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+    const std::streamsize got = in.gcount();
+    if (got > 0 &&
+        EVP_DigestUpdate(ctx.get(), buf.data(), static_cast<size_t>(got)) != 1) {
+      *err = "SHA-256 failed";
+      return true;
+    }
+  }
+  if (in.bad()) {
+    *err = "cannot read " + path;
+    return true;
+  }
+  unsigned char md[EVP_MAX_MD_SIZE];
+  unsigned int len = 0;
+  if (EVP_DigestFinal_ex(ctx.get(), md, &len) != 1) {
+    *err = "SHA-256 failed";
+    return true;
+  }
+  static const char digits[] = "0123456789abcdef";
+  hex->clear();
+  for (unsigned int i = 0; i < len; i++) {
+    *hex += digits[md[i] >> 4];
+    *hex += digits[md[i] & 15];
+  }
+  return false;
+}
 
 bool register_files_functions(SERVICE_TYPE(registry) * reg) {
   my_service<SERVICE_TYPE(udf_registration)> udf("udf_registration", reg);

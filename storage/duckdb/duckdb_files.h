@@ -37,6 +37,8 @@
 #ifndef STORAGE_DUCKDB_DUCKDB_FILES_H_
 #define STORAGE_DUCKDB_DUCKDB_FILES_H_
 
+#include <string>
+
 #include "mysql/components/services/registry.h"
 
 namespace duckdb_se {
@@ -44,6 +46,9 @@ namespace duckdb_se {
 /** Registers / unregisters the functions (plugin init / deinit). */
 bool register_files_functions(SERVICE_TYPE(registry) * reg);
 void unregister_files_functions(SERVICE_TYPE(registry) * reg);
+
+/** SHA-256 of a file, in hex (export manifests; imports check them). */
+bool file_sha256(const std::string &path, std::string *hex, std::string *err);
 
 }  // namespace duckdb_se
 
