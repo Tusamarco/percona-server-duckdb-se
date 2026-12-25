@@ -2842,6 +2842,8 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <li>Errors are returned as MySQL's loadable function error (<code>ER_UDF_ERROR</code>,
   "<function> UDF failed; <reason>"), unless the server already reported a
   more precise error.</li>
+<li><code>KILL QUERY</code> stops them with the reason <code>interrupted</code>; <code>duckdb_import</code>
+  also says how many rows it committed and gives the call that resumes.</li>
 </ul>
 <h2 id="duckdb_check_copy">duckdb_check_copy<a class="headerlink" href="#duckdb_check_copy" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="n">duckdb_check_copy</span><span class="p">(</span><span class="s1">'db.table'</span><span class="p">)</span>

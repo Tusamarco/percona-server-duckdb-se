@@ -230,6 +230,15 @@ bool is_out_of_memory_error(const std::string &err) {
   return false;
 }
 
+std::string udf_error_text(const std::string &err) {
+  static const std::string kInterrupt = "INTERRUPT Error: Interrupted!";
+  std::string out = err;
+  for (size_t at = out.find(kInterrupt); at != std::string::npos;
+       at = out.find(kInterrupt, at))
+    out.replace(at, kInterrupt.size(), "interrupted");
+  return out;
+}
+
 bool run_sql(duckdb_connection con, const std::string &sql, std::string *err) {
   duckdb_result res;
   const bool failed = duckdb_query(con, sql.c_str(), &res) == DuckDBError;

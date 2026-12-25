@@ -347,7 +347,7 @@ session runner; (3) `duckdb_import`; (4) MTR `live_import` and
 `live_import_rpl`; (5) docs, then hand test 58 (an empty server provisioned
 from a FULL export: history import, then live import, under a write load).
 
-14g-3 coded 2026-12-25 (steps 1-5; hand test 58 to run): `duckdb_import`
+14g-3 done 2026-12-25 (steps 1-5; hand test 58 passed the same day): `duckdb_import`
 in `duckdb_live_import.cc`, the staging shared with the history import
 (`ImportOptions::live`: columns from the table definition, no copy
 needed), `ClientSession` in `duckdb_session` (a server session with the
@@ -363,6 +363,20 @@ With `sql_log_bin = 0` a table with a copy is refused before staging (the
 guard would refuse its first chunk). MTR `live_import`, `live_import_rpl`
 (101 tests); manual pages Import and export (live import, provisioning),
 Functions, Privileges. LOAD DATA set aside: DWL#26 item 5.
+Hand test 58 (a new server provisioned from a FULL export of a source
+under a write load: history import, live import killed and resumed, then
+replication from the manifest's applied position with file and position)
+gave both servers equal row for row, `__archived_at` included. Bug fixed
+first, found by it: a KILL while DuckDB ran a task returned DuckDB's
+`INTERRUPT Error: Interrupted!`; the loadable functions now write it as
+`interrupted` (`udf_error_text`, the rest of the message kept). Not in
+`Lake::Connection::run_task`: the offload needs DuckDB's text there to
+raise MySQL's timeout and interrupt errors. Open points for
+Marco: the manifest records only the last applied GTID, so a replica made
+from an export starts with file and position, not `SOURCE_AUTO_POSITION`
+(the GTID set at the applied position would allow it); the history import
+refuses a batch with a table without history, so a FULL export of mixed
+tables is imported with `"tables"`.
 
 **14h. Logical backup and restore of history tables (requirement 8,
 mydumper / myloader), added 2026-12-22.** After 14b, built on 14g's

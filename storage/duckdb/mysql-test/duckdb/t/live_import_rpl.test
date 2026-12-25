@@ -1,0 +1,95 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 step 14g-3: duckdb_import on a source. The rows go into InnoDB
+# as ordinary transactions (one per chunk); the source's applier brings
+# them to its copies, replication brings them to the replica, whose
+# applier brings them to its own copies. The replica never reads the
+# files (it has no duckdb_files_path). A table without a copy is
+# replicated like any other.
+--source include/have_binlog_format_row.inc
+--let $rpl_skip_start_slave= 0
+--source include/rpl/init_source_replica.inc
+--source ../include/have_duckdb.inc
+--connection slave
+--source ../include/have_duckdb.inc
+--connection master
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+--let $mask= /at [a-z-]*bin\.[0-9]+:[0-9]+/at POS/
+--let $rows= SELECT 'p' AS t, COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM p UNION ALL SELECT 'nc', COUNT(*), SUM(id), SUM(v), GROUP_CONCAT(s ORDER BY id) FROM nc
+
+CREATE TABLE p (id INT PRIMARY KEY, v DECIMAL(10,2), s VARCHAR(20))
+  SECONDARY_ENGINE = duckdb;
+CREATE TABLE nc (id INT PRIMARY KEY, v INT, s VARCHAR(20));
+ALTER TABLE p SECONDARY_LOAD;
+--echo # A batch written by hand: a table with a copy, one without
+--mkdir $fdir/e
+--write_file $fdir/e/manifest.json
+{"format": "json", "tables": [{"table": "test.p", "file": "p.json", "rows": 5}, {"table": "test.nc", "file": "nc.json", "rows": 3}]}
+EOF
+--write_file $fdir/e/p.json
+{"id": 1, "v": 1.50, "s": "one"}
+{"id": 2, "v": -2.25, "s": "dos"}
+{"id": 3, "v": null, "s": "trois"}
+{"id": 4, "v": 4.00, "s": null}
+{"id": 5, "v": 5.05, "s": "café"}
+EOF
+--write_file $fdir/e/nc.json
+{"id": 1, "v": 10, "s": "a"}
+{"id": 2, "v": 20, "s": "b"}
+{"id": 3, "v": null, "s": null}
+EOF
+--source ../include/wait_applier.inc
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+
+--echo # The import on the source, two rows per transaction
+--connection master
+SELECT duckdb_import('{"dir": "e", "chunk_rows": 2}') AS result;
+--eval $rows
+--source ../include/wait_applier.inc
+--replace_regex $mask
+SELECT duckdb_check_copy('test.p') AS result;
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+--echo # on the replica: the same rows, and its copy follows
+--eval $rows
+--replace_regex $mask
+SELECT duckdb_check_copy('test.p') AS result;
+
+--echo # replace: the file's values back on both servers
+--connection master
+UPDATE p SET v = 0, s = 'changed';
+UPDATE nc SET v = 0;
+DELETE FROM p WHERE id = 5;
+SELECT duckdb_import('{"dir": "e", "mode": "replace"}') AS result;
+--eval $rows
+--source ../include/wait_applier.inc
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+--eval $rows
+--replace_regex $mask
+SELECT duckdb_check_copy('test.p') AS result;
+
+--echo # cleanup
+--connection master
+DROP TABLE p, nc;
+--source include/rpl/sync_to_replica.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+--connection master
+--force-rmdir $fdir
+--source include/rpl/deinit.inc

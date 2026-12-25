@@ -28,6 +28,10 @@ class THD;
 
 namespace duckdb_se {
 
+/** The message of a loadable function's error, with DuckDB's text for a
+    task interrupted by KILL ("INTERRUPT Error: Interrupted!") written as
+    "interrupted"; the rest of the message (a resume call) is kept. */
+std::string udf_error_text(const std::string &err);
 /** Runs one statement on a DuckDB connection. Call only on an executor thread. */
 bool run_sql(duckdb_connection con, const std::string &sql, std::string *err);
 /** Runs a query and returns its first value as text. Executor thread only. */

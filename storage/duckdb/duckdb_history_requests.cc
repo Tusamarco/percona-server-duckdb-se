@@ -3136,7 +3136,8 @@ UdfState *run_once(const char *name, UDF_INIT *initid, UDF_ARGS *args,
     st->failed = true;
     // Once in the binary log, the appliers count it (this one included).
     if (!count_only && !out.replicated) g_failures++;
-    if (!thd->is_error()) my_error(ER_UDF_ERROR, MYF(0), name, err.c_str());
+    if (!thd->is_error())
+      my_error(ER_UDF_ERROR, MYF(0), name, udf_error_text(err).c_str());
     return st;
   }
   if (count_only) {
@@ -3273,7 +3274,8 @@ char *restore_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
       // Once in the binary log, the appliers count it (this one included).
       if (!out.check_only && !out.replicated) g_failures++;
       if (!thd->is_error())
-        my_error(ER_UDF_ERROR, MYF(0), "duckdb_history_restore", err.c_str());
+        my_error(ER_UDF_ERROR, MYF(0), "duckdb_history_restore",
+                 udf_error_text(err).c_str());
     } else if (out.pending_here) {
       st->text = "request pending (replicated): in the binary log, applied "
                  "by each server when its applier reaches it; see "
@@ -3359,7 +3361,8 @@ char *import_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
       st->failed = true;
       if (!out.check_only && !out.replicated) g_failures++;
       if (!thd->is_error())
-        my_error(ER_UDF_ERROR, MYF(0), "duckdb_history_import", err.c_str());
+        my_error(ER_UDF_ERROR, MYF(0), "duckdb_history_import",
+                 udf_error_text(err).c_str());
     } else if (out.pending_here) {
       st->text = "request pending (replicated): in the binary log, applied "
                  "by each server when its applier reaches it; see "
@@ -3672,7 +3675,8 @@ char *undo_main_common(const char *name, bool purge, UDF_INIT *initid,
     }
     if (failed) {
       st->failed = true;
-      if (!thd->is_error()) my_error(ER_UDF_ERROR, MYF(0), name, err.c_str());
+      if (!thd->is_error())
+        my_error(ER_UDF_ERROR, MYF(0), name, udf_error_text(err).c_str());
     }
   }
   return text_result(st, result, length, is_null, error);

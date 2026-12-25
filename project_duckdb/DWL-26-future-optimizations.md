@@ -184,7 +184,11 @@ statements (up to about 4 MB each, one transaction per chunk). LOAD DATA
 from a file DuckDB writes (tab-separated, MySQL's escapes) parses faster
 in the server and sends less text.
 
-**Measured**: nothing yet. The INSERT path was chosen for exactness and
+**Measured**: hand test 58 (2026-12-25, debug build, data on tmpfs, the
+applier of the same server applying the import meanwhile): about 2700 rows/s
+at first, 1750 near the end of 190000 rows (4 columns, chunks of 1000);
+not measured on a release build, the cause of the slowdown not measured.
+The INSERT path was chosen for exactness and
 simplicity (each value's literal built in DuckDB; in the binary log the
 chunks are row events, as any write).
 
@@ -195,7 +199,7 @@ client-side setting) and its own escaping rules for every type; its
 unlike our `ON DUPLICATE KEY UPDATE`. INSERTs need none of that.
 
 **Revisit when**: a measurement shows the live import too slow for a
-provisioning run (hand test 58 gives a first rows-per-second figure), or a
+provisioning run (measure on a release build first), or a
 user reports it.
 
 **Design sketch**: DuckDB writes each chunk to a temporary file under

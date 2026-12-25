@@ -782,7 +782,7 @@ char *export_main(UDF_INIT *initid, UDF_ARGS *args, char *,
       err = "internal error";
     }
     if (st->failed && !thd->is_error())
-      my_error(ER_UDF_ERROR, MYF(0), kExport, err.c_str());
+      my_error(ER_UDF_ERROR, MYF(0), kExport, udf_error_text(err).c_str());
   }
   if (st->failed) {
     *error = 1;
@@ -843,7 +843,7 @@ char *import_main(UDF_INIT *initid, UDF_ARGS *args, char *,
                           ER_SECONDARY_ENGINE_PLUGIN,
                           ER_THD(thd, ER_SECONDARY_ENGINE_PLUGIN), n.c_str());
     if (st->failed && !thd->is_error())
-      my_error(ER_UDF_ERROR, MYF(0), kImport, err.c_str());
+      my_error(ER_UDF_ERROR, MYF(0), kImport, udf_error_text(err).c_str());
   }
   if (st->failed) {
     *error = 1;

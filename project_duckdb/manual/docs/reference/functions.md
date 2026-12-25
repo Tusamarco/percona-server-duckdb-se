@@ -31,6 +31,8 @@ Common rules:
 - Errors are returned as MySQL's loadable function error (`ER_UDF_ERROR`,
   "<function> UDF failed; <reason>"), unless the server already reported a
   more precise error.
+- `KILL QUERY` stops them with the reason `interrupted`; `duckdb_import`
+  also says how many rows it committed and gives the call that resumes.
 
 ## duckdb_check_copy
 
