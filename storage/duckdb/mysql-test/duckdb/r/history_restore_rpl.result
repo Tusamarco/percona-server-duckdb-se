@@ -20,10 +20,10 @@ DELETE FROM h WHERE id <= 4;
 SET gtid_next = 'AUTOMATIC';
 include/rpl/sync_to_replica.inc
 # The backup, on the source; each server reads it from its own mount
-SELECT duckdb_backup_begin('/opt/mysql_source/percona-server-9.7-build/mysql-test/var/tmp/duckdb_restore_1/b1') AS result;
+SELECT duckdb_backup_begin('VARDIR/tmp/duckdb_restore_1/b1') AS result;
 result
 backup begun
-SELECT duckdb_backup_end('/opt/mysql_source/percona-server-9.7-build/mysql-test/var/tmp/duckdb_restore_1/b1') AS result;
+SELECT duckdb_backup_end('VARDIR/tmp/duckdb_restore_1/b1') AS result;
 result
 segment written
 # After the backup: archived rows 1 and 2 deleted everywhere, no undo

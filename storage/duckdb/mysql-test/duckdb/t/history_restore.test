@@ -60,10 +60,17 @@ SET gtid_next = 'AUTOMATIC';
 --eval $full
 
 --echo # The backup
+# The query log off: $bk holds the vardir, var/<n>/ with --parallel.
+--echo SELECT duckdb_backup_begin('VARDIR/tmp/duckdb_restore/b1') AS result;
+--disable_query_log
 --replace_regex /backup begun at [^:]*:[0-9]+:.*/backup begun/
 --eval SELECT duckdb_backup_begin('$bk') AS result
+--enable_query_log
+--echo SELECT duckdb_backup_end('VARDIR/tmp/duckdb_restore/b1') AS result;
+--disable_query_log
 --replace_regex /binary log segment .*/segment written/
 --eval SELECT duckdb_backup_end('$bk') AS result
+--enable_query_log
 
 --echo # After the backup: archived rows 1-4 deleted, 5 changed, 7 archived
 SELECT duckdb_history_delete('DELETE FROM h WHERE id <= 4', FALSE) AS result;

@@ -58,10 +58,17 @@ SET gtid_next = 'AUTOMATIC';
 --echo # The backup, on the source; each server reads it from its own mount
 --connection master
 --let $sbase= `SELECT COALESCE(MAX(ID), 0) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`
+# The query log off: $r1 holds the vardir, var/<n>/ with --parallel.
+--echo SELECT duckdb_backup_begin('VARDIR/tmp/duckdb_restore_1/b1') AS result;
+--disable_query_log
 --replace_regex /backup begun at [^:]*:[0-9]+:.*/backup begun/
 --eval SELECT duckdb_backup_begin('$r1/b1') AS result
+--enable_query_log
+--echo SELECT duckdb_backup_end('VARDIR/tmp/duckdb_restore_1/b1') AS result;
+--disable_query_log
 --replace_regex /binary log segment .*/segment written/
 --eval SELECT duckdb_backup_end('$r1/b1') AS result
+--enable_query_log
 --copy_file $r1/b1/repository.duckdb $r2/b1/repository.duckdb
 
 --echo # After the backup: archived rows 1 and 2 deleted everywhere, no undo

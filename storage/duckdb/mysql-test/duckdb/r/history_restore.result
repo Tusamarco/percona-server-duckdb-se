@@ -34,10 +34,10 @@ id	v	s	e
 7	7	Row7	x
 8	8	row8	y
 # The backup
-SELECT duckdb_backup_begin('/opt/mysql_source/percona-server-9.7-build/mysql-test/var/tmp/duckdb_restore/b1') AS result;
+SELECT duckdb_backup_begin('VARDIR/tmp/duckdb_restore/b1') AS result;
 result
 backup begun
-SELECT duckdb_backup_end('/opt/mysql_source/percona-server-9.7-build/mysql-test/var/tmp/duckdb_restore/b1') AS result;
+SELECT duckdb_backup_end('VARDIR/tmp/duckdb_restore/b1') AS result;
 result
 segment written
 # After the backup: archived rows 1-4 deleted, 5 changed, 7 archived

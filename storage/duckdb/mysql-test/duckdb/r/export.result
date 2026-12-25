@@ -75,7 +75,7 @@ exported 2 table(s), 5 rows (parquet, scope FULL) to 2026/e3: manifest.json
 }
 # Refused
 SELECT duckdb_export('{"dir": "e1", "tables": ["test.h"]}');
-ERROR HY000: duckdb_export UDF failed; /opt/mysql_source/percona-server-9.7-build/mysql-test/var/tmp/duckdb_files/e1 exists: an export writes a new directory
+ERROR HY000: duckdb_export UDF failed; e1 exists: an export writes a new directory
 SELECT duckdb_export('{"dir": "../x", "tables": ["test.h"]}');
 ERROR HY000: duckdb_export UDF failed; "dir" must be a path relative to duckdb_files_path, without '..' or quotes: '../x'
 SELECT duckdb_export('{"dir": "/tmp/x", "tables": ["test.h"]}');
