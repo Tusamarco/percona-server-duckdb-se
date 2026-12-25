@@ -294,7 +294,9 @@ the source's counts; a missing file stops the applier. Refused: generated
 and geometry columns, a copy structure older than the table. Limits: the
 distinct JSON values of a file are held in memory while normalized; a
 replicated batch is not atomic across tables. MTR `history_import`,
-`history_import_rpl`; manual pages Import and export, Functions.
+`history_import_rpl`; manual pages Import and export, Functions. Hand test
+57 (replicated import under a write load, source and replica) passed on
+2026-12-25.
 
 **14h. Logical backup and restore of history tables (requirement 8,
 mydumper / myloader), added 2026-12-22.** After 14b, built on 14g's
