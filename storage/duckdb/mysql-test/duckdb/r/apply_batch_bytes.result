@@ -11,6 +11,7 @@ SET GLOBAL duckdb_apply_batch_max_bytes = 0;
 SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;
 @@GLOBAL.duckdb_apply_batch_max_bytes
 0
+# restart
 # A backlog of 100 transactions of 20 KB with a 512 KB cap: batches of
 # about 25 transactions, closed by the cap
 SET GLOBAL duckdb_apply_batch_max_bytes = 512 * 1024;

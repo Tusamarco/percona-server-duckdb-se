@@ -36,6 +36,13 @@ SET SESSION duckdb_apply_batch_max_bytes = 1024;
 SET GLOBAL duckdb_apply_batch_max_bytes = 0;
 SELECT @@GLOBAL.duckdb_apply_batch_max_bytes;
 
+# duckdb_apply_batch_memory_max is a high-water mark for the server's life:
+# a larger batch of an earlier test on this server (or of this test under
+# --repeat) would be above the cap checked below. We start from a fresh
+# server (the restart also resets the variable to its default).
+--source include/restart_mysqld.inc
+--source ../include/wait_applier.inc
+
 --echo # A backlog of 100 transactions of 20 KB with a 512 KB cap: batches of
 --echo # about 25 transactions, closed by the cap
 SET GLOBAL duckdb_apply_batch_max_bytes = 512 * 1024;
