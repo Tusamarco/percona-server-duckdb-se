@@ -23,6 +23,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -39,6 +40,7 @@
 #include "my_dir.h"             // my_stat
 #include "sql/binlog_reader.h"  // Binlog_file_reader
 #include "sql/mysqld.h"  // opt_bin_log, binlog_expire_logs_seconds
+#include "sql/rpl_gtid.h"  // Gtid_set
 #include "sql/current_thd.h"
 #include "sql/sql_thd_internal_api.h"  // create_internal_thd
 #include "storage/duckdb/duckdb_backup.h"  // restore_position
@@ -129,6 +131,42 @@ namespace {
 bool in_index(const std::vector<std::string> &files, const std::string &file) {
   for (const std::string &f : files)
     if (f == file) return true;
+  return false;
+}
+
+// The copy follows this server's binary log only if its last applied
+// transaction is one this server executed, and its applied position is
+// inside its file. A CLONE, InnoDB restored without its copy, or RESET
+// BINARY LOGS AND GTIDS give a binary log whose files may have the copy's
+// file names but other contents: resuming there by name would apply
+// unrelated events (found by DWL#14 14d, 2026-12-23). Returns true on a
+// read error; *why is empty when the position can be in this binary log.
+bool foreign_position(const BinlogPos &applied, const std::string &gtid,
+                      std::string *why, std::string *err) {
+  why->clear();
+  if (!gtid.empty()) {
+    Tsid_map map(nullptr);
+    Gtid_set last(&map);
+    Gtid_set executed(&map);
+    const std::string executed_text = gtid_executed_set();
+    if (last.add_gtid_text(gtid.c_str()) != RETURN_STATUS_OK ||
+        executed.add_gtid_text(executed_text.c_str()) != RETURN_STATUS_OK) {
+      *err = "cannot read the GTID '" + gtid + "' or gtid_executed";
+      return true;
+    }
+    if (!last.is_subset(&executed)) {
+      *why = "the last transaction applied to the DuckDB copies, " + gtid +
+             ", is not in this server's gtid_executed";
+      return false;
+    }
+  }
+  std::error_code ec;
+  const auto size =
+      std::filesystem::file_size(binlog_full_path(applied.file), ec);
+  if (!ec && applied.pos > size)
+    *why = "the applied position " + applied.file + ":" +
+           std::to_string(applied.pos) + " is after the end of " +
+           applied.file + " (" + std::to_string(size) + " bytes)";
   return false;
 }
 
@@ -223,11 +261,21 @@ bool BinlogReader::repoint(const BinlogPos &to, THD *thd,
     // means nothing; nothing can be applied twice. Load positions of the
     // old log are cleared: otherwise the new log's changes up to them would
     // be skipped as already loaded, silently.
+    // The applied position may also belong to another binary log (CLONE,
+    // InnoDB restored without its copies, reset with gtid_purged set back):
+    // the same as a reset, but every load position is of the other log, so
+    // all of them are cleared (end stays empty, before every position).
     BinlogPos end;
     bool reset = false;
+    std::string foreign;
     if (!failed && !applied.empty()) {
       std::string end_err;
       reset = !current_end(&end, &end_err) && end < applied;
+      if (!reset && !foreign_position(applied, gtid, &foreign, &end_err) &&
+          !foreign.empty()) {
+        reset = true;
+        end = BinlogPos();
+      }
     }
     if (!failed && !reset && !applied.empty() && to < applied) {
       *err = "the position " + to.file + ":" + std::to_string(to.pos) +
@@ -248,7 +296,13 @@ bool BinlogReader::repoint(const BinlogPos &to, THD *thd,
         failed = true;
       else
         *behind = Registry::instance().forget_old_log_positions(end);
-      if (!failed)
+      if (!failed && !foreign.empty())
+        DUCKDB_LOG_WARNING(
+            "binlog applier: %s: the binary log is not the one the copies "
+            "followed; repointing to %s:%llu. Reload every copy: their "
+            "contents are not those of this InnoDB",
+            foreign.c_str(), to.file.c_str(), to.pos);
+      else if (!failed)
         DUCKDB_LOG_WARNING(
             "binlog applier: the binary logs were reset after the applied "
             "position %s:%llu; repointing to %s:%llu. Changes committed "
@@ -701,8 +755,7 @@ bool BinlogReader::initial_position(BinlogPos *pos, std::string *err) {
 }
 
 bool BinlogReader::restore_position(const BinlogPos &applied,
-                                    const BinlogPos &end, RestorePlan *plan,
-                                    std::string *err) {
+                                    RestorePlan *plan, std::string *err) {
   *plan = RestorePlan();
   bool found = false;
   BackupCut cut;
@@ -908,10 +961,17 @@ bool BinlogReader::finish_restore(const RestorePlan &plan, std::string *err) {
 }
 
 void BinlogReader::loop() {
-  // We wait until the server has opened (and recovered) the binary log.
+  // We wait until the server has opened (and recovered) the binary log and
+  // is operating. The binary log opens inside init_server_components(), but
+  // gtid_executed is completed from the binary logs only later
+  // (init_gtid_sets()): after a crash, the check of the last applied GTID
+  // against gtid_executed (foreign_position()) could see an incomplete set,
+  // take our own binary log for a foreign one and stop the applier (found
+  // by MTR crash_load, 2026-12-26).
   {
     std::unique_lock<std::mutex> lk(m_mutex);
-    while (!m_stop && !mysql_bin_log.is_open())
+    while (!m_stop &&
+           (!mysql_bin_log.is_open() || !internal_statements_available()))
       m_cv.wait_for(lk, std::chrono::seconds(1));
     if (m_stop) return;
   }
@@ -931,7 +991,7 @@ void BinlogReader::loop() {
   // point, then goes on in this server's binary log, never in the source's.
   if (!failed_start && !applied.empty()) {
     RestorePlan plan;
-    failed_start = restore_position(applied, end, &plan, &err);
+    failed_start = restore_position(applied, &plan, &err);
     if (!failed_start && plan.replay) {
       failed_start = replay_segment(plan, &err);
       // Stopped meanwhile: the marker stays 'replaying', the next start
@@ -954,6 +1014,19 @@ void BinlogReader::loop() {
               " is after the end of the binary log (binary logs reset?): "
               "SET GLOBAL duckdb_apply_start_position = 'FIRST', then reload "
               "the copies that changed before the reset";
+        failed_start = true;
+      }
+      std::string why;
+      if (!failed_start)
+        failed_start = foreign_position(applied, applied_gtid, &why, &err);
+      if (!failed_start && !why.empty()) {
+        err = why +
+              ": the binary log is not the one the copies follow (a CLONE, "
+              "InnoDB restored without its copies, or RESET BINARY LOGS AND "
+              "GTIDS). Restore the copies that belong to this InnoDB "
+              "(duckdb_backup_begin and duckdb_backup_end), or SET GLOBAL "
+              "duckdb_apply_start_position = 'FIRST' and reload the copies "
+              "(history copies cannot be reloaded)";
         failed_start = true;
       }
     } else {
@@ -2406,6 +2479,7 @@ bool BinlogReader::request_row(const TableInfo &info, const Row &row,
       rq.key = text;
       have_key = true;
     } else if (name == "kind") {
+      rq.kind = text;
       rq.update = text == "UPDATE";
     } else if (name == "db") {
       rq.db = text;
@@ -2427,7 +2501,11 @@ bool BinlogReader::request_row(const TableInfo &info, const Row &row,
       rq.requested_by = text;
     }
   }
-  if (!have_key || rq.db.empty() || rq.tbl.empty() || rq.rowid_sql.empty() ||
+  // A restore (DWL#14 14f) or a history import (14g-2) has no rows to
+  // select: its parameters are in sets_sql.
+  const bool restore = rq.kind == "RESTORE" || rq.kind == "IMPORT";
+  if (!have_key || rq.db.empty() || rq.tbl.empty() ||
+      (restore ? rq.sets.empty() : rq.rowid_sql.empty()) ||
       (rq.update && rq.sets.empty())) {
     *err = "a request row without its key, table or statement (GTID " +
            m_trx.gtid + ")";

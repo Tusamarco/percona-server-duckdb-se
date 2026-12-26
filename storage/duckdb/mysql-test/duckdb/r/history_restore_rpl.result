@@ -1,0 +1,185 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_restore_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'replicated history restore .* not applied here");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader stopped: replicated history request .* history restore of test.h");
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_restore_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+CREATE TABLE h (id INT PRIMARY KEY, v INT)
+SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6);
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id <= 4;
+SET gtid_next = 'AUTOMATIC';
+include/rpl/sync_to_replica.inc
+# The backup, on the source; each server reads it from its own mount
+SELECT duckdb_backup_begin('VARDIR/tmp/duckdb_restore_1/b1') AS result;
+result
+backup begun
+SELECT duckdb_backup_end('VARDIR/tmp/duckdb_restore_1/b1') AS result;
+result
+segment written
+# After the backup: archived rows 1 and 2 deleted everywhere, no undo
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id <= 2', FALSE, TRUE) AS result;
+result
+request 1: 2 rows deleted (replicated); undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+3	3
+4	4
+5	5
+6	6
+include/rpl/sync_to_replica.inc
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+3	3
+4	4
+5	5
+6	6
+# Refused before anything is written
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": 1}') AS result;
+ERROR HY000: duckdb_history_restore UDF failed; options: replicate is true or false
+SET SESSION sql_log_bin = 0;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+ERROR HY000: duckdb_history_restore UDF failed; replicated mode with sql_log_bin = 0: the request would not reach the other servers
+SET SESSION sql_log_bin = 1;
+# check only counts here, nothing to replicate
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+result
+check only: 2 archived rows would be restored, 2 already present, 0 different
+SET SESSION duckdb_history_check_only = OFF;
+# The replicated restore: both servers get rows 1 and 2 back
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+result
+request <n>: 2 archived rows restored, 2 already present, 0 different (replicated); undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+5	5
+6	6
+include/rpl/sync_to_replica.inc
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+5	5
+6	6
+n	MODE	KIND	TABLE_NAME	ROWS_CHANGED	STATE	UNDO_MODE	has_gtid	has_key
+1	replicated	DELETE	h	2	done	skipped (session)	1	1
+2	replicated	RESTORE	h	2	done	table	1	1
+# Undo on the replica changes the replica only
+result
+request <n> undone: 2 restored rows removed, 0 replaced rows given their values back
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+3	3
+4	4
+5	5
+6	6
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+5	5
+6	6
+# The same restore again: nothing to do on the source; the replica,
+# whose history now differs, records it as failed and goes on
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+result
+request <n>: 0 archived rows restored, 4 already present, 0 different (replicated)
+include/rpl/sync_to_replica.inc
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+3	3
+4	4
+5	5
+6	6
+SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS ORDER BY ID DESC LIMIT 1;
+STATE
+failed: the backup's rows compare differently here (2 to restore, 2 present, 0 different, 0 pending a delete) than on the source (0 to restore, 4 present, 0 different, 0 pending a delete): this copy's history is not the source's, nothing restored
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+VARIABLE_VALUE
+idle
+# a local restore on the replica repairs it
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb') AS result;
+result
+request <n>: 2 archived rows restored, 2 already present, 0 different; undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+5	5
+6	6
+# The backup missing on the replica: its applier stops
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id = 3', FALSE, TRUE) AS result;
+result
+request 4: 1 rows deleted (replicated); undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+result
+request <n>: 1 archived rows restored, 3 already present, 0 different (replicated); undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+5	5
+6	6
+include/rpl/sync_to_replica.inc
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+VARIABLE_VALUE
+error: replicated history request KEY: history restore of test.h: VARDIR/tmp/duckdb_restore_2/b1/repository.duckdb is not a file on this server; every server reads the backup at the same path: make it readable there, then SET GLOBAL duckdb_enable = OFF and ON to resume the applier
+# row 3 is still deleted here
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+1	1
+2	2
+4	4
+5	5
+6	6
+# the file back, the applier restarted: the restore is applied
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_enable = ON;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+5	5
+6	6
+SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS ORDER BY ID DESC LIMIT 1;
+STATE
+done
+# cleanup
+DROP TABLE h;
+Warnings:
+Warning	3877	DuckDB copy of test.h kept and marked stale: it holds archived rows
+DROP DATABASE __duckdb;
+include/rpl/sync_to_replica.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+copies
+0
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;
+include/rpl/deinit.inc

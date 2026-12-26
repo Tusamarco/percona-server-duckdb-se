@@ -100,7 +100,7 @@ DUCKDB_SE keeps InnoDB as the source of truth and a DuckDB copy beside it.
 | Risk to the server | None (separate process) | DuckDB inside mysqld | DuckDB inside mariadbd | DuckDB inside mysqld |
 | DuckDB | 1.5.6, upstream | 1.5.1 snapshot, patched | 2.0.1, upstream | 2.0.1, upstream |
 | Maturity | Active, with a managed service | Releases since January 2026, in Alibaba Cloud production | Stable since December 2026 | Beta, started November 2026, one developer |
-| Tests | Real MySQL 8.0, 8.4, 9.7 in CI; randomized copy checker | MTR tests, replication crash tests included | MTR tests, part of them disabled | MTR and unit tests; no CI yet |
+| Tests | Real MySQL 8.0, 8.4, 9.7 in CI; randomized copy checker | MTR tests, replication crash tests included | MTR tests, part of them disabled | MTR and unit tests; no CI yet (planned for GA) |
 | License | Apache-2.0 | GPL v2 | GPL v2 | GPL v2 |
 
 ## Who is better when
@@ -190,11 +190,13 @@ code, is listed here; each point links to where it can be checked.
 ### DUCKDB_SE
 
 - Young: beta since late 2026, one developer working with an AI assistant,
-  no production use yet, no CI, no sanitizer or randomized query testing.
+  no production use yet, no CI, no sanitizer or randomized query testing
+  (planned for GA, DWL#15).
 - XtraBackup does not copy the DuckDB copy itself: an online backup takes
   two plugin functions around XtraBackup (the copy, then the binary log
-  written meanwhile, replayed at restore); CLONE and a logical backup of
-  history tables are not available yet
+  written meanwhile, replayed at restore), and the same functions around
+  `CLONE INSTANCE` with the copy moved by hand; a logical backup of
+  history tables is not available yet
   (see [Backup and restore](../operations/backup.md)). The file
   format follows the embedded DuckDB version (see
   [Upgrading](../install/upgrading.md)), and the file does not shrink by

@@ -1,0 +1,322 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 step 14g-2: duckdb_history_import puts the archived rows of a batch
+# of files under duckdb_files_path (option file) straight into history
+# copies, with the rules of duckdb_history_restore. Round trips of FULL
+# exports in Parquet, CSV and JSON (hidden weight and ENUM / SET columns
+# computed again: _ci and latin1 comparisons, ENUM order), check only, undo,
+# a different row reported then replaced (mode replace), an archive time
+# range, a hand-written JSON file with a fixed archive time (JSON values
+# printed as MySQL prints them), every value refused with its reason, the
+# manifest's row count and checksum, and the refusals.
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+SET SESSION time_zone = '+05:00';
+--let $full= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id
+--let $weights= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id
+
+CREATE TABLE h (id INT PRIMARY KEY, amount DECIMAL(10,2), s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+  e ENUM('x', 'y', 'z'), st SET('a', 'b', 'c'), t TIME(3), ts TIMESTAMP(6) NULL, d DATETIME,
+  j JSON, b VARBINARY(8), ch CHAR(5), y YEAR, bt BIT(4), f FLOAT,
+  l1 VARCHAR(5) CHARACTER SET latin1)
+  SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h VALUES
+  (1, 1.50, 'One', 'x', 'c,a', '-838:59:59.000', '2026-12-24 15:00:00.123456', '2026-12-24 10:00:00',
+   '{"b": 1, "a": [1, 2]}', 0x07FF5C, 'ab', 2024, b'1010', 1.1, 'café'),
+  (2, 2.00, '', 'y', '', '12:34:56.500', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+  (3, 3.25, NULL, 'z', 'b', '00:00:01', '2026-06-01 05:00:00', '2020-01-01 00:00:00', '[1, "x"]', 0x41,
+   'z', 1901, b'0001', -2.5, 'x'),
+  (4, 4.00, 'Four', 'x', 'a', '100:00:00', '2026-01-01 05:00:00', NULL, NULL, NULL, NULL, NULL, NULL,
+   NULL, NULL);
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE c (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO c VALUES (1, 1);
+ALTER TABLE c SECONDARY_LOAD;
+--echo # rows 1, 3 and 4 archived
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (1, 3, 4);
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+--eval $full
+--eval $weights
+--let $rbase= `SELECT COALESCE(MAX(ID), 0) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`
+SELECT duckdb_export('{"dir": "p", "tables": ["test.h"], "scope": "FULL"}') AS result;
+SELECT duckdb_export('{"dir": "c", "tables": ["test.h"], "scope": "FULL", "format": "csv"}') AS result;
+SELECT duckdb_export('{"dir": "j", "tables": ["test.h"], "scope": "FULL", "format": "json"}') AS result;
+
+--echo # Check only: each format gives back the copy's rows exactly
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_import('{"dir": "p"}') AS result;
+SELECT duckdb_history_import('{"dir": "c"}') AS result;
+SELECT duckdb_history_import('{"dir": "j"}') AS result;
+SET SESSION duckdb_history_check_only = OFF;
+
+--echo # The archived rows deleted (no undo), imported back from CSV
+SET SESSION duckdb_history_undo = OFF;
+--replace_regex /request [0-9]+/request <n>/
+SELECT duckdb_history_delete('DELETE FROM h WHERE id IN (1, 3, 4)', FALSE) AS result;
+SET SESSION duckdb_history_undo = ON;
+--eval $full
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_import('{"dir": "c"}') AS result;
+--eval $full
+--eval $weights
+--echo # undo, then from JSON, then Parquet finds them present
+--let $iid= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'IMPORT'`
+--replace_regex /request [0-9]+/request <n>/
+--disable_query_log
+--eval SELECT duckdb_history_undo($iid) AS result
+--enable_query_log
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM h;
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_import('{"dir": "j"}') AS result;
+--eval $full
+--eval $weights
+--replace_regex /request [0-9]+/request <n>/
+SELECT duckdb_history_import('{"dir": "p"}') AS result;
+
+--echo # A row changed in the copy: reported, then replaced, then undone
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_update('UPDATE h SET amount = 9.99 WHERE id = 3', FALSE) AS result;
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/ /archived at [0-9-]+ [0-9:.]+/archived at <time>/
+SELECT duckdb_history_import('{"dir": "p"}') AS result;
+--replace_regex /archived at [0-9-]+ [0-9:.]+/archived at <time>/
+SHOW WARNINGS;
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/ /archived at [0-9-]+ [0-9:.]+/archived at <time>/
+SELECT duckdb_history_import('{"dir": "p", "mode": "replace"}') AS result;
+--replace_regex /archived at [0-9-]+ [0-9:.]+/archived at <time>/
+SHOW WARNINGS;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+--let $iid= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'IMPORT'`
+--replace_regex /request [0-9]+/request <n>/
+--disable_query_log
+--eval SELECT duckdb_history_undo($iid) AS result
+--enable_query_log
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+
+--echo # An archive time range: only the rows archived in it
+SET SESSION duckdb_history_undo = OFF;
+--replace_regex /request [0-9]+/request <n>/
+SELECT duckdb_history_delete('DELETE FROM h WHERE id IN (1, 3, 4)', FALSE) AS result;
+SET SESSION duckdb_history_undo = ON;
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_import('{"dir": "p", "archived_to": "2000-01-01 00:00:00"}') AS result;
+SELECT duckdb_history_import('{"dir": "p", "archived_from": "2000-01-01 00:00:00"}') AS result;
+SET SESSION duckdb_history_check_only = OFF;
+
+--echo # A hand-written JSON file with a fixed archive time
+--mkdir $fdir/hand
+--write_file $fdir/hand/rows.json
+{"id": 30, "amount": "7.5", "s": "Thirty", "e": "y", "st": "b,a,b", "t": "1:02:03", "ts": "2026-12-24 10:00:00+05:00", "d": "2026-12-24", "j": {"b":1,"a":[1, 2.50]}, "b": "\\x07\\x01", "ch": "q  ", "y": 2000, "bt": 15, "f": 0.5, "l1": "été"}
+{"id": 31, "amount": 8, "s": null, "e": null, "st": null, "t": null, "ts": null, "d": null, "j": null, "b": null, "ch": null, "y": null, "bt": null, "f": null, "l1": null}
+EOF
+--write_file $fdir/hand/manifest.json
+{"format": "json", "tables": [{"table": "test.h", "file": "rows.json", "rows": 2, "archived_at": "2010-06-30 12:00:00"}]}
+EOF
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_import('{"dir": "hand"}') AS result;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, e + 0 AS en, st + 0 AS sn, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h WHERE id >= 30 ORDER BY id;
+
+--echo # Values that cannot be imported exactly: nothing imported, reasons
+--mkdir $fdir/bad
+--write_file $fdir/bad/rows.csv
+id,amount,s,e,st,t,ts,d,j,b,ch,y,bt,f,l1
+40,1.234,ok,x,a,00:00:00,,,,,,,,,
+41,1.00,toolongvalue,x,a,00:00:00,,,,,,,,,
+42,1.00,ok,w,a,00:00:00,,,,,,,,,
+43,1.00,ok,x,d,00:00:00,,,,,,,,,
+44,1.00,ok,x,a,839:00:00,,,,,,,,,
+45,1.00,ok,x,a,00:00:00.1234,,,,,,,,,
+46,1.00,ok,x,a,00:00:00,1960-01-01 00:00:00,,,,,,,,
+47,1.00,ok,x,a,00:00:00,,2026-02-30,,,,,,,
+48,1.00,ok,x,a,00:00:00,,,{bad,,,,,,
+49,1.00,ok,x,a,00:00:00,,,,,,1900,,,
+53,1.00,ok,x,a,00:00:00,,,,,,,,,
+53,1.00,ok,x,a,00:00:00,,,,,,,,,
+EOF
+--write_file $fdir/bad/manifest.json
+{"format": "csv", "tables": [{"table": "test.h", "file": "rows.csv", "archived_at": "2010-01-01 00:00:00"}]}
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "bad"}') AS result;
+SHOW WARNINGS;
+--echo # more reasons (the first 10 per table are listed)
+--mkdir $fdir/bad2
+--write_file $fdir/bad2/rows.csv
+id,amount,s,e,st,t,ts,d,j,b,ch,y,bt,f,l1
+,1.00,ok,x,a,00:00:00,,,,,,,,,
+50,1.00,ok,x,a,00:00:00,,,,,,,16,,
+51,1.00,ok,x,a,00:00:00,,,,,,,,,日本
+52,1.00,ok,x,a,00:00:00,,,,,abcdef,,,,
+54,1.00,ok,x,a,00:00:00,,,,123456789,,,,,
+55,1e400,ok,x,a,00:00:00,,,,,,,,,
+56,1.00,ok,x,a,00:00:00,,,,,,,,nan,
+EOF
+--copy_file $fdir/bad/manifest.json $fdir/bad2/manifest.json
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "bad2"}') AS result;
+SHOW WARNINGS;
+
+--echo # The manifest's row count and checksum
+--mkdir $fdir/cnt
+--write_file $fdir/cnt/manifest.json
+{"format": "json", "tables": [{"table": "test.h", "file": "rows.json", "rows": 2, "sha256": "00", "archived_at": "2010-06-30 12:00:00"}]}
+EOF
+--copy_file $fdir/hand/rows.json $fdir/cnt/rows.json
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "cnt"}') AS result;
+SHOW WARNINGS;
+--mkdir $fdir/cnt2
+--write_file $fdir/cnt2/manifest.json
+{"format": "json", "tables": [{"table": "test.h", "file": "rows.json", "rows": 3, "archived_at": "2010-06-30 12:00:00"}]}
+EOF
+--copy_file $fdir/hand/rows.json $fdir/cnt2/rows.json
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "cnt2"}') AS result;
+SHOW WARNINGS;
+
+--echo # Refused
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "nosuch"}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "../x"}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"tables": ["test.h"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "p", "when": 1}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "p", "mode": "all"}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "p", "replicate": 1}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "p", "archived_from": "yesterday"}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "p", "tables": ["test.c"]}');
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('[1]');
+--error ER_CANT_INITIALIZE_UDF
+SELECT duckdb_history_import();
+BEGIN;
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "p"}');
+ROLLBACK;
+--echo # a table that does not keep history
+--mkdir $fdir/cls
+--write_file $fdir/cls/manifest.json
+{"format": "json", "tables": [{"table": "test.c", "file": "rows.json", "archived_at": "2010-06-30 12:00:00"}]}
+EOF
+--write_file $fdir/cls/rows.json
+{"id": 1, "v": 1}
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "cls"}');
+--echo # a file without the columns of the copy, and one without archive time
+--mkdir $fdir/col
+--write_file $fdir/col/manifest.json
+{"format": "json", "tables": [{"table": "test.h", "file": "rows.json", "archived_at": "2010-06-30 12:00:00"}]}
+EOF
+--write_file $fdir/col/rows.json
+{"id": 60, "amount": 1, "extra": 2}
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "col"}');
+SHOW WARNINGS;
+--mkdir $fdir/noat
+--write_file $fdir/noat/manifest.json
+{"format": "json", "tables": [{"table": "test.h", "file": "rows.json"}]}
+EOF
+--copy_file $fdir/hand/rows.json $fdir/noat/rows.json
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "noat"}');
+--echo # a generated column
+CREATE TABLE g (id INT PRIMARY KEY, v INT, w INT AS (v + 1) STORED)
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+ALTER TABLE g SECONDARY_LOAD;
+--mkdir $fdir/gen
+--write_file $fdir/gen/manifest.json
+{"format": "json", "tables": [{"table": "test.g", "file": "rows.json", "archived_at": "2010-06-30 12:00:00"}]}
+EOF
+--write_file $fdir/gen/rows.json
+{"id": 1, "v": 1, "w": 2}
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "gen"}');
+
+--echo # privileges: FILE, DUCKDB_HISTORY_ADMIN, INSERT on the table
+--echo # (in a schema of its own: MTR lets every user write test)
+CREATE DATABASE imdb;
+CREATE TABLE imdb.h2 (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+ALTER TABLE imdb.h2 SECONDARY_LOAD;
+--mkdir $fdir/pr
+--write_file $fdir/pr/manifest.json
+{"format": "json", "tables": [{"table": "imdb.h2", "file": "rows.json", "archived_at": "2010-06-30 12:00:00"}]}
+EOF
+--write_file $fdir/pr/rows.json
+{"id": 1}
+EOF
+CREATE USER imp@localhost;
+GRANT SELECT ON imdb.* TO imp@localhost;
+--connect (con_i, localhost, imp,,imdb)
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "pr"}');
+--disconnect con_i
+--connection default
+--echo # FILE is read at login: a new session
+GRANT FILE ON *.* TO imp@localhost;
+--connect (con_i, localhost, imp,,imdb)
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "pr"}');
+--connection default
+GRANT DUCKDB_HISTORY_ADMIN ON *.* TO imp@localhost;
+--connection con_i
+--error ER_UDF_ERROR
+SELECT duckdb_history_import('{"dir": "pr"}');
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_import('{"dir": "pr"}') AS result;
+SET SESSION duckdb_history_check_only = OFF;
+--connection default
+GRANT INSERT ON imdb.h2 TO imp@localhost;
+--connection con_i
+--replace_regex /request [0-9]+/request <n>/
+SELECT duckdb_history_import('{"dir": "pr"}') AS result;
+--disconnect con_i
+--connection default
+
+--echo # the request log
+--disable_query_log
+--eval SELECT ID - $rbase AS n, MODE, KIND, TABLE_SCHEMA, TABLE_NAME, ROWS_CHANGED, STATE, UNDO_MODE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE ID > $rbase ORDER BY ID
+--enable_query_log
+
+--echo # cleanup
+SET SESSION time_zone = DEFAULT;
+DROP USER imp@localhost;
+DROP TABLE h, c, g;
+DROP DATABASE imdb;
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.h';
+SET GLOBAL duckdb_discard_stale_copy = 'test.g';
+SET GLOBAL duckdb_discard_stale_copy = 'imdb.h2';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--force-rmdir $fdir
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;

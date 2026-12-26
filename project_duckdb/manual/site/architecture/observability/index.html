@@ -1,0 +1,3141 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../history-requests/">
+      
+      
+        <link rel="next" href="../../reference/variables/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Observability - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#observability" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Observability
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/variables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../operations/backup/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/comparison/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/sql-support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../applier/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../offload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#status-variables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Status variables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#information_schema-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        INFORMATION_SCHEMA tables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#performance-schema" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance Schema
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Performance Schema">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stages
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#threads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Threads
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#show-processlist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SHOW PROCESSLIST
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#explain-and-the-optimizer-trace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EXPLAIN and the optimizer trace
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="EXPLAIN and the optimizer trace">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#explain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EXPLAIN
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#optimizer-trace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optimizer trace
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-error-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The error log
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_check_copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_check_copy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-pmm-dashboard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The PMM dashboard
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/refusals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison with other implementations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#status-variables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Status variables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#information_schema-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        INFORMATION_SCHEMA tables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#performance-schema" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance Schema
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Performance Schema">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stages
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#threads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Threads
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#show-processlist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SHOW PROCESSLIST
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#explain-and-the-optimizer-trace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EXPLAIN and the optimizer trace
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="EXPLAIN and the optimizer trace">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#explain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EXPLAIN
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#optimizer-trace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optimizer trace
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-error-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The error log
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_check_copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_check_copy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-pmm-dashboard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The PMM dashboard
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="observability">Observability<a class="headerlink" href="#observability" title="Permanent link">&para;</a></h1>
+<p>The plugin reports what it does through the interfaces MySQL users already
+read: status variables, <code>INFORMATION_SCHEMA</code> tables, Performance Schema
+stages and threads, <code>SHOW PROCESSLIST</code>, EXPLAIN notes, the optimizer trace
+and the error log. This page describes each of them, the consistency check
+<code>duckdb_check_copy</code>, and the PMM dashboard built on top of them. How to
+install the dashboard and what to watch day to day is in
+<a href="../../operations/monitoring/">Monitoring</a>; what to do when something is
+wrong is in <a href="../../operations/troubleshooting/">Troubleshooting</a>.</p>
+<pre class="mermaid"><code>flowchart LR
+    P[DuckDB plugin] --&gt; S[Status variables&lt;br/&gt;SHOW GLOBAL STATUS]
+    P --&gt; I[INFORMATION_SCHEMA&lt;br/&gt;DUCKDB_TABLES,&lt;br/&gt;DUCKDB_HISTORY_REQUESTS]
+    P --&gt; T[Performance Schema stages&lt;br/&gt;and SHOW PROCESSLIST]
+    P --&gt; X[EXPLAIN notes and&lt;br/&gt;optimizer trace]
+    P --&gt; L[Error log]
+    S --&gt; M[PMM / Grafana dashboard]
+    I --&gt; M
+    T --&gt; M</code></pre>
+<h2 id="status-variables">Status variables<a class="headerlink" href="#status-variables" title="Permanent link">&para;</a></h2>
+<p>All status variables are global and start with <code>duckdb_</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SHOW</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">STATUS</span><span class="w"> </span><span class="k">LIKE</span><span class="w"> </span><span class="s1">'duckdb%'</span><span class="p">;</span>
+</code></pre></div>
+<p>Counters count since the server started. Each variable is described in
+<a href="../../reference/status/">Status variables</a>; by group:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Variables</th>
+<th>Shows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Plugin</td>
+<td><code>duckdb_version</code>, <code>duckdb_enabled</code>, <code>duckdb_lake_path</code></td>
+<td>the plugin and DuckDB versions, whether the plugin is enabled, where the lake is</td>
+</tr>
+<tr>
+<td>DuckDB engine</td>
+<td><code>duckdb_memory_used_bytes</code>, <code>duckdb_temp_spill_bytes</code>, <code>duckdb_wal_bytes</code></td>
+<td>DuckDB memory in use and temporary storage (from <code>duckdb_memory()</code>, sampled about every 5 s by the applier thread), the WAL size (read from the file at each <code>SHOW STATUS</code>)</td>
+</tr>
+<tr>
+<td>Executor pool</td>
+<td><code>duckdb_executor_threads_busy</code>, <code>_queue_length</code>, <code>_tasks</code>, <code>_queue_waits</code>, <code>_queue_wait_us</code></td>
+<td>the threads that run DuckDB calls (see <a href="../executor/">Executor pool and sessions</a>)</td>
+</tr>
+<tr>
+<td>Query slots and lanes</td>
+<td><code>duckdb_queries_running</code> (<code>_short</code>, <code>_heavy</code>), <code>duckdb_queries_short</code>, <code>duckdb_queries_heavy</code>, <code>duckdb_query_waits</code> and <code>duckdb_query_wait_us</code> (<code>_short</code>, <code>_heavy</code>), <code>duckdb_lane_history_hits</code>, <code>_misses</code>, <code>_entries</code>, <code>_bytes</code></td>
+<td>offloaded queries computing now and admitted per lane, waits for a place, the shape history (see <a href="../resources/#query-slots-and-lanes">Resource governance</a>)</td>
+</tr>
+<tr>
+<td>Query offload</td>
+<td><code>duckdb_offload_queries</code>, <code>_refused</code>, <code>_last_refusal</code>, <code>_explained</code>, <code>_waits</code>, <code>_wait_timeouts</code>, <code>_decimal_reruns</code>, <code>_out_of_memory</code>, <code>_time_us</code></td>
+<td>queries run in DuckDB and their total time, refusals and the last reason, EXPLAIN, read-your-own-writes waits, DECIMAL reruns, out of memory (see <a href="../offload/">Query offload</a>)</td>
+</tr>
+<tr>
+<td>FULL scope guard</td>
+<td><code>duckdb_guard_forced</code>, <code>duckdb_guard_rejected</code></td>
+<td>statements the guard made secondary-only or stopped (see <a href="../guard/">FULL scope guard</a>)</td>
+</tr>
+<tr>
+<td>Applier state and position</td>
+<td><code>duckdb_apply_reader_state</code>, <code>_reader_state_code</code>, <code>_reader_file</code>, <code>_reader_position</code>, <code>_last_gtid</code>, <code>duckdb_applied_file</code>, <code>duckdb_applied_position</code>, <code>duckdb_applied_gtid</code>, <code>duckdb_apply_lag_seconds</code>, <code>duckdb_apply_lag_bytes</code></td>
+<td>what the applier does, where it reads, what DuckDB contains, how far behind it is</td>
+</tr>
+<tr>
+<td>Applier work</td>
+<td><code>duckdb_apply_transactions_read</code>, <code>_row_events_read</code>, <code>_rows_decoded</code>, <code>_changes</code>, <code>_batches</code>, <code>_rows_written</code>, <code>_large_transactions</code>, <code>_pieces</code>, <code>_last_batch</code>, <code>_batch_scale</code>, <code>_batch_memory_max</code>, <code>_batches_closed_by_bytes</code>, <code>_out_of_memory_retries</code></td>
+<td>what was read, collapsed, written and committed; batch sizes and the byte cap; retries after out of memory</td>
+</tr>
+<tr>
+<td>Applier time</td>
+<td><code>duckdb_apply_time_read_us</code>, <code>_write_us</code>, <code>_commit_us</code>, <code>_refresh_us</code>, <code>_wait_commit_us</code>, <code>_refresh_worker_us</code></td>
+<td>where the applier's time goes (see <a href="../applier/">Binlog applier</a>)</td>
+</tr>
+<tr>
+<td>DDL</td>
+<td><code>duckdb_apply_ddl_refreshes</code>, <code>_in_place</code>, <code>_renames</code>, <code>_failures</code>, <code>_deferred</code>, <code>duckdb_apply_refresh_queue</code></td>
+<td>how DDL reached the copies (see <a href="../ddl-refresh/">DDL refresh</a>)</td>
+</tr>
+<tr>
+<td>History</td>
+<td><code>duckdb_apply_purge_transactions</code>, <code>duckdb_apply_archived_rows</code>, <code>duckdb_history_requests</code>, <code>duckdb_history_request_rows</code>, <code>duckdb_history_request_failures</code>, <code>duckdb_history_undo_rows_final</code></td>
+<td>purges turned into archive marks, and <a href="../history-requests/">history requests</a></td>
+</tr>
+</tbody>
+</table>
+<p>A few variables carry a state rather than a count:</p>
+<ul>
+<li><a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>
+  is text: <code>idle</code>, <code>reading</code>, <code>waiting to commit</code>, <code>committing</code>,
+  <code>refreshing db.t</code>, <code>waiting for DuckDB memory (retry N in S s): ...</code>,
+  <code>error: &lt;reason&gt;</code>, <code>stopped</code>, or <code>idle: binary log disabled</code>.
+  <a href="../../reference/status/#duckdb_apply_reader_state_code"><code>duckdb_apply_reader_state_code</code></a>
+  is the same as a number for monitoring: 0 idle, 1 reading, 2 waiting to
+  commit, 3 committing, 4 refreshing a copy, 5 error, 6 stopped, 7 waiting
+  for DuckDB memory.</li>
+<li><a href="../../reference/status/#duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code></a>
+  is the reason of the last query that could not run in DuckDB, for example
+  <code>unsupported_function:upper</code> (see <a href="../../reference/refusals/">Refusal reasons</a>).</li>
+<li><code>duckdb_apply_last_batch</code> is text (<code>transactions,rows,ms</code>), so metric
+  exporters skip it.</li>
+</ul>
+<p>Averages come from two counters: <code>duckdb_offload_time_us /
+duckdb_offload_queries</code> is the average offloaded query time,
+<code>duckdb_query_wait_us / duckdb_query_waits</code> the average wait for a place.</p>
+<h2 id="information_schema-tables">INFORMATION_SCHEMA tables<a class="headerlink" href="#information_schema-tables" title="Permanent link">&para;</a></h2>
+<p>The plugin adds two tables; both need the <code>PROCESS</code> privilege (as InnoDB's
+<code>INFORMATION_SCHEMA</code> tables) and are empty while the lake is closed. Columns
+are listed in <a href="../../reference/information-schema/">INFORMATION_SCHEMA tables</a>.</p>
+<ul>
+<li>
+<p><strong><code>DUCKDB_TABLES</code></strong>: one row per copy in the lake, from the plugin's
+  registry. It shows the copy's <code>STATE</code> (<code>LOADED</code>, <code>REFRESHING</code>, <code>STALE</code>,
+  <code>REFRESH_PENDING</code>, <code>DIVERGED</code>), whether it keeps history, its primary key
+  and weight columns, the binary log position of its load, the progress of
+  a refresh after DDL (<code>REFRESH_ROWS_DONE</code> of about <code>REFRESH_ROWS_TOTAL</code>),
+  its <code>HISTORY_UNDO_DAYS</code>, its own apply lag (<code>APPLY_LAG_SECONDS</code>) and the
+  rows the applier wrote in it since the start (<code>APPLIED_ROWS</code>).</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">TABLE_SCHEMA</span><span class="p">,</span><span class="w"> </span><span class="k">TABLE_NAME</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="p">,</span><span class="w"> </span><span class="n">APPLY_LAG_SECONDS</span><span class="p">,</span><span class="w"> </span><span class="n">APPLIED_ROWS</span>
+<span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">INFORMATION_SCHEMA</span><span class="p">.</span><span class="n">DUCKDB_TABLES</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</code></pre></div>
+<p><code>APPLY_LAG_SECONDS</code> is the age of the oldest transaction committed in
+MySQL that changed this table and is not in DuckDB yet; 0 when the table
+has nothing pending, even while the applier commits other tables. Binary
+log the applier has not read yet counts for every table (its tables are
+unknown), so the value is never lower than the real lag. It is NULL when
+the applier is stopped or in error, and for <code>STALE</code> copies.</p>
+</li>
+<li>
+<p><strong><code>DUCKDB_HISTORY_REQUESTS</code></strong>: one row per history request applied on
+  this server (see <a href="../history-requests/#the-request-log">History requests</a>).</p>
+</li>
+</ul>
+<p>See also the MySQL manual on
+<a href="https://dev.mysql.com/doc/refman/9.7/en/information-schema.html">INFORMATION_SCHEMA</a>.</p>
+<h2 id="performance-schema">Performance Schema<a class="headerlink" href="#performance-schema" title="Permanent link">&para;</a></h2>
+<h3 id="stages">Stages<a class="headerlink" href="#stages" title="Permanent link">&para;</a></h3>
+<p>The plugin registers six stages under <code>stage/duckdb/</code>. Three of them carry
+progress in <code>WORK_COMPLETED</code> and <code>WORK_ESTIMATED</code> of
+<code>events_stages_current</code>, as InnoDB's <code>stage/innodb/alter table</code> does.</p>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>When</th>
+<th>Progress</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>stage/duckdb/copy load</code></td>
+<td>a user's <code>SECONDARY_LOAD</code> copies rows</td>
+<td>rows copied of InnoDB's estimate</td>
+</tr>
+<tr>
+<td><code>stage/duckdb/waiting for copy refresh</code></td>
+<td>a statement waits for the refresh of a copy after DDL (<code>duckdb_ddl_wait_refresh</code>, history requests, read-your-own-writes)</td>
+<td>rows of the refresh</td>
+</tr>
+<tr>
+<td><code>stage/duckdb/waiting for applier</code></td>
+<td>a statement waits for the binlog applier (<code>duckdb_offload_wait_applied</code>, history requests, <code>duckdb_check_copy</code>)</td>
+<td>yes, when it shows a refresh</td>
+</tr>
+<tr>
+<td><code>stage/duckdb/running query in DuckDB</code></td>
+<td>an offloaded query computes in DuckDB until its first rows</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>stage/duckdb/waiting to run in DuckDB (short lane)</code></td>
+<td>a short query waits for a place</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>stage/duckdb/waiting to run in DuckDB (heavy lane)</code></td>
+<td>a heavy query waits for a place</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p>The rows of a load are InnoDB's estimate, so the plugin never shows more
+than 99% before the end. The previous stage of the session comes back when
+the plugin's stage ends. Time in each stage comes from the stage timer, and
+totals per stage from the <code>events_stages_summary_*</code> tables. The full list
+is in <a href="../../reference/stages/">Performance Schema stages</a>.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>The <code>stage/duckdb/%</code> instruments and the <code>events_stages_current</code>
+consumer are off by default. Enable them in the configuration file:</p>
+<div class="highlight"><pre><span></span><code><span class="k">[mysqld]</span>
+<span class="na">performance-schema-instrument</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">'stage/duckdb/%=ON'</span>
+<span class="na">performance-schema-consumer-events-stages-current</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">ON</span>
+</code></pre></div>
+<p>or at runtime:</p>
+<div class="highlight"><pre><span></span><code><span class="k">UPDATE</span><span class="w"> </span><span class="n">performance_schema</span><span class="p">.</span><span class="n">setup_instruments</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">ENABLED</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'YES'</span><span class="p">,</span><span class="w"> </span><span class="n">TIMED</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'YES'</span>
+<span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">NAME</span><span class="w"> </span><span class="k">LIKE</span><span class="w"> </span><span class="s1">'stage/duckdb/%'</span><span class="p">;</span>
+<span class="k">UPDATE</span><span class="w"> </span><span class="n">performance_schema</span><span class="p">.</span><span class="n">setup_consumers</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">ENABLED</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'YES'</span>
+<span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">NAME</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'events_stages_current'</span><span class="p">;</span>
+</code></pre></div>
+<p>The progress of a refresh is also in <code>DUCKDB_TABLES</code> without them, and
+<code>SHOW PROCESSLIST</code> shows the plugin's states without them.</p>
+</div>
+<p><code>sys.processlist</code> shows each session's current stage with its progress.
+See the MySQL manual on the
+<a href="https://dev.mysql.com/doc/refman/9.7/en/performance-schema.html">Performance Schema</a>.</p>
+<h3 id="threads">Threads<a class="headerlink" href="#threads" title="Permanent link">&para;</a></h3>
+<p>The plugin's own threads appear in <code>performance_schema.threads</code> as
+background threads: <code>thread/duckdb/executor</code> for the executor pool (see
+<a href="../executor/">Executor pool and sessions</a>) and
+<code>thread/duckdb/binlog_reader</code> for the binlog applier.</p>
+<h2 id="show-processlist">SHOW PROCESSLIST<a class="headerlink" href="#show-processlist" title="Permanent link">&para;</a></h2>
+<p>While the plugin works for a session, the session's state text says what it
+waits for, with numbers. The text is refreshed while the wait lasts (about
+every 100 ms to once a second).</p>
+<table>
+<thead>
+<tr>
+<th>State text</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DuckDB: running the query (until its first rows)</code></td>
+<td>DuckDB computes the joins, aggregates and sorts of an offloaded query, during MySQL's optimization. <code>KILL QUERY</code> stops DuckDB.</td>
+</tr>
+<tr>
+<td><code>Waiting to run in DuckDB: heavy lane, N of M heavy queries running (...)</code></td>
+<td>a heavy query waits for a place (see <a href="../resources/#waiting-for-a-place">Resource governance</a>)</td>
+</tr>
+<tr>
+<td><code>Waiting to run in DuckDB: short lane, N of L queries running (...)</code></td>
+<td>a short query waits for a place</td>
+</tr>
+<tr>
+<td><code>DuckDB SECONDARY_LOAD of db.t: N of about M rows (P%), S s</code></td>
+<td>a load in progress; then the phase, for example <code>copying archived rows</code> or <code>committing</code></td>
+</tr>
+<tr>
+<td><code>Waiting for the DuckDB binlog applier (&lt;applier state&gt;): &lt;why&gt;, S s</code></td>
+<td>the statement waits for the applier</td>
+</tr>
+<tr>
+<td><code>Waiting for DuckDB copy refresh of db.t: N of about M rows (P%), S s</code></td>
+<td>the statement waits for a refresh after DDL; <code>(queued)</code> while it has not started</td>
+</tr>
+</tbody>
+</table>
+<p>The same sessions are in <code>performance_schema.processlist</code>, which the PMM
+custom queries read (no stage consumer needed there). The MySQL protocol
+cannot send a message to a client during its statement, so a statement that
+waited gets a note at the end.</p>
+<h2 id="explain-and-the-optimizer-trace">EXPLAIN and the optimizer trace<a class="headerlink" href="#explain-and-the-optimizer-trace" title="Permanent link">&para;</a></h2>
+<h3 id="explain">EXPLAIN<a class="headerlink" href="#explain" title="Permanent link">&para;</a></h3>
+<p><code>EXPLAIN</code> (any format) of a query that runs in DuckDB shows <code>in secondary
+engine DUCKDB</code> in MySQL's plan, and the plugin adds two notes with code 3877
+(<code>SHOW WARNINGS</code>):</p>
+<ul>
+<li><code>DuckDB SQL:</code> the SQL the plugin generated;</li>
+<li><code>DuckDB plan:</code> DuckDB's own plan for that SQL, the one that runs.</li>
+</ul>
+<p><code>SHOW WARNINGS</code> shows at most 512 bytes of a message, so long text is split
+into numbered notes (<code>DuckDB plan (1/4):</code>, <code>(2/4)</code>, ...). A refused query
+shows an InnoDB plan; with <code>use_secondary_engine = FORCED</code>, EXPLAIN fails
+with the reason. EXPLAIN takes no place in DuckDB and counts in
+<code>duckdb_offload_explained</code>. <code>EXPLAIN ANALYZE</code> is not available for
+secondary engines. Details and examples are in <a href="../../using/explain/">EXPLAIN</a>.</p>
+<h3 id="optimizer-trace">Optimizer trace<a class="headerlink" href="#optimizer-trace" title="Permanent link">&para;</a></h3>
+<p>With <code>SET optimizer_trace = 'enabled=on'</code>, <code>INFORMATION_SCHEMA.OPTIMIZER_TRACE</code>
+contains the plugin's decisions as objects:</p>
+<table>
+<thead>
+<tr>
+<th>Object</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>secondary_engine_not_used</code></td>
+<td>the InnoDB cost did not exceed <code>secondary_engine_cost_threshold</code>: <code>reason</code>, <code>cost</code>, <code>threshold</code></td>
+</tr>
+<tr>
+<td><code>duckdb_offload_candidate</code></td>
+<td>tried in DuckDB below the cost threshold because the plan scans a large loaded table (<code>duckdb_offload_min_rows</code>): <code>reason</code>, <code>table</code>, <code>cost</code></td>
+</tr>
+<tr>
+<td><code>duckdb_offload</code></td>
+<td><code>sql</code>: the generated DuckDB SQL; or <code>refused</code>: the reason</td>
+</tr>
+<tr>
+<td><code>duckdb_lane</code></td>
+<td>the lane: <code>lane</code> (<code>SHORT</code> or <code>HEAVY</code>), <code>reason</code>, and when known <code>innodb_cost</code> and <code>average_ms</code></td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="n">optimizer_trace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'enabled=on'</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">region</span><span class="p">,</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">region</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">JSON_EXTRACT</span><span class="p">(</span><span class="n">TRACE</span><span class="p">,</span><span class="w"> </span><span class="s1">'$**.duckdb_lane'</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">INFORMATION_SCHEMA</span><span class="p">.</span><span class="n">OPTIMIZER_TRACE</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="n">optimizer_trace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'enabled=off'</span><span class="p">;</span>
+</code></pre></div>
+<p>The cost MySQL estimated for the InnoDB plan is also in the session status
+<code>Last_query_cost</code> after the query ran with <code>use_secondary_engine = OFF</code>.</p>
+<h2 id="the-error-log">The error log<a class="headerlink" href="#the-error-log" title="Permanent link">&para;</a></h2>
+<p>The plugin writes to the server's error log as <code>Plugin duckdb reported:
+'...'</code>. Its progress messages are notes at information level: the plugin
+version at startup, the <a href="../resources/#cpus-available">CPUs available</a>, the
+lake opening, loads (every 10 seconds for long loads), refreshes after DDL,
+history requests made final. They appear only with
+<code>log_error_verbosity = 3</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">[mysqld]</span>
+<span class="na">log_error_verbosity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">3</span>
+</code></pre></div>
+<p>Warnings and errors appear at the default verbosity: thread counts
+<code>LOWERED</code> at startup, applier retries after out of memory, binary log gaps,
+refreshes that failed, a <code>DIFFERENT</code> answer of <code>duckdb_check_copy</code>, and the
+reasons the plugin did not load. Raising log levels is not needed to see
+problems: what matters is a warning or an error.</p>
+<p><a href="../../reference/variables/#duckdb_apply_debug_log"><code>duckdb_apply_debug_log</code></a>
+writes one line per decoded change and per table of each committed batch.
+It is a testing aid: on a busy server it fills the log quickly.</p>
+<h2 id="duckdb_check_copy">duckdb_check_copy<a class="headerlink" href="#duckdb_check_copy" title="Permanent link">&para;</a></h2>
+<p><code>duckdb_check_copy('db.table')</code> (or <code>'table'</code> in the current database)
+compares a copy with InnoDB row by row and answers in one line:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_check_copy</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">);</span>
+<span class="c1">-- sales.orders: identical, 4 rows in InnoDB and in the copy at binlog.000012:4711</span>
+</code></pre></div>
+<p>How it works:</p>
+<ol>
+<li>It waits for the applier to apply everything committed before.</li>
+<li>It blocks writes on the table while it reads it, as <code>SECONDARY_LOAD</code>
+   does (a large table blocks its writers for the whole scan). Other tables
+   and the applier go on.</li>
+<li>It copies InnoDB's rows into a DuckDB temporary table with the conversion
+   the load uses, and compares both ways (<code>EXCEPT ALL</code>): every column, NULLs,
+   DECIMAL digits, the weights of non-binary collations, ENUM and SET
+   values.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Answer</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>identical, N rows in InnoDB and in the copy at &lt;file&gt;:&lt;pos&gt;</code></td>
+<td>nothing to do</td>
+</tr>
+<tr>
+<td><code>... (M archived rows not compared)</code></td>
+<td>a history copy: only live rows have an InnoDB counterpart</td>
+</tr>
+<tr>
+<td><code>DIFFERENT, ...</code></td>
+<td>the copy is wrong, with counts and the first differing keys; the error log has the same line</td>
+</tr>
+<tr>
+<td><code>the binlog applier is refreshing the copy after a DDL: nothing compared ...</code></td>
+<td>run it again when the refresh is done</td>
+</tr>
+<tr>
+<td><code>the copy is not in use (being refreshed after a DDL): nothing to compare</code></td>
+<td>run it again when the table is <code>LOADED</code></td>
+</tr>
+</tbody>
+</table>
+<p>It is refused inside a transaction, without the <code>SELECT</code> privilege on the
+table, for a table without a copy, and while the lake is closed. It is the
+check to run after any incident. A <code>DIFFERENT</code> copy is repaired by a reload
+(<code>SECONDARY_UNLOAD</code> and <code>SECONDARY_LOAD</code> for a classic copy,
+<code>SECONDARY_LOAD</code> alone for a history copy, which keeps its archived rows),
+and is a bug worth reporting.</p>
+<h2 id="the-pmm-dashboard">The PMM dashboard<a class="headerlink" href="#the-pmm-dashboard" title="Permanent link">&para;</a></h2>
+<p>The source tree has a Grafana dashboard for
+<a href="https://docs.percona.com/percona-monitoring-and-management/">Percona Monitoring and Management</a>
+(PMM 3, or any Grafana with a Prometheus-compatible source) in
+<code>project_duckdb/monitoring/</code>:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>duckdb_pmm_dashboard.json</code></td>
+<td>the dashboard "MySQL DuckDB Secondary Engine"</td>
+</tr>
+<tr>
+<td><code>queries-duckdb-medium.yml</code></td>
+<td>PMM custom queries</td>
+</tr>
+<tr>
+<td><code>make_dashboard.py</code></td>
+<td>generates the JSON</td>
+</tr>
+</tbody>
+</table>
+<p>Its data comes from two sources:</p>
+<ol>
+<li><strong>Status variables, with nothing to install.</strong> PMM's <code>mysqld_exporter</code>
+   already collects <code>SHOW GLOBAL STATUS</code> and <code>SHOW GLOBAL VARIABLES</code>: every
+   numeric <code>duckdb_*</code> status variable becomes
+   <code>mysql_global_status_duckdb_*</code>, every numeric variable
+   <code>mysql_global_variables_duckdb_*</code>, and <code>duckdb_enabled</code> becomes 1 or 0.</li>
+<li><strong>Custom queries</strong> for what status variables cannot carry: one series per
+   copy from <code>DUCKDB_TABLES</code>, the sessions in a DuckDB state now from
+   <code>performance_schema.processlist</code> (count and oldest per state), the
+   <code>stage/duckdb/%</code> stages aggregated by stage, and the reason code of the
+   last refusal. They take no server-wide lock.</li>
+</ol>
+<p>The dashboard's rows: overview (plugin, applier state, lag, offload ratio,
+copies by state), offloaded queries now (running and waiting per lane,
+memory and spill), query offload, binlog applier (throughput, batches, busy
+time by part), history and DDL, copies and progress, DuckDB engine (memory
+against <code>duckdb_memory_limit</code>, WAL against <code>duckdb_checkpoint_threshold</code>,
+the largest batch against <code>duckdb_apply_batch_max_bytes</code>), executor and
+lanes, and configuration. The monitoring README there also lists alert
+expressions, for example an applier in error
+(<code>mysql_global_status_duckdb_apply_reader_state_code == 5</code>) or DuckDB out
+of memory (<code>increase(mysql_global_status_duckdb_apply_out_of_memory_retries[10m]) &gt; 0</code>).
+Installation steps are in <a href="../../operations/monitoring/">Monitoring</a>.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>The dashboard and the custom queries are written from the plugin's
+status variables and PMM's documented formats, and have not yet been
+run against a live PMM installation: check them at the first install.
+The size of the lake on disk is not exposed by the plugin yet.</p>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

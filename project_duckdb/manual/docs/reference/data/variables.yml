@@ -88,8 +88,8 @@ duckdb_history_check_only:
     a history copy (adopt, reattach, resync) and always ends with an error giving
     the result.
 duckdb_history_request_wait_timeout:
-  description: 'How long `duckdb_history_delete` / `duckdb_history_update` wait
-    for the binlog applier (0: no limit). Local mode: an error, nothing changed.
+  description: 'How long `duckdb_history_delete` / `duckdb_history_update` (and a
+    replicated `duckdb_history_restore`) wait for the binlog applier (0: no limit). Local mode: an error, nothing changed.
     Replicated mode: the result says `request pending` (the request is in the binary
     log; every server applies it).'
 duckdb_history_scope:
@@ -124,6 +124,13 @@ duckdb_offload_float_aggregates:
     order, so the last digits can differ from InnoDB and between runs. APPROXIMATE
     runs them in DuckDB; REFUSE runs such queries on InnoDB (under FULL scope they
     fail).'
+duckdb_offload_ungrouped_columns:
+  description: 'A column shown or sorted after GROUP BY without being grouped or aggregated,
+    when `sql_mode` has no `ONLY_FULL_GROUP_BY`: MySQL takes the value of a row of
+    the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope
+    they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest
+    primary key of the column''s table (its sort order too), which may not be InnoDB''s:
+    with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB''s.'
 duckdb_offload_min_rows:
   description: 'Also try a query in DuckDB when MySQL''s plan reads a loaded table
     of at least this many rows by a full scan, full index scan or non-unique index
@@ -158,6 +165,21 @@ duckdb_threads:
   maximum: 'the CPUs available: the smaller of the CPU affinity and the cgroup CPU
     quota, counted at startup ([Resources](../config/resources.md))'
   minimum: '1'
+duckdb_files_path:
+  description: 'Directory where `duckdb_export` writes Parquet, CSV and JSON files
+    and `duckdb_import` and `duckdb_history_import` read them (DWL#14). Empty (the
+    default): no exports or imports. A relative path is resolved against
+    the datadir. Must not be the datadir, contain it, or be inside it, and must be
+    apart from the repository directory and the spill directory (DuckDB writes
+    there). Not created by the server. Exports and imports also need the `FILE`
+    privilege, as `SELECT ... INTO OUTFILE`. Read only: set it in the configuration file.'
+duckdb_restore_path:
+  description: 'Directory `duckdb_history_restore` reads backup copies of the repository
+    from (DWL#14). Empty (the default): no restores. A relative path is resolved
+    against the datadir. Must not be the datadir, contain it, or be inside it (except
+    inside the repository directory). Not created by the server: usually a backup
+    volume, mounted read-only; DuckDB may read only the repository directory, the
+    spill directory and this one. Read only: set it in the configuration file.'
 duckdb_tmp_path:
   description: 'Directory of DuckDB''s temporary data (spills). Empty: `<duckdb_data_path>/tmp`;
     a relative path is resolved against the datadir. Must not be the datadir or

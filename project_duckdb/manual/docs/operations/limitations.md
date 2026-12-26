@@ -66,9 +66,11 @@ operation.
 - XtraBackup does not back up the copy by itself: an online backup runs
   `duckdb_backup_begin` before XtraBackup and `duckdb_backup_end` after it,
   with no DDL on tables with a copy meanwhile (XtraBackup's default
-  `--lock-ddl=ON`). `CLONE INSTANCE` of the copy, XtraBackup handling the
-  copy by itself and a logical backup of history tables are not available
-  yet (see [Backup and restore](backup.md)).
+  `--lock-ddl=ON`). `CLONE INSTANCE` does not copy it either: the same
+  functions go around the CLONE and the copy is moved to the recipient by
+  hand. XtraBackup or CLONE handling the copy by themselves and a logical
+  backup of history tables are not available yet (see
+  [Backup and restore](backup.md)).
 
 ## Replicas
 

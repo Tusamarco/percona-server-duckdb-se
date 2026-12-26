@@ -1,0 +1,297 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_restore_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+CREATE TABLE h (id INT PRIMARY KEY, v INT, s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+e ENUM('x', 'y'))
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 1, 'Row1', 'x'), (2, 2, 'row2', 'y'), (3, 3, 'Row3', 'x'),
+(4, 4, 'row4', 'y'), (5, 5, 'Row5', 'x'), (6, 6, 'row6', 'y'), (7, 7, 'Row7', 'x'),
+(8, 8, 'row8', 'y');
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE hu (id INT PRIMARY KEY, v INT)
+SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO hu VALUES (1, 1), (2, 2), (3, 3), (4, 4);
+ALTER TABLE hu SECONDARY_LOAD;
+CREATE TABLE c (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO c VALUES (1, 1);
+ALTER TABLE c SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id <= 6;
+SET gtid_next = 'AUTOMATIC';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hu WHERE id <= 3;
+SET gtid_next = 'AUTOMATIC';
+# 2 live rows, 6 archived
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+id	v	s	e
+1	1	Row1	x
+2	2	row2	y
+3	3	Row3	x
+4	4	row4	y
+5	5	Row5	x
+6	6	row6	y
+7	7	Row7	x
+8	8	row8	y
+# The backup
+SELECT duckdb_backup_begin('VARDIR/tmp/duckdb_restore/b1') AS result;
+result
+backup begun
+SELECT duckdb_backup_end('VARDIR/tmp/duckdb_restore/b1') AS result;
+result
+segment written
+# After the backup: archived rows 1-4 deleted, 5 changed, 7 archived
+SELECT duckdb_history_delete('DELETE FROM h WHERE id <= 4', FALSE) AS result;
+result
+request 1: 4 rows deleted
+SELECT duckdb_history_update('UPDATE h SET v = 500 WHERE id = 5', FALSE) AS result;
+result
+request 2: 1 rows updated
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 7;
+SET gtid_next = 'AUTOMATIC';
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+id	v	s	e
+5	500	Row5	x
+6	6	row6	y
+7	7	Row7	x
+8	8	row8	y
+# Check only: nothing changes
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb') AS result;
+result
+check only: 4 archived rows would be restored, 1 already present, 1 different; see SHOW WARNINGS, mode "replace" replaces them
+Warnings:
+Warning	3877	different in the copy: id = 5, archived at TIME
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	different in the copy: id = 5, archived at TIME
+SET SESSION duckdb_history_check_only = OFF;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+id	v	s	e
+5	500	Row5	x
+6	6	row6	y
+7	7	Row7	x
+8	8	row8	y
+# Restore: rows 1-4 back, 5 reported, 6 present, 7 and 8 untouched
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb') AS result;
+result
+request 3: 4 archived rows restored, 1 already present, 1 different; see SHOW WARNINGS, mode "replace" replaces them
+Warnings:
+Warning	3877	different in the copy: id = 5, archived at TIME
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	different in the copy: id = 5, archived at TIME
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+id	v	s	e
+1	1	Row1	x
+2	2	row2	y
+3	3	Row3	x
+4	4	row4	y
+5	500	Row5	x
+6	6	row6	y
+7	7	Row7	x
+8	8	row8	y
+# The hidden columns came with the rows: a _ci comparison offloaded
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ROW1';
+id
+1
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ e, COUNT(*) FROM h GROUP BY e ORDER BY e;
+e	COUNT(*)
+x	4
+y	4
+# Again: nothing to restore
+SELECT duckdb_history_restore('h', 'b1/repository.duckdb') AS result;
+result
+request 4: 0 archived rows restored, 5 already present, 1 different; see SHOW WARNINGS, mode "replace" replaces them
+Warnings:
+Warning	3877	different in the copy: id = 5, archived at TIME
+# Mode replace: row 5 gets the backup's values
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"mode": "replace"}') AS result;
+result
+request 5: 0 archived rows restored, 5 already present, 1 different (replaced)
+Warnings:
+Warning	3877	replaced in the copy: id = 5, archived at TIME
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+id	v	s	e
+1	1	Row1	x
+2	2	row2	y
+3	3	Row3	x
+4	4	row4	y
+5	5	Row5	x
+6	6	row6	y
+7	7	Row7	x
+8	8	row8	y
+# A time range: archive times are UTC
+SELECT duckdb_history_delete('DELETE FROM h WHERE id <= 2', FALSE) AS result;
+result
+request 6: 2 rows deleted
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb',
+'{"archived_from": "2100-01-01 00:00:00"}') AS result;
+result
+request 7: 0 archived rows restored, 0 already present, 0 different
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb',
+'{"archived_from": "2000-01-01", "archived_to": "2100-01-01"}') AS result;
+result
+request 8: 2 archived rows restored, 4 already present, 0 different
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+id	v	s	e
+1	1	Row1	x
+2	2	row2	y
+3	3	Row3	x
+4	4	row4	y
+5	5	Row5	x
+6	6	row6	y
+7	7	Row7	x
+8	8	row8	y
+# The request log
+SELECT ID, KIND, TABLE_NAME, ROWS_CHANGED, STATE, UNDO_MODE, UNDO_UNTIL FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE ID > 0 AND KIND = 'RESTORE' ORDER BY ID;
+ID	KIND	TABLE_NAME	ROWS_CHANGED	STATE	UNDO_MODE	UNDO_UNTIL
+ID	RESTORE	h	4	done	none	NULL
+ID	RESTORE	h	0	done	none	NULL
+ID	RESTORE	h	1	done	none	NULL
+ID	RESTORE	h	0	done	none	NULL
+ID	RESTORE	h	2	done	none	NULL
+SELECT duckdb_history_undo(RID);
+ERROR HY000: duckdb_history_undo UDF failed; request RID has no undo (its table has no history_undo_days, the session had duckdb_history_undo = OFF, or it changed live rows only)
+# A renamed table: source_table names it in the backup
+RENAME TABLE h TO h2;
+SELECT duckdb_history_delete('DELETE FROM h2 WHERE id = 3', FALSE) AS result;
+result
+request 9: 1 rows deleted
+SELECT duckdb_history_restore('test.h2', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; the backup VARDIR/tmp/duckdb_restore/b1/repository.duckdb has no copy of test.h2
+SELECT duckdb_history_restore('test.h2', 'b1/repository.duckdb', '{"source_table": "test.h"}') AS result;
+result
+request 10: 1 archived rows restored, 5 already present, 0 different
+RENAME TABLE h2 TO h;
+# Undo (a table with history_undo_days): the rows added go, the rows
+# replaced get their values back
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM hu WHERE id <= 2', FALSE) AS result;
+result
+request 11: 2 rows deleted; undo skipped (session: duckdb_history_undo = OFF)
+SELECT duckdb_history_update('UPDATE hu SET v = 300 WHERE id = 3', FALSE) AS result;
+result
+request 12: 1 rows updated; undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+id	v
+3	300
+4	4
+SELECT duckdb_history_restore('test.hu', 'b1/repository.duckdb', '{"mode": "replace"}') AS result;
+result
+request <n>: 2 archived rows restored, 0 already present, 1 different (replaced); undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+Warnings:
+Warning	3877	replaced in the copy: id = 3, archived at TIME
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+id	v
+1	1
+2	2
+3	3
+4	4
+SELECT ROWS_CHANGED, STATE, UNDO_MODE, UNDO_UNTIL IS NOT NULL AS has_window FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE ID = RID;
+ROWS_CHANGED	STATE	UNDO_MODE	has_window
+3	done	table	1
+SELECT duckdb_history_undo(RID) AS result;
+result
+request RID undone: 2 restored rows removed, 1 replaced rows given their values back
+# back to the state before the restore
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+id	v
+3	300
+4	4
+SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE ID = RID;
+STATE
+undone
+# Newest first: a later undoable delete must be undone before the restore
+SELECT duckdb_history_restore('test.hu', 'b1/repository.duckdb') AS result;
+result
+request <n>: 2 archived rows restored, 0 already present, 1 different; see SHOW WARNINGS, mode "replace" replaces them; undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+Warnings:
+Warning	3877	different in the copy: id = 3, archived at TIME
+SELECT duckdb_history_delete('DELETE FROM hu WHERE id = 1', FALSE) AS result;
+result
+request <n>: 1 rows deleted; undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT duckdb_history_undo(RID);
+ERROR HY000: duckdb_history_undo UDF failed; undo request DID first: requests on a table are undone newest first
+SELECT duckdb_history_undo(DID) AS result;
+result
+request DID undone: 1 rows restored
+# Made final: the undo image goes, the restored rows stay
+SELECT duckdb_history_undo_purge(RID) AS result;
+result
+request RID is final: 2 undo rows dropped
+SELECT duckdb_history_undo(RID);
+ERROR HY000: duckdb_history_undo UDF failed; request RID is final (purge)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+id	v
+1	1
+2	2
+3	300
+4	4
+# The session without undo: none kept
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM hu WHERE id = 2', FALSE) AS result;
+result
+request 16: 1 rows deleted; undo skipped (session: duckdb_history_undo = OFF)
+SELECT duckdb_history_restore('test.hu', 'b1/repository.duckdb') AS result;
+result
+request <n>: 1 archived rows restored, 1 already present, 1 different; see SHOW WARNINGS, mode "replace" replaces them; undo skipped (session: duckdb_history_undo = OFF)
+Warnings:
+Warning	3877	different in the copy: id = 3, archived at TIME
+SET SESSION duckdb_history_undo = ON;
+# Refused: options
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"mode": "all"}');
+ERROR HY000: duckdb_history_restore UDF failed; options: mode is "missing" (the default) or "replace"
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"when": 1}');
+ERROR HY000: duckdb_history_restore UDF failed; options: unknown key "when" (mode, archived_from, archived_to, source_table, replicate)
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"archived_to": "yesterday"}');
+ERROR HY000: duckdb_history_restore UDF failed; options: "yesterday" is not a time (YYYY-MM-DD hh:mm:ss, UTC, as the archive times are kept)
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '[1]');
+ERROR HY000: duckdb_history_restore UDF failed; options: a JSON object is expected, for example '{"mode": "replace"}'
+# Refused: the file
+SELECT duckdb_history_restore('test.h', '../duckdb_restore/b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; the file must be a path relative to duckdb_restore_path, without '..' or quotes: '../duckdb_restore/b1/repository.duckdb'
+SELECT duckdb_history_restore('test.h', '/etc/passwd');
+ERROR HY000: duckdb_history_restore UDF failed; the file must be a path relative to duckdb_restore_path, without '..' or quotes: '/etc/passwd'
+SELECT duckdb_history_restore('test.h', 'b1/none.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; VARDIR/tmp/duckdb_restore/b1/none.duckdb is not a file (duckdb_restore_path VARDIR/tmp/duckdb_restore)
+SELECT duckdb_history_restore('test.h', 'b1/not_duckdb.txt');
+ERROR HY000: duckdb_history_restore UDF failed; cannot open VARDIR/tmp/duckdb_restore/b1/not_duckdb.txt as a DuckDB repository: ...
+# Refused: the table
+SELECT duckdb_history_restore('test.c', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; test.c does not keep history: its copy is rebuilt from InnoDB with SECONDARY_LOAD, there is nothing to restore
+SELECT duckdb_history_restore('test.nothere', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; test.nothere has no loaded DuckDB copy
+SELECT duckdb_history_restore('nodot.', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; the table must be given as db.table (or table, with a default database): 'nodot.'
+SELECT duckdb_history_restore('test.h');
+ERROR HY000: Can't initialize function 'duckdb_history_restore'; duckdb_history_restore(table, file [, options]): two or three arguments
+# Refused: in a transaction, without DUCKDB_HISTORY_ADMIN, without INSERT
+BEGIN;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; not accepted inside a transaction
+ROLLBACK;
+CREATE USER rs_user@localhost;
+GRANT SELECT ON test.* TO rs_user@localhost;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; the DUCKDB_HISTORY_ADMIN privilege is required
+GRANT DUCKDB_HISTORY_ADMIN ON *.* TO rs_user@localhost;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; INSERT privilege on test.h is required
+DROP USER rs_user@localhost;
+# Refused: the structure changed since the backup (every difference)
+ALTER TABLE h ADD COLUMN extra INT, MODIFY s VARCHAR(10) COLLATE utf8mb4_bin;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb');
+ERROR HY000: duckdb_history_restore UDF failed; the structure of test.h does not match its copy in the backup (2 differences, see SHOW WARNINGS); nothing restored
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	column s: VARCHAR|varchar(10)|null|utf8mb4_0900_ai_ci in the backup's copy, VARCHAR|varchar(10)|null|utf8mb4_bin in the table
+Warning	3877	column extra: in the table, not in the backup's copy
+Error	3200	duckdb_history_restore UDF failed; the structure of test.h does not match its copy in the backup (2 differences, see SHOW WARNINGS); nothing restored
+DROP TABLE h, hu, c;
+Warnings:
+Warning	3877	DuckDB copy of test.h kept and marked stale: it holds archived rows
+Warning	3877	DuckDB copy of test.hu kept and marked stale: it holds archived rows
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;

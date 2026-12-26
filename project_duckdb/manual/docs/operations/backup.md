@@ -244,15 +244,201 @@ in a copy restored with its own segment and InnoDB backup.
 The functions' own refusals (privileges, directory, a backup already there)
 are in [Functions](../reference/functions.md#duckdb_backup_begin).
 
+## New replica with CLONE {#clone}
+
+`CLONE INSTANCE` copies InnoDB, not the DuckDB repository: the clone plugin
+asks each storage engine for its data, and the DuckDB copy is not a storage
+engine's data. The same two functions bracket the CLONE as they bracket
+XtraBackup: the donor's copy at P, the clone at its point X, the binary
+log segment from P past X. The recipient's lake directory is kept by the
+clone (`duckdb_data` is not an InnoDB file), so we replace its contents.
+
+Needed, besides the clone plugin's own requirements: on the donor, the
+privileges and the backup directory of the [online
+backup](#xtrabackup); a way to copy that directory to the recipient
+(rsync over ssh, a shared file system).
+
+1. On the recipient, keep the plugin off until its lake is replaced. The
+   setting survives the clone, so its restart does not use the old lake
+   (whose copies are not the donor's) for offloaded queries:
+
+    ```sql
+    SET PERSIST duckdb_enable = OFF;
+    ```
+
+2. On the donor, copy the repository:
+
+    ```sql
+    SELECT duckdb_backup_begin('/backups/clone1/duckdb');
+    ```
+
+3. On the recipient, clone. With a supervisor (systemd, mysqld_safe) the
+   recipient restarts on the cloned data; without one it stops, with
+   `ERROR 3707 ... mysqld is not managed by supervisor process`, and we
+   start it again:
+
+    ```sql
+    CLONE INSTANCE FROM 'clone_user'@'donor':3306 IDENTIFIED BY '...';
+    ```
+
+4. On the donor, after the clone has ended, write the segment:
+
+    ```sql
+    SELECT duckdb_backup_end('/backups/clone1/duckdb');
+    ```
+
+5. On the recipient, stop mysqld, replace the repository with the
+   donor's and its segment, start it, and switch the plugin on. The
+   restore replays the segment up to the clone's point and goes on:
+
+    ```bash
+    systemctl stop mysqld
+    cd /var/lib/mysql/duckdb_data
+    rm -rf repository.duckdb repository.duckdb.wal binlog_segment
+    rsync -av donor:/backups/clone1/duckdb/repository.duckdb \
+              donor:/backups/clone1/duckdb/binlog_segment ./
+    chown -R mysql:mysql /var/lib/mysql/duckdb_data
+    systemctl start mysqld
+    ```
+
+    ```sql
+    SET PERSIST duckdb_enable = ON;
+    SELECT duckdb_check_copy('sales.orders');
+    ```
+
+    The error log shows the replay, as in step 3 of the
+    [restore](#xtrabackup); then remove `binlog_segment`.
+
+The old `repository.duckdb.wal` must go with the old repository: DuckDB
+would replay it into the new file. Without step 1, a recipient restarted
+on its old lake stops its applier with `the last transaction applied to
+the DuckDB copies, ..., is not in this server's gtid_executed`, but until
+step 5 its old copies can still answer offloaded queries.
+
+Why the clone plugin does not copy the repository itself: the plugin asks
+the engines in no defined order (it walks a hash of the storage engine
+plugins), and in our test it asked DuckDB before InnoDB, so the copy could
+not be taken at InnoDB's point or later. A CLONE that carries the copy
+needs a defined order or a call after InnoDB's copy from the server.
+
+## Point-in-time recovery {#pitr}
+
+After a restore from an [online backup](#xtrabackup), the source's binary
+logs bring the server to a later point, for example just before a wrong
+statement. The replayed transactions go into the restored server's own
+binary log, so the applier follows them like any other: purges tagged
+`duckdb_avoid_purge` keep their tag (`mysqlbinlog` writes the full GTID,
+tag included) and archive their rows in the copy, untagged deletes
+delete.
+
+1. Restore the backup ([Restore](#xtrabackup)) and wait until the
+   replay of its segment has ended
+   ([`duckdb_apply_reader_state`](../reference/status.md#duckdb_apply_reader_state)
+   `idle`).
+2. Find the wrong transaction in the source's binary logs, for example
+   with `mysqlbinlog --verbose`, and note its GTID.
+3. Replay the source's binary logs, all of them from the one that holds
+   the backup's point, without that transaction. Transactions the
+   restored server already has are skipped by their GTIDs:
+
+    ```bash
+    mysqlbinlog --exclude-gtids='3e11fa47-...:118' \
+        /backups/source-binlogs/binlog.000041 /backups/source-binlogs/binlog.000042 ... \
+      | mysql -u root -p
+    ```
+
+    `--stop-position`, `--stop-datetime` or `--include-gtids` select the
+    end point instead, as for any recovery.
+
+4. Check the copies:
+
+    ```sql
+    SELECT duckdb_check_copy('sales.orders');
+    ```
+
+The user that runs the replay needs the privileges of any `mysqlbinlog`
+replay (the output sets `gtid_next` and other restricted session
+variables) and, for the tagged purges, `TRANSACTION_GTID_TAG` (tested as
+root). Keep the source's binary logs from the
+backup's point on: a purge of them before the replay leaves a gap that
+nothing fills.
+
+## Restore one table's history {#history-restore}
+
+When archived rows of one history table are gone by mistake (a
+`duckdb_history_delete` past its undo window, a delete without undo), a
+backup of the repository brings them back without restoring the server.
+[`duckdb_history_restore`](../reference/functions.md#duckdb_history_restore)
+reads the backup's copy of the table and adds the archived rows the live
+copy does not have; nothing else changes, and the server keeps running.
+
+DuckDB may read only the repository directory, the spill directory and
+[`duckdb_restore_path`](../reference/variables.md#duckdb_restore_path).
+Backups are large, so we do not copy them next to the repository: the best
+practice is a backup volume mounted read-only at the same path on every
+server that may need a restore, named in the configuration:
+
+```ini
+[mysqld]
+loose-duckdb_restore_path = /mnt/duckdb-backups
+```
+
+(read only: a restart applies it; a volume mounted later is fine). A
+symbolic link from the repository directory to the volume does not work:
+DuckDB follows the link and refuses the path.
+
+1. Count first, nothing changes:
+
+    ```sql
+    SET SESSION duckdb_history_check_only = ON;
+    SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb');
+    -- check only: 1520 archived rows would be restored, 48210 already present, 0 different
+    SET SESSION duckdb_history_check_only = OFF;
+    ```
+
+2. Restore, all rows or a time range of archive times (UTC):
+
+    ```sql
+    SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb',
+                                  '{"archived_from": "2026-11-01", "archived_to": "2026-11-30 23:59:59"}');
+    ```
+
+3. Rows changed since the backup are listed as "different" and left as
+   they are; `'{"mode": "replace"}'` gives them the backup's values.
+4. On a table with `history_undo_days`, the result names the undo:
+   `SELECT duckdb_history_undo(<id>)` removes the rows the restore added and
+   gives the replaced rows their values back, within the window, like the
+   other [history requests](../using/history-requests.md#undo).
+
+The table's structure must be the one it had at the backup: after a column
+change the backup's rows cannot be restored into it.
+
+By default only this server changes. With `'{"replicate": true}'`, run on
+the source, the restore goes through the binary log and every server
+restores from the same file under its own `duckdb_restore_path`: the backup
+volume mounted at each of them, the same relative path everywhere.
+
+```sql
+SELECT duckdb_history_restore('sales.orders', '2026-12-22/duckdb/repository.duckdb',
+                              '{"replicate": true}');
+-- request 12: 1520 archived rows restored, 48210 already present, 0 different (replicated)
+```
+
+Each server checks that it finds the source's counts; a server whose
+history differs records the restore as failed and is repaired with a local
+restore. A server where the file is missing stops its applier: see
+[Troubleshooting](troubleshooting.md#restore-file-missing).
+
 ## Not available yet {#not-yet}
 
-- CLONE of the copy with `CLONE INSTANCE`.
 - XtraBackup taking and restoring the copy itself, in one command.
 - A logical backup (for example mydumper / myloader) of history tables: the
   archived rows are read only under FULL scope, and a restore must put them
-  back into the DuckDB copy, not into InnoDB as live rows.
-- Point-in-time recovery with `mysqlbinlog` replay, tested with history
-  tables.
+  back into the DuckDB copy, not into InnoDB as live rows. The archived rows
+  can be written to files with
+  [`duckdb_export`](import-export.md#export) (scope FULL) and put back into
+  the copy with [`duckdb_history_import`](import-export.md#history-import);
+  the live rows into InnoDB with [`duckdb_import`](import-export.md#live-import).
 
 They are planned in DWL#14. Until then, a new replica with history tables is
-built from an online backup taken with the procedure above.
+built from an online backup or with CLONE, with the procedures above.

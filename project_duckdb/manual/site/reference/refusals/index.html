@@ -1,0 +1,3429 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../stages/">
+      
+      
+        <link rel="next" href="../../operations/backup/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Refusal reasons - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#refusal-reasons" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Refusal reasons
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../architecture/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../variables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../operations/backup/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/comparison/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/sql-support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../architecture/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/applier/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/offload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#where-the-reason-appears" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the reason appears
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Where the reason appears">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-to-read-a-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How to read a code
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tables-and-copies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tables and copies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#session-statement-and-freshness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Session, statement and freshness
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#execution-and-resources" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Execution and resources
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#collations-and-strings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Collations and strings
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Collations and strings">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#like" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LIKE
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#types-literals-and-comparisons" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Types, literals and comparisons
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#functions-and-arithmetic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Functions and arithmetic
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aggregates-grouping-and-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates, grouping and windows
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#query-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query structure
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Query structure">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#translation-internals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Translation internals
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#errors-that-are-not-refusals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors that are not refusals
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison with other implementations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#where-the-reason-appears" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the reason appears
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Where the reason appears">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-to-read-a-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How to read a code
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tables-and-copies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tables and copies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#session-statement-and-freshness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Session, statement and freshness
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#execution-and-resources" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Execution and resources
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#collations-and-strings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Collations and strings
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Collations and strings">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#like" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LIKE
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#types-literals-and-comparisons" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Types, literals and comparisons
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#functions-and-arithmetic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Functions and arithmetic
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aggregates-grouping-and-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregates, grouping and windows
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#query-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query structure
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Query structure">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#translation-internals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Translation internals
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#errors-that-are-not-refusals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors that are not refusals
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="refusal-reasons">Refusal reasons<a class="headerlink" href="#refusal-reasons" title="Permanent link">&para;</a></h1>
+<p>When the plugin cannot run a query in DuckDB with exactly InnoDB's result,
+it refuses it. This page explains where the reason of a refusal appears and
+lists every reason code the plugin reports, grouped by topic, with its
+meaning and what to do.</p>
+<p>A refusal is not an error by itself:</p>
+<ul>
+<li>with <code>use_secondary_engine = ON</code> the query runs on InnoDB, silently;</li>
+<li>with <code>use_secondary_engine = FORCED</code> it fails with error 3877
+  (<code>ER_SECONDARY_ENGINE_PLUGIN</code>): <code>the DuckDB secondary engine cannot run
+  this query: &lt;reason&gt;</code>;</li>
+<li>a query that can only run in DuckDB (a history table under
+  <a href="../../using/history/"><code>duckdb_history_scope = FULL</code></a>, CUBE and GROUPING
+  SETS) fails with the same error.</li>
+</ul>
+<p>What can be offloaded is described in <a href="../../using/sql-support/">SQL support</a>.</p>
+<h2 id="where-the-reason-appears">Where the reason appears<a class="headerlink" href="#where-the-reason-appears" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Where</th>
+<th>What it shows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../status/#duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code></a></td>
+<td>The reason of the last refusal on the server (any session). <a href="../status/#duckdb_offload_refused"><code>duckdb_offload_refused</code></a> counts the refusals.</td>
+</tr>
+<tr>
+<td>Error 3877</td>
+<td>With <code>FORCED</code>, or for a query that can only run in DuckDB.</td>
+</tr>
+<tr>
+<td>Optimizer trace</td>
+<td>A <code>duckdb_offload</code> object with <code>"refused": "&lt;reason&gt;"</code>.</td>
+</tr>
+<tr>
+<td><a href="../../using/explain/">EXPLAIN</a></td>
+<td>A refused query shows an InnoDB plan (no <code>in secondary engine DUCKDB</code>); with <code>FORCED</code>, EXPLAIN fails with the reason.</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">use_secondary_engine</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">FORCED</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="k">UPPER</span><span class="p">(</span><span class="n">ci</span><span class="p">),</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="k">g</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="k">UPPER</span><span class="p">(</span><span class="n">ci</span><span class="p">);</span>
+<span class="c1">-- ERROR 3877: the DuckDB secondary engine cannot run this query:</span>
+<span class="c1">--   unsupported_function:upper</span>
+
+<span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">use_secondary_engine</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">ON</span><span class="p">,</span><span class="w"> </span><span class="n">optimizer_trace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'enabled=on'</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="k">UPPER</span><span class="p">(</span><span class="n">ci</span><span class="p">),</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="k">g</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="k">UPPER</span><span class="p">(</span><span class="n">ci</span><span class="p">);</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">JSON_EXTRACT</span><span class="p">(</span><span class="n">TRACE</span><span class="p">,</span><span class="w"> </span><span class="s1">'$**.duckdb_offload'</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">information_schema</span><span class="p">.</span><span class="n">OPTIMIZER_TRACE</span><span class="p">;</span>
+<span class="k">SHOW</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">STATUS</span><span class="w"> </span><span class="k">LIKE</span><span class="w"> </span><span class="s1">'duckdb_offload_last_refusal'</span><span class="p">;</span>
+</code></pre></div>
+<p>A query below <code>secondary_engine_cost_threshold</code> (and not caught by
+<a href="../variables/#duckdb_offload_min_rows"><code>duckdb_offload_min_rows</code></a>) is never
+tried in DuckDB, so it has no refusal reason (see
+<a href="../../using/queries/#when-mysql-uses-duckdb-changing-the-thresholds">Queries in DuckDB</a>).</p>
+<h3 id="how-to-read-a-code">How to read a code<a class="headerlink" href="#how-to-read-a-code" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Many codes carry a detail after a colon: the table, column, function or
+  collation concerned (<code>not_loaded:shop.orders</code>,
+  <code>unsupported_function:upper</code>, <code>collation:name (latin1_german2_ci)</code>).</li>
+<li>A few codes carry a sentence that explains them
+  (<code>sum_or_avg_of_float: DuckDB adds FLOAT / DOUBLE values ...</code>).</li>
+<li>Codes produced by DuckDB itself carry DuckDB's message
+  (<code>duckdb_execution: &lt;DuckDB error&gt;</code>), cut to about 200 characters.</li>
+</ul>
+<p>Most codes in the groups "Translation internals" mark plan shapes that the
+translator does not handle; they are rare, and a report of the query helps.</p>
+<h2 id="tables-and-copies">Tables and copies<a class="headerlink" href="#tables-and-copies" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>not_loaded:&lt;db&gt;.&lt;table&gt;</code></td>
+<td>The table has no usable DuckDB copy: never loaded, unloaded, or stale.</td>
+<td>Load it (<code>ALTER TABLE ... SECONDARY_LOAD</code>); for a stale copy see <a href="../../using/load-unload/">Load, unload and drop</a>.</td>
+</tr>
+<tr>
+<td><code>table_refreshing:&lt;db&gt;.&lt;table&gt;</code></td>
+<td>The copy is being rebuilt after a DDL (queued or running on the applier's refresh worker).</td>
+<td>Wait until <a href="../information-schema/#duckdb_tables"><code>DUCKDB_TABLES.STATE</code></a> is <code>LOADED</code>; see <a href="../../using/ddl/">DDL</a>.</td>
+</tr>
+<tr>
+<td><code>diverged:&lt;db&gt;.&lt;table&gt;</code></td>
+<td>A history request with <code>force</code> changed live rows of the copy: it no longer matches InnoDB.</td>
+<td><code>ALTER TABLE ... SECONDARY_LOAD</code> (resync, history kept); see <a href="../../using/history-requests/">History requests</a>.</td>
+</tr>
+<tr>
+<td><code>no_primary_key</code></td>
+<td>The table has no primary key.</td>
+<td>Tables without a primary key cannot have a copy.</td>
+</tr>
+<tr>
+<td><code>not_secondary_column:&lt;column&gt;</code></td>
+<td>The column is excluded from the secondary engine (<code>NOT SECONDARY</code>).</td>
+<td>Do not use the column in queries meant for DuckDB.</td>
+</tr>
+<tr>
+<td><code>table_not_open</code></td>
+<td>The table was not open when the query was translated.</td>
+<td>Internal; report the query.</td>
+</tr>
+<tr>
+<td><code>table_function</code></td>
+<td>A table function (<code>JSON_TABLE</code>) in FROM.</td>
+<td>Not supported.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="session-statement-and-freshness">Session, statement and freshness<a class="headerlink" href="#session-statement-and-freshness" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>unsupported_statement</code></td>
+<td>Not a SELECT (INSERT ... SELECT, CREATE ... SELECT, UPDATE, DELETE).</td>
+<td>Only reads are offloaded.</td>
+</tr>
+<tr>
+<td><code>written_in_transaction</code></td>
+<td>The session wrote in its open transaction: DuckDB does not have its uncommitted rows.</td>
+<td>Commit first.</td>
+</tr>
+<tr>
+<td><code>sql_mode:PAD_CHAR_TO_FULL_LENGTH</code></td>
+<td>The deprecated mode pads CHAR values; the copy stores them without trailing spaces.</td>
+<td>Remove the mode.</td>
+</tr>
+<tr>
+<td><code>history_scope_full_without_privilege</code></td>
+<td><code>duckdb_history_scope</code> is <code>FULL</code> but the account lacks <code>DUCKDB_HISTORY_READER</code>.</td>
+<td>Grant the <a href="../privileges/#duckdb_history_reader">privilege</a> or use <code>LIVE</code>.</td>
+</tr>
+<tr>
+<td><code>applier_behind</code></td>
+<td>With <a href="../variables/#duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code></a> the applier did not apply the session's last commit within <a href="../variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a> (or the wait was killed).</td>
+<td>Check the applier lag (<a href="../information-schema/#duckdb_tables"><code>DUCKDB_TABLES.APPLY_LAG_SECONDS</code></a>); raise the timeout.</td>
+</tr>
+<tr>
+<td><code>applier_not_running</code></td>
+<td>The binlog applier is stopped or in error, so the session's commit cannot reach DuckDB.</td>
+<td>Check <a href="../status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>; see <a href="../../operations/troubleshooting/">Troubleshooting</a>.</td>
+</tr>
+<tr>
+<td><code>binary_log_position_unknown</code></td>
+<td>The plugin could not read the binary log position to wait for.</td>
+<td>Check that the binary log is enabled.</td>
+</tr>
+<tr>
+<td><code>sql_calc_found_rows</code></td>
+<td><code>SQL_CALC_FOUND_ROWS</code> in the query.</td>
+<td>Not supported.</td>
+</tr>
+</tbody>
+</table>
+<p>When a multi-statement transaction is open (<code>autocommit = 0</code>, <code>BEGIN</code>),
+MySQL does not ask the plugin at all; with <code>FORCED</code> the error says
+"autocommit=0 or an open transaction: MySQL does not run queries of
+multi-statement transactions in a secondary engine (use autocommit=1)".</p>
+<h2 id="execution-and-resources">Execution and resources<a class="headerlink" href="#execution-and-resources" title="Permanent link">&para;</a></h2>
+<p>These come from DuckDB while it prepares or starts the query (DuckDB runs
+joins, aggregates and sorts before the first row). With <code>ON</code>, InnoDB then
+answers the query.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = N MB): raise it, or run fewer heavy queries at once (...)</code></td>
+<td>DuckDB exceeded <a href="../variables/#duckdb_memory_limit"><code>duckdb_memory_limit</code></a>. Counted in <a href="../status/#duckdb_offload_out_of_memory"><code>duckdb_offload_out_of_memory</code></a>.</td>
+<td>Raise <code>duckdb_memory_limit</code>, or lower <a href="../variables/#duckdb_max_concurrent_queries"><code>duckdb_max_concurrent_queries</code></a> / adjust <a href="../variables/#duckdb_short_queries_reserved"><code>duckdb_short_queries_reserved</code></a>. See <a href="../../config/resources/">Resources</a>.</td>
+</tr>
+<tr>
+<td><code>duckdb_execution: &lt;DuckDB error&gt;</code></td>
+<td>Any other DuckDB error at the start of the query, for example a full temporary disk.</td>
+<td>Read DuckDB's message; for a full disk, check the disk of <code>duckdb_tmp_path</code>.</td>
+</tr>
+<tr>
+<td><code>duckdb_prepare: &lt;DuckDB error&gt;</code></td>
+<td>DuckDB could not prepare the generated SQL (a type it does not accept).</td>
+<td>Report the query.</td>
+</tr>
+<tr>
+<td><code>duckdb_connection: &lt;error&gt;</code></td>
+<td>The plugin could not open a DuckDB connection (for example the repository is closed).</td>
+<td>Check <a href="../variables/#duckdb_enable"><code>duckdb_enable</code></a> and the error log.</td>
+</tr>
+<tr>
+<td><code>decimal_overflow: a DECIMAL value exceeds DuckDB's 38 digits ...</code></td>
+<td>A DECIMAL result did not fit in 38 digits, under <a href="../variables/#duckdb_decimal_overflow"><code>duckdb_decimal_overflow</code></a> <code>= FALLBACK</code>, or also with fewer decimals under <code>ROUND</code>.</td>
+<td>See <a href="../../using/queries/#decimal-results-above-38-digits">DECIMAL results above 38 digits</a>.</td>
+</tr>
+<tr>
+<td><code>unsigned_out_of_range: an unsigned subtraction is negative on a row DuckDB evaluated ...</code></td>
+<td>An unsigned subtraction went below 0 on a row DuckDB evaluated.</td>
+<td>InnoDB answers as MySQL does; see <a href="../../using/queries/#unsigned-arithmetic">Unsigned arithmetic</a>.</td>
+</tr>
+<tr>
+<td><code>decimal_scale_above_37</code></td>
+<td>A DECIMAL result has more than 37 decimals.</td>
+<td>Not supported.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="collations-and-strings">Collations and strings<a class="headerlink" href="#collations-and-strings" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>collation:&lt;column&gt; (&lt;collation&gt;, copy without weights: reload it)</code></td>
+<td>The copy was loaded before the column had a weight column.</td>
+<td>Reload the copy.</td>
+</tr>
+<tr>
+<td><code>collation:&lt;column&gt; compared as &lt;collation&gt;</code></td>
+<td>A column is compared under a collation of another character set than its own.</td>
+<td>Compare under the column's collation, or one of utf8mb4.</td>
+</tr>
+<tr>
+<td><code>collation:comparison (&lt;collation&gt;)</code>, <code>collation:&lt;collation&gt;</code>, <code>collation:&lt;column&gt; (&lt;collation&gt;)</code></td>
+<td>A comparison or ordering under a collation the plugin cannot reproduce in that context.</td>
+<td>Report the query with the collation.</td>
+</tr>
+<tr>
+<td><code>weight_expression_charset (&lt;charset&gt; as &lt;collation&gt;)</code></td>
+<td>An expression compared under a collation whose character set cannot hold every character of the expression (not utf8mb4).</td>
+<td>Use a utf8mb4 collation in the comparison.</td>
+</tr>
+<tr>
+<td><code>weighted_constant_charset</code></td>
+<td>A constant has characters the comparison's character set cannot hold.</td>
+<td>Fix the constant.</td>
+</tr>
+<tr>
+<td><code>weight_without_field</code></td>
+<td>Internal: a weight needed for an item with no column.</td>
+<td>Report the query.</td>
+</tr>
+<tr>
+<td><code>in_subquery_collation</code></td>
+<td><code>x IN (SELECT y ...)</code> with x and y under different collations.</td>
+<td>Use the same collation on both sides (<code>COLLATE</code>).</td>
+</tr>
+<tr>
+<td><code>grouped_string_value_in_join</code></td>
+<td>Under <a href="../variables/#duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code></a> <code>= STRICT</code>: a group holds values equal under the collation but stored differently (<code>'a'</code> and <code>'a '</code>, <code>'A'</code> and <code>'a'</code>); InnoDB shows the first one it meets.</td>
+<td>Accept with <code>ANY</code> (the default), or group by the primary key.</td>
+</tr>
+<tr>
+<td><code>grouped_string_value_in_rollup</code></td>
+<td>Under <code>STRICT</code>: a ROLLUP over a <code>_ci</code> or PAD SPACE column (the spelling check does not reach the subtotal rows).</td>
+<td>Use <code>ANY</code>.</td>
+</tr>
+<tr>
+<td><code>padded_min_max_in_join</code>, <code>padded_min_max_in_window</code></td>
+<td>Under <code>STRICT</code>: MIN / MAX of a <code>_ci</code> or PAD SPACE string in a join or over a window.</td>
+<td>Use <code>ANY</code>.</td>
+</tr>
+<tr>
+<td><code>padded_min_max_of_expression</code>, <code>padded_min_max_key</code></td>
+<td>MIN / MAX of such a string where no primary key can break ties (an expression over several tables).</td>
+<td>Not supported in that form.</td>
+</tr>
+<tr>
+<td><code>padded_order_too_long</code></td>
+<td>ORDER BY on a PAD SPACE string longer than 4096 characters.</td>
+<td>Not supported.</td>
+</tr>
+<tr>
+<td><code>string_number_comparison</code></td>
+<td>A string compared with a number (MySQL converts both to DOUBLE).</td>
+<td>Compare with a string constant, or CAST explicitly to a number type the plugin supports.</td>
+</tr>
+<tr>
+<td><code>string_function_argument:&lt;function&gt;</code></td>
+<td>A string function on a binary string or on a value that is not a string.</td>
+<td>Not supported.</td>
+</tr>
+<tr>
+<td><code>length_of_charset:&lt;charset&gt;</code></td>
+<td>LENGTH() on a character set other than utf8mb3, utf8mb4 or ascii (the copy holds UTF-8).</td>
+<td>Use CHAR_LENGTH(), or run on InnoDB.</td>
+</tr>
+<tr>
+<td><code>trim_string</code></td>
+<td>TRIM with a removal string that is not one constant character.</td>
+<td>Not supported.</td>
+</tr>
+<tr>
+<td><code>locate_charset (&lt;charset&gt; as &lt;collation&gt;)</code></td>
+<td>INSTR / LOCATE / POSITION on a value whose character set the collation's cannot hold.</td>
+<td>Use a utf8mb4 collation.</td>
+</tr>
+<tr>
+<td><code>concat_of_binary</code>, <code>concat_argument</code></td>
+<td>CONCAT (or GROUP_CONCAT) of a binary string, a BIT value, a DOUBLE, a value with fractional seconds, or a DATE / DATETIME constant: MySQL prints them its own way.</td>
+<td>Not supported.</td>
+</tr>
+<tr>
+<td><code>value_charset</code>, <code>literal_charset</code></td>
+<td>A value or literal has characters that cannot be converted to UTF-8.</td>
+<td>Fix the value.</td>
+</tr>
+<tr>
+<td><code>value_nul</code>, <code>literal_nul</code></td>
+<td>A string value or literal contains a NUL byte.</td>
+<td>Not supported.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="like">LIKE<a class="headerlink" href="#like" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>like_pattern_not_constant</code></td>
+<td>The pattern is a column or an expression of the row.</td>
+</tr>
+<tr>
+<td><code>like_pattern_wildcards</code></td>
+<td>More than 256 <code>%</code> in the pattern (the recursion depth of MySQL's LIKE is bounded in DuckDB's threads).</td>
+</tr>
+<tr>
+<td><code>like_on_binary_string</code></td>
+<td>LIKE on <code>VARBINARY</code> or <code>BLOB</code>.</td>
+</tr>
+<tr>
+<td><code>like_padded_char</code></td>
+<td>A CHAR column under <code>PAD_CHAR_TO_FULL_LENGTH</code>.</td>
+</tr>
+<tr>
+<td><code>like_pattern_charset</code></td>
+<td>The pattern has characters the collation's character set cannot hold.</td>
+</tr>
+<tr>
+<td><code>like_argument</code></td>
+<td>LIKE on a constant or on a value that is not a string.</td>
+</tr>
+<tr>
+<td><code>like_escape_not_constant</code>, <code>like_escape</code></td>
+<td>The ESCAPE character is not a constant, or (on a binary collation) not a single ASCII character.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="types-literals-and-comparisons">Types, literals and comparisons<a class="headerlink" href="#types-literals-and-comparisons" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mixed_time_comparison</code></td>
+<td>A TIME value compared with a value that is not a TIME column or constant (for example a DATETIME).</td>
+</tr>
+<tr>
+<td><code>mixed_timestamp_comparison</code></td>
+<td>A TIMESTAMP compared with another temporal type, a string or a number column.</td>
+</tr>
+<tr>
+<td><code>mixed_temporal_comparison</code></td>
+<td>A DATE / DATETIME compared with a string or number column.</td>
+</tr>
+<tr>
+<td><code>multiple_equality_types</code></td>
+<td>A chain of equalities whose members are of kinds that compare differently.</td>
+</tr>
+<tr>
+<td><code>temporal_literal</code>, <code>temporal_literal_with_time</code>, <code>time_literal</code></td>
+<td>A constant that cannot be read as the DATE, DATETIME or TIME it is compared with (or a DATE compared with a constant that has a time part).</td>
+</tr>
+<tr>
+<td><code>timestamp_literal_in_dst_gap</code></td>
+<td>A TIMESTAMP constant falls in the gap of a clock change in the session time zone.</td>
+</tr>
+<tr>
+<td><code>timestamp_function_time_zone</code></td>
+<td>The session time zone is not available.</td>
+</tr>
+<tr>
+<td><code>value_not_finite</code></td>
+<td>A DOUBLE value that is infinite or NaN.</td>
+</tr>
+<tr>
+<td><code>decimal_value_over_38_digits</code>, <code>decimal_literal_over_38_digits</code>, <code>decimal_value</code></td>
+<td>A DECIMAL constant or parameter of more than 38 digits, or one that cannot be printed.</td>
+</tr>
+<tr>
+<td><code>literal</code>, <code>unsupported_literal:&lt;n&gt;</code>, <code>unsupported_value_type</code></td>
+<td>A constant of a kind the translator does not handle.</td>
+</tr>
+<tr>
+<td><code>unsupported_result_type</code></td>
+<td>A column of the result whose type the plugin cannot send back from that expression (for example a JSON or GEOMETRY expression, a VECTOR, a BIT or TIME expression).</td>
+</tr>
+<tr>
+<td><code>enum_index</code></td>
+<td>An ENUM / SET index needed for a value that is not an ENUM / SET column.</td>
+</tr>
+<tr>
+<td><code>enum_order_outside_base_table</code></td>
+<td>ORDER BY an ENUM / SET computed in a derived table (<code>MIN(e)</code>): its index is not available.</td>
+</tr>
+<tr>
+<td><code>simple_case_on_special_column</code>, <code>simple_case_on_temporal</code>, <code>simple_case_types</code></td>
+<td>A simple CASE on a TIME, YEAR or BIT column, on a temporal value, or mixing string and number WHEN values.</td>
+</tr>
+<tr>
+<td><code>column_type_in_function:&lt;function&gt;</code></td>
+<td>A YEAR, BIT, TIME, ENUM or SET column inside a function that does not take it.</td>
+</tr>
+<tr>
+<td><code>json_or_geometry_in_function:&lt;function&gt;</code>, <code>json_or_geometry_in_aggregate:&lt;function&gt;</code>, <code>json_or_geometry_in_group_by</code>, <code>json_or_geometry_in_order_by</code>, <code>json_or_geometry_in_distinct</code>, <code>json_or_geometry_in_set_operation</code>, <code>json_or_geometry_in_window</code>, <code>json_or_geometry_in_group_concat</code></td>
+<td>A JSON or spatial column used beyond selecting it, IS NULL and COUNT.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="functions-and-arithmetic">Functions and arithmetic<a class="headerlink" href="#functions-and-arithmetic" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>unsupported_function:&lt;name&gt;</code></td>
+<td>The function is not translated (UPPER, LOWER, ASCII, EXP, POW, RAND, SYSDATE, REGEXP, JSON functions, bit operators ...).</td>
+</tr>
+<tr>
+<td><code>integer_argument:&lt;function&gt;</code></td>
+<td>An argument that must be an integer is not (LOCATE's start position, the count of DATE_ADD with a column).</td>
+</tr>
+<tr>
+<td><code>arithmetic_on_non_number</code></td>
+<td>Arithmetic on a string or temporal value.</td>
+</tr>
+<tr>
+<td><code>arithmetic_on_unsigned</code></td>
+<td>Unsigned <code>+</code> or <code>*</code> that could leave 0..2^64-1.</td>
+</tr>
+<tr>
+<td><code>exact_division</code>, <code>exact_division_precision</code>, <code>div_of_non_integer</code></td>
+<td>A division whose exact MySQL result cannot be reproduced (DOUBLE in a DECIMAL division, a scale beyond DuckDB's range, DIV of non-integers).</td>
+</tr>
+<tr>
+<td><code>round_digits_not_constant</code>, <code>truncate_digits_not_constant</code>, <code>truncate_of_double</code>, <code>truncate</code></td>
+<td>ROUND / TRUNCATE with non-constant digits, or TRUNCATE of a DOUBLE.</td>
+</tr>
+<tr>
+<td><code>greatest_least_unsigned</code>, <code>greatest_least_arguments</code></td>
+<td>GREATEST / LEAST of unsigned integers, or of values that are not numbers.</td>
+</tr>
+<tr>
+<td><code>cast_source:&lt;cast&gt;</code>, <code>cast_as_binary</code>, <code>cast_decimal_over_38_digits</code></td>
+<td>A CAST / CONVERT outside the supported sources and targets (see <a href="../../using/sql-support/#cast-and-convert">CAST and CONVERT</a>).</td>
+</tr>
+<tr>
+<td><code>date_function_argument</code></td>
+<td>A date function on a value that is not a DATE, DATETIME or TIMESTAMP.</td>
+</tr>
+<tr>
+<td><code>date_add_result_type</code>, <code>date_add_unit</code></td>
+<td>Date arithmetic whose result is not a DATE or DATETIME, or a column count with a two-unit interval.</td>
+</tr>
+<tr>
+<td><code>interval_value_with_warning</code>, <code>interval_out_of_range</code></td>
+<td>An interval MySQL reads with a warning, or parts beyond MySQL's limits.</td>
+</tr>
+<tr>
+<td><code>extract_unit</code></td>
+<td>EXTRACT(WEEK ...) or another unit not translated.</td>
+</tr>
+<tr>
+<td><code>timestampdiff_argument</code>, <code>timestampdiff_unit</code></td>
+<td>TIMESTAMPDIFF on TIME values or non-constant strings.</td>
+</tr>
+<tr>
+<td><code>str_to_date_zero_dates</code></td>
+<td>STR_TO_DATE under a <code>sql_mode</code> without NO_ZERO_DATE / NO_ZERO_IN_DATE (DuckDB cannot hold zero dates).</td>
+</tr>
+<tr>
+<td><code>str_to_date_charset</code>, <code>str_to_date_argument</code>, <code>str_to_date_type</code></td>
+<td>STR_TO_DATE on another character set, a non-string argument, or an unexpected result type.</td>
+</tr>
+<tr>
+<td><code>lc_time_names</code></td>
+<td>DATE_FORMAT, DAYNAME or MONTHNAME with <code>lc_time_names</code> other than <code>en_US</code>.</td>
+</tr>
+<tr>
+<td><code>date_format_code</code>, <code>date_format_format</code></td>
+<td>DATE_FORMAT with a week code (<code>%U %u %V %v %X %x</code>) or a format that is not a constant.</td>
+</tr>
+<tr>
+<td><code>in_list_not_constant</code></td>
+<td>An IN list with values that are not constants.</td>
+</tr>
+<tr>
+<td><code>truth_test</code>, <code>truth_test:&lt;name&gt;</code></td>
+<td>An IS TRUE / FALSE / UNKNOWN form the translator does not handle.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="aggregates-grouping-and-windows">Aggregates, grouping and windows<a class="headerlink" href="#aggregates-grouping-and-windows" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sum_or_avg_of_float: ...</code></td>
+<td>SUM / AVG of FLOAT / DOUBLE under <a href="../variables/#duckdb_offload_float_aggregates"><code>duckdb_offload_float_aggregates</code></a> <code>= REFUSE</code>.</td>
+</tr>
+<tr>
+<td><code>std_or_variance: ...</code></td>
+<td>STD / VARIANCE under <code>duckdb_offload_float_aggregates = REFUSE</code>.</td>
+</tr>
+<tr>
+<td><code>sum_or_avg_of_non_number</code>, <code>std_or_variance_of_non_number</code></td>
+<td>SUM / AVG / STD / VARIANCE of strings, temporal values or special columns.</td>
+</tr>
+<tr>
+<td><code>bit_aggregate_argument:&lt;function&gt;</code>, <code>bit_aggregate_decimal_range</code></td>
+<td>BIT_AND / OR / XOR of DOUBLE, strings or special columns, or of DECIMAL beyond 18 integer digits.</td>
+</tr>
+<tr>
+<td><code>unsupported_aggregate:&lt;function&gt;</code></td>
+<td>The aggregate is not translated (JSON_ARRAYAGG, JSON_OBJECTAGG ...).</td>
+</tr>
+<tr>
+<td><code>aggregate_arguments</code>, <code>nested_aggregate</code>, <code>aggregate_of_outer_query</code></td>
+<td>An aggregate with several arguments, an aggregate inside an aggregate, or an aggregate of an outer query used in a subquery.</td>
+</tr>
+<tr>
+<td><code>ungrouped_column:&lt;column&gt;</code></td>
+<td>A column shown or sorted without an aggregate and not in GROUP BY, without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows the value of a row its plan chooses), under <a href="../variables/#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a> <code>= REFUSE</code> (the default); with <code>ANY_VALUE</code>, a <code>_ci</code> or PAD SPACE string of a derived table (<code>(no key to choose the row)</code>).</td>
+</tr>
+<tr>
+<td><code>group_concat_charset</code>, <code>group_concat_arguments</code>, <code>group_concat_distinct_argument</code></td>
+<td>GROUP_CONCAT with a result character set other than utf8mb4 / utf8mb3 / ascii, no fields, or DISTINCT on a special column.</td>
+</tr>
+<tr>
+<td><code>group_concat_order</code></td>
+<td>Under <code>STRICT</code>: GROUP_CONCAT without ORDER BY over several tables.</td>
+</tr>
+<tr>
+<td><code>group_concat_distinct_order</code></td>
+<td>GROUP_CONCAT(DISTINCT ...) with ORDER BY on other expressions.</td>
+</tr>
+<tr>
+<td><code>enum_order_in_rollup</code>, <code>enum_key_in_rollup_over_join</code></td>
+<td>ORDER BY a non-grouped ENUM / SET in a ROLLUP, or an ENUM / SET key of a ROLLUP over a join not named in ORDER BY.</td>
+</tr>
+<tr>
+<td><code>rollup_key</code>, <code>unknown_olap_type</code>, <code>grouping_sets_count</code>, <code>grouping_sets_keys</code>, <code>grouping_sets_info</code></td>
+<td>Internal shapes of ROLLUP, CUBE or GROUPING SETS the translator does not handle.</td>
+</tr>
+<tr>
+<td><code>window_function:&lt;name&gt;</code></td>
+<td>A window function that is not translated.</td>
+</tr>
+<tr>
+<td><code>window_frame</code>, <code>window_frame_offset</code>, <code>window_range_order</code></td>
+<td>A GROUPS frame or EXCLUDE; an offset that is not a non-negative constant; RANGE with an offset without one numeric (or, with INTERVAL, temporal) ORDER BY key.</td>
+</tr>
+<tr>
+<td><code>window_default_type</code></td>
+<td>LEAD / LAG whose default or result would need MySQL's own printing of a DOUBLE or fractional seconds, or TIME / YEAR / BIT / ENUM / SET / JSON mixed with another type.</td>
+</tr>
+<tr>
+<td><code>ntile_argument</code>, <code>nth_value_argument</code>, <code>lead_lag_offset</code></td>
+<td>NTILE / NTH_VALUE without a positive integer constant, LEAD / LAG without a non-negative integer offset.</td>
+</tr>
+<tr>
+<td><code>window_without_window</code></td>
+<td>Internal: a window function with no window.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="query-structure">Query structure<a class="headerlink" href="#query-structure" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>recursive_cte</code></td>
+<td>A recursive CTE.</td>
+</tr>
+<tr>
+<td><code>lateral_derived_table</code></td>
+<td>A LATERAL derived table.</td>
+</tr>
+<tr>
+<td><code>row_subquery</code>, <code>row_in_subquery</code></td>
+<td>A row subquery, or a row constructor on the left of IN (<code>(a, b) IN (SELECT ...)</code>).</td>
+</tr>
+<tr>
+<td><code>quantified_subquery</code></td>
+<td>An ANY / ALL / MIN-MAX subquery form the server did not rewrite into a join.</td>
+</tr>
+<tr>
+<td><code>correlated_scalar_subquery_without_aggregate</code></td>
+<td>A correlated scalar subquery without an aggregate (MySQL raises an error when a key has several rows).</td>
+</tr>
+<tr>
+<td><code>in_subquery_types</code>, <code>in_subquery_set_operation</code>, <code>in_subquery_columns</code>, <code>in_subquery_operand</code></td>
+<td>An IN subquery whose sides compare differently, whose subquery is a set operation, or whose shape is not handled.</td>
+</tr>
+<tr>
+<td><code>set_operation_mixed_types</code></td>
+<td>A set operation mixing kinds in one column (a number with a string, TIMESTAMP with DATETIME).</td>
+</tr>
+<tr>
+<td><code>set_operation_columns</code>, <code>set_operation_type</code>, <code>set_operation_without_result_table</code></td>
+<td>Set operation shapes the translator does not handle.</td>
+</tr>
+<tr>
+<td><code>limit_not_constant</code>, <code>offset_not_constant</code></td>
+<td>LIMIT or OFFSET that is not a constant or parameter.</td>
+</tr>
+<tr>
+<td><code>outer_or_other_table_column[:&lt;table&gt;.&lt;column&gt;]</code></td>
+<td>A column the translator cannot attach to a table of the query.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="translation-internals">Translation internals<a class="headerlink" href="#translation-internals" title="Permanent link">&para;</a></h3>
+<p>These mark plan shapes of the server's optimizer the translator does not
+handle. They should be rare; a report of the query helps:
+<code>cache_without_expression</code>, <code>condition_across_semijoins</code>,
+<code>semijoin_not_at_top_level</code>, <code>empty_semijoin_nest</code>, <code>empty_join_nest</code>,
+<code>join_condition_on_first_table</code>, <code>empty_multiple_equality</code>, <code>no_table</code>,
+<code>derived_without_query</code>, <code>derived_column_count</code>, <code>subquery_without_query</code>,
+<code>in_optimizer</code>, <code>unsupported_item:&lt;n&gt;</code>.</p>
+<h2 id="errors-that-are-not-refusals">Errors that are not refusals<a class="headerlink" href="#errors-that-are-not-refusals" title="Permanent link">&para;</a></h2>
+<p>Some conditions stop a query with an error instead of a refusal:</p>
+<ul>
+<li>under <code>duckdb_history_scope = FULL</code>, the <code>duckdb_guard</code> plugin stops a
+  statement that reads a history table and cannot run in DuckDB (not a
+  SELECT, <code>use_secondary_engine = OFF</code>, <code>duckdb_enable = OFF</code>, a stale copy);
+  it is counted in <a href="../status/#duckdb_guard_rejected"><code>duckdb_guard_rejected</code></a>.
+  See <a href="../../architecture/guard/">FULL scope guard</a>;</li>
+<li>a scalar subquery with more than one row (error 1242), KILL QUERY (1317)
+  and <code>max_execution_time</code> (3024) are MySQL's own errors, never retried on
+  InnoDB;</li>
+<li>an unsigned subtraction below 0 in a statement that can only run in DuckDB
+  is error 1690;</li>
+<li>while a query waits for a place among
+  <a href="../variables/#duckdb_max_concurrent_queries"><code>duckdb_max_concurrent_queries</code></a>,
+  KILL QUERY and <code>max_execution_time</code> end it with the usual error, also with
+  <code>ON</code> (a killed query never goes on to InnoDB).</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

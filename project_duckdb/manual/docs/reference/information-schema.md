@@ -107,7 +107,7 @@ SELECT ID, KIND, TABLE_SCHEMA, TABLE_NAME, FORCE_LIVE, ROWS_CHANGED,
 |---|---|---|
 | `ID` | BIGINT UNSIGNED | The request's id on this server (the number the function returned; each server has its own). |
 | `MODE` | VARCHAR(16) | `local` or `replicated`. |
-| `KIND` | VARCHAR(16) | `DELETE` or `UPDATE`. |
+| `KIND` | VARCHAR(16) | `DELETE`, `UPDATE`, `RESTORE` (`duckdb_history_restore`) or `IMPORT` (`duckdb_history_import`). |
 | `TABLE_SCHEMA` | VARCHAR(64) | The schema of the table. |
 | `TABLE_NAME` | VARCHAR(64) | The table. |
 | `FORCE_LIVE` | VARCHAR(3) | `YES` when the request ran with `force` (live rows allowed). |

@@ -1,0 +1,3082 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../../reference/refusals/">
+      
+      
+        <link rel="next" href="../import-export/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Backup and restore - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#backup-and-restore" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Backup and restore
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../architecture/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/variables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="./" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/comparison/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/sql-support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../architecture/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/applier/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/offload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/refusals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#one-point" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One point for InnoDB and the copy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copy of the repository file, same server
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#xtrabackup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Online backup with XtraBackup
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Online backup with XtraBackup">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#take-the-backup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Take the backup
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore-rule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How the plugin finds InnoDB's point
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New replica with CLONE
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pitr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Point-in-time recovery
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history-restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore one table's history
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not available yet
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison with other implementations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#one-point" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One point for InnoDB and the copy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copy of the repository file, same server
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#xtrabackup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Online backup with XtraBackup
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Online backup with XtraBackup">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#take-the-backup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Take the backup
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore-rule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How the plugin finds InnoDB's point
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#clone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New replica with CLONE
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pitr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Point-in-time recovery
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history-restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore one table's history
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not available yet
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="backup-and-restore">Backup and restore<a class="headerlink" href="#backup-and-restore" title="Permanent link">&para;</a></h1>
+<p>For tables without history the DuckDB copy can always be rebuilt from InnoDB
+with <code>SECONDARY_LOAD</code>. For history tables the repository holds the only copy
+of the archived rows: it must be backed up like primary data, and restored
+with InnoDB.</p>
+<p>Two procedures: a file copy of the repository restored on the same server,
+and an online backup with Percona XtraBackup, where the plugin copies the
+repository and the binary log written during the InnoDB backup, so the
+restored copy reaches InnoDB's point exactly. A logical backup is not
+available yet (see <a href="#not-yet">Not available yet</a>). How the repository is
+stored is in <a href="../../architecture/storage/">Storage</a>.</p>
+<p>We copy files with <code>rsync -av</code>: it keeps the mode, the times and, when run
+as root, the owner.</p>
+<h2 id="one-point">One point for InnoDB and the copy<a class="headerlink" href="#one-point" title="Permanent link">&para;</a></h2>
+<p>A server restored from a backup starts with InnoDB at the backup's point (its
+binary log position and GTID set) and with a new binary log: the binary logs
+up to that point are not there. The applier reads only what is committed
+after the start, so the copy must be at exactly the same point:</p>
+<ul>
+<li>a copy behind InnoDB would miss the transactions in between, silently (and
+  for history tables, a purge in that range would archive nothing);</li>
+<li>a copy ahead of InnoDB would get the transactions after the point a second
+  time, when they come back through replication.</li>
+</ul>
+<p>We call that point the <strong>cut</strong>. The procedures below make InnoDB and the copy
+share one cut, and the plugin checks it at the first start after a restore.</p>
+<h2 id="file-copy">Copy of the repository file, same server<a class="headerlink" href="#file-copy" title="Permanent link">&para;</a></h2>
+<p>A backup must include <code>repository.duckdb</code>, and <code>repository.duckdb.wal</code> if it
+exists. The applied position is inside the file, so the copies and their
+position always match. To take a consistent copy, copy the file with
+<code>mysqld</code> stopped, or switch the engine off for the time of the copy:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">OFF</span><span class="p">;</span><span class="w">   </span><span class="c1">-- closes the repository; DuckDB checkpoints the WAL</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>rsync<span class="w"> </span>-av<span class="w"> </span>/var/lib/mysql/duckdb_data/repository.duckdb*<span class="w"> </span>/backups/2026-12-22/duckdb/
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">ON</span><span class="p">;</span><span class="w">    </span><span class="c1">-- reopens it; the applier resumes from its position</span>
+</code></pre></div>
+<p>While the engine is off, queries run on InnoDB and FULL scope queries fail.
+The spill directory holds nothing to back up.</p>
+<p>After a restore of this file the applier resumes from the applied position
+stored in it, which needs the binary logs from there on: this copy is for
+the same server, with its binary logs (for example after the loss of the
+lake's disk). Restored next to an InnoDB backup from another point, the
+applier refuses to start ("the applied position ... is after the end of the
+binary log", or a gap); use the XtraBackup procedure below instead.</p>
+<h2 id="xtrabackup">Online backup with XtraBackup<a class="headerlink" href="#xtrabackup" title="Permanent link">&para;</a></h2>
+<p>Percona XtraBackup does not copy the DuckDB repository (checked with
+XtraBackup 9.7.2-3: the <code>duckdb_data</code> directory is not in the backup). Two
+functions bracket the InnoDB backup, and the writes go on:</p>
+<ol>
+<li><a href="../../reference/functions/#duckdb_backup_begin"><code>duckdb_backup_begin</code></a>
+   copies the repository at the applier's position P, and holds the binary
+   logs from P's file against purge.</li>
+<li>XtraBackup copies InnoDB at its own point X, later than P.</li>
+<li><a href="../../reference/functions/#duckdb_backup_end"><code>duckdb_backup_end</code></a>
+   copies the binary log from P to the current end, past X, as a
+   <strong>binary log segment</strong>, and releases the hold.</li>
+</ol>
+<p>At the first start after a restore, the applier replays the segment from P
+up to X (the last transaction InnoDB has), then goes on in the restored
+server's new binary log. The copy and InnoDB end at the same point, and the
+plugin checks it.</p>
+<p>Needed:</p>
+<ul>
+<li>the <code>BACKUP_ADMIN</code> and <code>FILE</code> privileges (XtraBackup's backup user has
+  <code>BACKUP_ADMIN</code> already);</li>
+<li>a backup directory inside
+  <a href="https://dev.mysql.com/doc/refman/9.7/en/server-system-variables.html#sysvar_secure_file_priv"><code>secure_file_priv</code></a>:
+  the server writes the copy there. With <code>secure_file_priv</code> empty any
+  directory is accepted; with <code>NULL</code> the server writes no files and the
+  functions refuse;</li>
+<li>the binary log on (as always for the plugin) and the binlog applier
+  running;</li>
+<li>XtraBackup with its default <code>--lock-ddl=ON</code>: DDL on a table with a copy
+  between the two functions makes <code>duckdb_backup_end</code> refuse (see
+  <a href="#errors">Errors</a>).</li>
+</ul>
+<h3 id="take-the-backup">Take the backup<a class="headerlink" href="#take-the-backup" title="Permanent link">&para;</a></h3>
+<ol>
+<li>
+<p>Copy the repository:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_backup_begin</span><span class="p">(</span><span class="s1">'/backups/2026-12-22/duckdb'</span><span class="p">);</span>
+<span class="c1">-- backup begun at binlog.000042:1537: /backups/2026-12-22/duckdb/repository.duckdb</span>
+<span class="c1">-- (1323008 bytes). Run the InnoDB backup now (XtraBackup), then</span>
+<span class="c1">-- SELECT duckdb_backup_end('/backups/2026-12-22/duckdb')</span>
+</code></pre></div>
+<p>The function checkpoints the repository and copies <code>repository.duckdb</code>
+into the directory. Writes and offloaded queries go on; the applier
+waits for the copy and catches up after (the copy lags for the time of
+the file copy, InnoDB does not).</p>
+</li>
+<li>
+<p>Take the InnoDB backup, as usual:</p>
+<div class="highlight"><pre><span></span><code>xtrabackup<span class="w"> </span>--backup<span class="w"> </span>--user<span class="o">=</span>...<span class="w"> </span>--target-dir<span class="o">=</span>/backups/2026-12-22/innodb
+</code></pre></div>
+</li>
+<li>
+<p>Copy the binary log written meanwhile:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_backup_end</span><span class="p">(</span><span class="s1">'/backups/2026-12-22/duckdb'</span><span class="p">);</span>
+<span class="c1">-- binary log segment binlog.000042:1537 to binlog.000043:52310 (2 files,</span>
+<span class="c1">-- 1210442 bytes): /backups/2026-12-22/duckdb/binlog_segment. Restore it</span>
+<span class="c1">-- with the InnoDB backup: repository.duckdb and binlog_segment into the</span>
+<span class="c1">-- lake directory</span>
+</code></pre></div>
+<p>It waits until the applier has applied everything committed (at most
+60 seconds), checks that no table with a copy changed meanwhile, copies
+the binary log files into <code>binlog_segment/</code> with a <code>manifest</code>, and
+releases the hold.</p>
+</li>
+</ol>
+<p>Run <code>duckdb_backup_end</code> after XtraBackup has finished, never before: its
+segment must reach XtraBackup's point. Between the two functions the binary
+logs from P on are not purged; the status variable
+<a href="../../reference/status/#duckdb_backup_state"><code>duckdb_backup_state</code></a> shows a
+backup begun and not ended. A backup begun and never ended (or begun before
+a restart of mysqld) cannot be restored: take it again.</p>
+<p>Keep both directories together: the copy and its segment belong to that
+InnoDB backup and to no other.</p>
+<h3 id="restore">Restore<a class="headerlink" href="#restore" title="Permanent link">&para;</a></h3>
+<ol>
+<li>
+<p>Prepare and restore InnoDB as usual, into an empty data directory:</p>
+<div class="highlight"><pre><span></span><code>xtrabackup<span class="w"> </span>--prepare<span class="w"> </span>--target-dir<span class="o">=</span>/backups/2026-12-22/innodb
+xtrabackup<span class="w"> </span>--copy-back<span class="w"> </span>--target-dir<span class="o">=</span>/backups/2026-12-22/innodb<span class="w"> </span>--datadir<span class="o">=</span>/var/lib/mysql
+</code></pre></div>
+</li>
+<li>
+<p>Put the copy and its segment in the lake directory
+   (<code>&lt;datadir&gt;/duckdb_data</code>, or
+   <a href="../../reference/variables/#duckdb_data_path"><code>duckdb_data_path</code></a>), owned
+   by the user mysqld runs as. As root, <code>rsync -a</code> keeps the owner of the
+   files (the mysqld user, which wrote them); we check it anyway, since the
+   backup may have been moved by another user:</p>
+<div class="highlight"><pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>/var/lib/mysql/duckdb_data
+rsync<span class="w"> </span>-av<span class="w"> </span>/backups/2026-12-22/duckdb/repository.duckdb<span class="w"> </span><span class="se">\</span>
+<span class="w">          </span>/backups/2026-12-22/duckdb/binlog_segment<span class="w"> </span>/var/lib/mysql/duckdb_data/
+chown<span class="w"> </span>-R<span class="w"> </span>mysql:mysql<span class="w"> </span>/var/lib/mysql/duckdb_data
+chmod<span class="w"> </span><span class="m">750</span><span class="w"> </span>/var/lib/mysql/duckdb_data
+</code></pre></div>
+</li>
+<li>
+<p>Start mysqld. The error log shows the replay and where the applier goes
+   on:</p>
+<div class="highlight"><pre><span></span><code>binlog applier: restored backup: replaying its binary log segment from
+binlog.000042:1537 to binlog.000043:4210, then going on at binlog.000043
+binlog applier: restored backup: binary log segment replayed up to
+binlog.000043:4210; applying from binlog.000043
+(/var/lib/mysql/duckdb_data/binlog_segment can be removed)
+</code></pre></div>
+<p>During the replay
+<a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>
+is <code>restoring backup: ...</code>. The copy is behind InnoDB until the replay
+ends, as with any applier lag: a session that wrote waits for its own
+writes
+(<a href="../../reference/variables/#duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code></a>),
+which come after the replay.</p>
+</li>
+<li>
+<p>Remove the segment directory, and check the copies that matter:</p>
+<div class="highlight"><pre><span></span><code>rm<span class="w"> </span>-r<span class="w"> </span>/var/lib/mysql/duckdb_data/binlog_segment
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_check_copy</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">);</span>
+<span class="c1">-- sales.orders: identical, 651 rows in InnoDB and in the copy (350 archived rows not compared) at binlog.000043:358</span>
+</code></pre></div>
+</li>
+</ol>
+<h3 id="restore-rule">How the plugin finds InnoDB's point<a class="headerlink" href="#restore-rule" title="Permanent link">&para;</a></h3>
+<p><code>duckdb_backup_begin</code> writes a cut marker (P and the GTID set) into the
+copy only; the server's own repository never keeps it. At startup, a
+repository with a cut marker is a restored backup.</p>
+<p>XtraBackup takes its point X after a binary log rotation, so X is where a
+binary log file of the restored server starts: the GTIDs executed before a
+file are its <code>Previous_gtids</code> event plus <code>gtid_purged</code>, because everything
+purged came before every file still in the index. The applier takes the
+oldest file of the restored server's index whose starting set the segment
+reaches exactly: the segment's own starting set (its first file's
+<code>Previous_gtids</code> plus the source's <code>gtid_purged</code>, in the manifest), plus its
+transactions up to the first one that is not in X, must equal X. It replays
+those transactions, through the normal applier path (batches, archive marks
+of tagged purges, the applied position in the same DuckDB transaction as
+the data), then, in one DuckDB transaction, moves the applied position to
+the start of that file, removes the marker and clears the load positions
+of the old binary log (they mean nothing in the new one).</p>
+<p>The source's binary log names are not this server's: a restored server
+numbers its files again, so a copy is never placed by a file name, only by
+GTID sets. A stop during the replay (shutdown, crash) is resumed at the
+next start from the last committed batch: the marker records the replay
+and its end until it is done.</p>
+<p>A backup with nothing written between the two functions works the same way,
+with an empty replay.</p>
+<h3 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Error</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>duckdb_backup_end</code>: <code>a table with a DuckDB copy was changed by DDL, loaded, unloaded or dropped during the backup ...</code>, or <code>DDL on a table with a DuckDB copy during the backup: ...</code></td>
+<td>Take the backup again: XtraBackup with <code>--lock-ddl=ON</code> (the default), and no <code>SECONDARY_LOAD</code> or <code>SECONDARY_UNLOAD</code> meanwhile. The backup is ended (the hold released).</td>
+</tr>
+<tr>
+<td><code>duckdb_backup_end</code>: <code>no backup begun: run duckdb_backup_begin first ...</code></td>
+<td>No backup is pending on this server (never begun, already ended, or begun before a restart). Take the backup again.</td>
+</tr>
+<tr>
+<td><code>duckdb_backup_begin</code>: <code>the copy of db.t is being refreshed after a DDL: try again when INFORMATION_SCHEMA.DUCKDB_TABLES shows it LOADED</code></td>
+<td>Wait for the refresh, then run it again.</td>
+</tr>
+<tr>
+<td><code>the binlog applier has not reached ... within 60000 ms ...</code></td>
+<td>The applier is behind. Wait until <a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a> is <code>idle</code>, then run the function again.</td>
+</tr>
+<tr>
+<td><code>the binlog applier is not running (duckdb_apply_reader_state)</code></td>
+<td>The applier is stopped or in <code>error:</code> state; see <a href="../troubleshooting/#applier">The binlog applier</a>.</td>
+</tr>
+<tr>
+<td>At startup, applier in <code>error:</code> state: <code>the DuckDB copy is a backup taken at ... (duckdb_backup_begin), but the lake directory has no binary log segment (binlog_segment) ...</code></td>
+<td>Put <code>binlog_segment/</code> of the same backup in the lake directory. A backup without a segment (its <code>duckdb_backup_end</code> was not run) cannot be restored: see below.</td>
+</tr>
+<tr>
+<td>At startup: <code>... its binary log segment reaches no binary log of this server exactly (...: the segment ends before that set ...): InnoDB was restored from another backup than the copy ...</code></td>
+<td>The segment does not reach InnoDB's point (<code>duckdb_backup_end</code> ran before XtraBackup ended), or the copy and InnoDB come from different backups. Restore the matching pair.</td>
+</tr>
+<tr>
+<td>At startup: <code>the binary log segment in ... starts at ..., the DuckDB copy is at ...: they come from different backups</code></td>
+<td>The copy and the segment come from different backups.</td>
+</tr>
+</tbody>
+</table>
+<p>With classic copies only, a backup that cannot be restored is not lost
+work: stop mysqld, remove the lake directory, start, and <code>SECONDARY_LOAD</code>
+each table. History copies cannot be rebuilt: their archived rows are only
+in a copy restored with its own segment and InnoDB backup.</p>
+<p>The functions' own refusals (privileges, directory, a backup already there)
+are in <a href="../../reference/functions/#duckdb_backup_begin">Functions</a>.</p>
+<h2 id="clone">New replica with CLONE<a class="headerlink" href="#clone" title="Permanent link">&para;</a></h2>
+<p><code>CLONE INSTANCE</code> copies InnoDB, not the DuckDB repository: the clone plugin
+asks each storage engine for its data, and the DuckDB copy is not a storage
+engine's data. The same two functions bracket the CLONE as they bracket
+XtraBackup: the donor's copy at P, the clone at its point X, the binary
+log segment from P past X. The recipient's lake directory is kept by the
+clone (<code>duckdb_data</code> is not an InnoDB file), so we replace its contents.</p>
+<p>Needed, besides the clone plugin's own requirements: on the donor, the
+privileges and the backup directory of the <a href="#xtrabackup">online
+backup</a>; a way to copy that directory to the recipient
+(rsync over ssh, a shared file system).</p>
+<ol>
+<li>
+<p>On the recipient, keep the plugin off until its lake is replaced. The
+   setting survives the clone, so its restart does not use the old lake
+   (whose copies are not the donor's) for offloaded queries:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="n">PERSIST</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">OFF</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p>On the donor, copy the repository:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_backup_begin</span><span class="p">(</span><span class="s1">'/backups/clone1/duckdb'</span><span class="p">);</span>
+</code></pre></div>
+</li>
+<li>
+<p>On the recipient, clone. With a supervisor (systemd, mysqld_safe) the
+   recipient restarts on the cloned data; without one it stops, with
+   <code>ERROR 3707 ... mysqld is not managed by supervisor process</code>, and we
+   start it again:</p>
+<div class="highlight"><pre><span></span><code><span class="n">CLONE</span><span class="w"> </span><span class="n">INSTANCE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="s1">'clone_user'</span><span class="o">@</span><span class="s1">'donor'</span><span class="p">:</span><span class="mi">3306</span><span class="w"> </span><span class="n">IDENTIFIED</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="s1">'...'</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p>On the donor, after the clone has ended, write the segment:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_backup_end</span><span class="p">(</span><span class="s1">'/backups/clone1/duckdb'</span><span class="p">);</span>
+</code></pre></div>
+</li>
+<li>
+<p>On the recipient, stop mysqld, replace the repository with the
+   donor's and its segment, start it, and switch the plugin on. The
+   restore replays the segment up to the clone's point and goes on:</p>
+<div class="highlight"><pre><span></span><code>systemctl<span class="w"> </span>stop<span class="w"> </span>mysqld
+<span class="nb">cd</span><span class="w"> </span>/var/lib/mysql/duckdb_data
+rm<span class="w"> </span>-rf<span class="w"> </span>repository.duckdb<span class="w"> </span>repository.duckdb.wal<span class="w"> </span>binlog_segment
+rsync<span class="w"> </span>-av<span class="w"> </span>donor:/backups/clone1/duckdb/repository.duckdb<span class="w"> </span><span class="se">\</span>
+<span class="w">          </span>donor:/backups/clone1/duckdb/binlog_segment<span class="w"> </span>./
+chown<span class="w"> </span>-R<span class="w"> </span>mysql:mysql<span class="w"> </span>/var/lib/mysql/duckdb_data
+systemctl<span class="w"> </span>start<span class="w"> </span>mysqld
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="n">PERSIST</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">ON</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_check_copy</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">);</span>
+</code></pre></div>
+<p>The error log shows the replay, as in step 3 of the
+<a href="#xtrabackup">restore</a>; then remove <code>binlog_segment</code>.</p>
+</li>
+</ol>
+<p>The old <code>repository.duckdb.wal</code> must go with the old repository: DuckDB
+would replay it into the new file. Without step 1, a recipient restarted
+on its old lake stops its applier with <code>the last transaction applied to
+the DuckDB copies, ..., is not in this server's gtid_executed</code>, but until
+step 5 its old copies can still answer offloaded queries.</p>
+<p>Why the clone plugin does not copy the repository itself: the plugin asks
+the engines in no defined order (it walks a hash of the storage engine
+plugins), and in our test it asked DuckDB before InnoDB, so the copy could
+not be taken at InnoDB's point or later. A CLONE that carries the copy
+needs a defined order or a call after InnoDB's copy from the server.</p>
+<h2 id="pitr">Point-in-time recovery<a class="headerlink" href="#pitr" title="Permanent link">&para;</a></h2>
+<p>After a restore from an <a href="#xtrabackup">online backup</a>, the source's binary
+logs bring the server to a later point, for example just before a wrong
+statement. The replayed transactions go into the restored server's own
+binary log, so the applier follows them like any other: purges tagged
+<code>duckdb_avoid_purge</code> keep their tag (<code>mysqlbinlog</code> writes the full GTID,
+tag included) and archive their rows in the copy, untagged deletes
+delete.</p>
+<ol>
+<li>Restore the backup (<a href="#xtrabackup">Restore</a>) and wait until the
+   replay of its segment has ended
+   (<a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>
+   <code>idle</code>).</li>
+<li>Find the wrong transaction in the source's binary logs, for example
+   with <code>mysqlbinlog --verbose</code>, and note its GTID.</li>
+<li>
+<p>Replay the source's binary logs, all of them from the one that holds
+   the backup's point, without that transaction. Transactions the
+   restored server already has are skipped by their GTIDs:</p>
+<div class="highlight"><pre><span></span><code>mysqlbinlog<span class="w"> </span>--exclude-gtids<span class="o">=</span><span class="s1">'3e11fa47-...:118'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>/backups/source-binlogs/binlog.000041<span class="w"> </span>/backups/source-binlogs/binlog.000042<span class="w"> </span>...<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span>mysql<span class="w"> </span>-u<span class="w"> </span>root<span class="w"> </span>-p
+</code></pre></div>
+<p><code>--stop-position</code>, <code>--stop-datetime</code> or <code>--include-gtids</code> select the
+end point instead, as for any recovery.</p>
+</li>
+<li>
+<p>Check the copies:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_check_copy</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">);</span>
+</code></pre></div>
+</li>
+</ol>
+<p>The user that runs the replay needs the privileges of any <code>mysqlbinlog</code>
+replay (the output sets <code>gtid_next</code> and other restricted session
+variables) and, for the tagged purges, <code>TRANSACTION_GTID_TAG</code> (tested as
+root). Keep the source's binary logs from the
+backup's point on: a purge of them before the replay leaves a gap that
+nothing fills.</p>
+<h2 id="history-restore">Restore one table's history<a class="headerlink" href="#history-restore" title="Permanent link">&para;</a></h2>
+<p>When archived rows of one history table are gone by mistake (a
+<code>duckdb_history_delete</code> past its undo window, a delete without undo), a
+backup of the repository brings them back without restoring the server.
+<a href="../../reference/functions/#duckdb_history_restore"><code>duckdb_history_restore</code></a>
+reads the backup's copy of the table and adds the archived rows the live
+copy does not have; nothing else changes, and the server keeps running.</p>
+<p>DuckDB may read only the repository directory, the spill directory and
+<a href="../../reference/variables/#duckdb_restore_path"><code>duckdb_restore_path</code></a>.
+Backups are large, so we do not copy them next to the repository: the best
+practice is a backup volume mounted read-only at the same path on every
+server that may need a restore, named in the configuration:</p>
+<div class="highlight"><pre><span></span><code><span class="k">[mysqld]</span>
+<span class="na">loose-duckdb_restore_path</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">/mnt/duckdb-backups</span>
+</code></pre></div>
+<p>(read only: a restart applies it; a volume mounted later is fine). A
+symbolic link from the repository directory to the volume does not work:
+DuckDB follows the link and refuses the path.</p>
+<ol>
+<li>
+<p>Count first, nothing changes:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_check_only</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">ON</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'2026-12-22/duckdb/repository.duckdb'</span><span class="p">);</span>
+<span class="c1">-- check only: 1520 archived rows would be restored, 48210 already present, 0 different</span>
+<span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_check_only</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">OFF</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p>Restore, all rows or a time range of archive times (UTC):</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'2026-12-22/duckdb/repository.duckdb'</span><span class="p">,</span>
+<span class="w">                              </span><span class="s1">'{"archived_from": "2026-11-01", "archived_to": "2026-11-30 23:59:59"}'</span><span class="p">);</span>
+</code></pre></div>
+</li>
+<li>
+<p>Rows changed since the backup are listed as "different" and left as
+   they are; <code>'{"mode": "replace"}'</code> gives them the backup's values.</p>
+</li>
+<li>On a table with <code>history_undo_days</code>, the result names the undo:
+   <code>SELECT duckdb_history_undo(&lt;id&gt;)</code> removes the rows the restore added and
+   gives the replaced rows their values back, within the window, like the
+   other <a href="../../using/history-requests/#undo">history requests</a>.</li>
+</ol>
+<p>The table's structure must be the one it had at the backup: after a column
+change the backup's rows cannot be restored into it.</p>
+<p>By default only this server changes. With <code>'{"replicate": true}'</code>, run on
+the source, the restore goes through the binary log and every server
+restores from the same file under its own <code>duckdb_restore_path</code>: the backup
+volume mounted at each of them, the same relative path everywhere.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'2026-12-22/duckdb/repository.duckdb'</span><span class="p">,</span>
+<span class="w">                              </span><span class="s1">'{"replicate": true}'</span><span class="p">);</span>
+<span class="c1">-- request 12: 1520 archived rows restored, 48210 already present, 0 different (replicated)</span>
+</code></pre></div>
+<p>Each server checks that it finds the source's counts; a server whose
+history differs records the restore as failed and is repaired with a local
+restore. A server where the file is missing stops its applier: see
+<a href="../troubleshooting/#restore-file-missing">Troubleshooting</a>.</p>
+<h2 id="not-yet">Not available yet<a class="headerlink" href="#not-yet" title="Permanent link">&para;</a></h2>
+<ul>
+<li>XtraBackup taking and restoring the copy itself, in one command.</li>
+<li>A logical backup (for example mydumper / myloader) of history tables: the
+  archived rows are read only under FULL scope, and a restore must put them
+  back into the DuckDB copy, not into InnoDB as live rows. The archived rows
+  can be written to files with
+  <a href="../import-export/#export"><code>duckdb_export</code></a> (scope FULL) and put back into
+  the copy with <a href="../import-export/#history-import"><code>duckdb_history_import</code></a>;
+  the live rows into InnoDB with <a href="../import-export/#live-import"><code>duckdb_import</code></a>.</li>
+</ul>
+<p>They are planned in DWL#14. Until then, a new replica with history tables is
+built from an online backup or with CLONE, with the procedures above.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

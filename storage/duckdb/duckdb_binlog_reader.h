@@ -309,8 +309,8 @@ class BinlogReader {
     segment, a segment of another backup, or no binary log the segment
     reaches (InnoDB and the copy come from different points).
   */
-  bool restore_position(const BinlogPos &applied, const BinlogPos &end,
-                        RestorePlan *plan, std::string *err);
+  bool restore_position(const BinlogPos &applied, RestorePlan *plan,
+                        std::string *err);
   /** Applies the plan's segment through the normal event path. */
   bool replay_segment(const RestorePlan &plan, std::string *err);
   /** After the replay: the applied position moves to the plan's restart

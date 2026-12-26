@@ -104,6 +104,7 @@ nav:
       - Refusal reasons: reference/refusals.md
   - Operations:
       - Backup and restore: operations/backup.md
+      - Import and export: operations/import-export.md
       - Monitoring: operations/monitoring.md
       - Troubleshooting: operations/troubleshooting.md
       - Limitations: operations/limitations.md

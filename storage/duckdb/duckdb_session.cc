@@ -58,6 +58,7 @@ struct Outcome {
   bool ok{false};
   unsigned error{0};
   std::string message;
+  unsigned long long affected{0};
 };
 
 int cb_start_metadata(void *, uint, uint, const CHARSET_INFO *) { return 0; }
@@ -78,8 +79,11 @@ int cb_date(void *, const MYSQL_TIME *) { return 0; }
 int cb_time(void *, const MYSQL_TIME *, uint) { return 0; }
 int cb_datetime(void *, const MYSQL_TIME *, uint) { return 0; }
 int cb_string(void *, const char *, size_t, const CHARSET_INFO *) { return 0; }
-void cb_ok(void *ctx, uint, uint, ulonglong, ulonglong, const char *) {
-  static_cast<Outcome *>(ctx)->ok = true;
+void cb_ok(void *ctx, uint, uint, ulonglong affected, ulonglong,
+           const char *) {
+  auto *o = static_cast<Outcome *>(ctx);
+  o->ok = true;
+  o->affected = affected;
 }
 void cb_error(void *ctx, uint sql_errno, const char *msg, const char *) {
   auto *o = static_cast<Outcome *>(ctx);
@@ -98,7 +102,7 @@ const st_command_service_cbs callbacks = {
     cb_ok,             cb_error,          cb_shutdown,     cb_alive};
 
 bool run_one(Srv_session *session, const std::string &sql, std::string *err,
-             unsigned *sql_errno) {
+             unsigned *sql_errno, unsigned long long *affected = nullptr) {
   Outcome outcome;
   COM_DATA cmd;
   memset(&cmd, 0, sizeof(cmd));
@@ -107,7 +111,10 @@ bool run_one(Srv_session *session, const std::string &sql, std::string *err,
   const int rc = command_service_run_command(
       session, COM_QUERY, &cmd, &my_charset_utf8mb4_general_ci, &callbacks,
       CS_TEXT_REPRESENTATION, &outcome);
-  if (rc == 0 && outcome.ok) return false;
+  if (rc == 0 && outcome.ok) {
+    if (affected != nullptr) *affected = outcome.affected;
+    return false;
+  }
   *sql_errno = outcome.error;
   *err = outcome.message.empty()
              ? "internal statement failed: " + sql
@@ -233,6 +240,55 @@ bool run_statements_as(const std::vector<std::string> &setup,
   register_internal(thd, false);
   srv_session_close(session);
   return failed;
+}
+
+bool ClientSession::open(const Security_context *as,
+                         const std::vector<std::string> &setup,
+                         std::string *err, unsigned *sql_errno) {
+  *sql_errno = 0;
+  if (!srv_session_server_is_available()) {
+    *err = "the server cannot run internal statements now";
+    return true;
+  }
+  session_ = srv_session_open(nullptr, nullptr);
+  if (session_ == nullptr) {
+    *err = "cannot open an internal session";
+    return true;
+  }
+  THD *thd = srv_session_info_get_thd(session_);
+  thd->security_context()->skip_grants();
+  mysql_audit_enable_auditing(thd);
+  for (const std::string &sql : setup)
+    if (run_one(session_, sql, err, sql_errno)) {
+      close();
+      return true;
+    }
+  // The client's account and active roles, as in run_statements_as (not
+  // registered as internal: the guard does not exempt it from read_only).
+  Security_context *sctx = thd->security_context();
+  *sctx = *as;
+  Security_context *src = const_cast<Security_context *>(as);
+  if (List_of_auth_id_refs *roles = src->get_active_roles(); roles != nullptr)
+    for (const auto &role : *roles)
+      sctx->activate_role(role.first, role.second, false);
+  sctx->checkout_access_maps();
+  return false;
+}
+
+bool ClientSession::run(const std::string &sql, unsigned long long *affected,
+                        std::string *err, unsigned *sql_errno) {
+  *sql_errno = 0;
+  if (session_ == nullptr) {
+    *err = "the session is not open";
+    return true;
+  }
+  return run_one(session_, sql, err, sql_errno, affected);
+}
+
+void ClientSession::close() {
+  if (session_ == nullptr) return;
+  srv_session_close(session_);  // rolls back an open transaction
+  session_ = nullptr;
 }
 
 bool is_internal_session(const THD *thd) {

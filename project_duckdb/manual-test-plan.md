@@ -1733,7 +1733,7 @@ that logs its row count in the same transaction:
 
 ```bash
 M="mysql -uroot -S <socket>"
-n=100000
+n=$($M -N -e "SELECT GREATEST(MAX(id), 100000) FROM shop.orders")   # new keys, also on the restored server
 while true; do
   n=$((n + 1))
   $M -e "INSERT INTO shop.orders VALUES ($n, $n * 1.5, CURDATE())"
@@ -1768,10 +1768,172 @@ COUNT(*) FROM shop.orders`; `LIVE` is `SELECT COUNT(*) FROM shop.orders`;
 | 14 | on the original server: begin into `/backups/b3/duckdb`; `ALTER TABLE shop.orders ADD COLUMN note INT`; end | refused: `a table with a DuckDB copy was changed by DDL ...` or `DDL on a table with a DuckDB copy during the backup: ...`; `duckdb_backup_state` empty |
 | 15 | sysbench-tpcc with history tables (the DWL-11 R6 setup: `--duckdb_history=orders,order_line,history`, `--enable_purge=yes --purge_tag=on`, aged schema), steps 3-8 during its `run`; then `sysbench ./tpcc_duckdb.lua $O --threads=1 duckdb_check` against the restored server | `duckdb_check PASSED` (live tables identical, archived rows equal to the purge log) |
 
+## 54. New replica with CLONE (DWL-14 step 14d, 2026-12-23)
+
+Two throwaway instances with the clone plugin (`plugin-load-add =
+mysql_clone.so`), `gtid_mode = ON`, the donor's `secure_file_priv`
+holding the backup directory, the recipient's `clone_valid_donor_list`
+naming the donor. Donor: the section 53 setup (history table
+`shop.orders`, `shop.purge_log`) plus a classic table with a copy,
+`shop.items (id INT PRIMARY KEY, v INT)`, 1000 rows, loaded; a clone user
+with `BACKUP_ADMIN`. Recipient: a table of its own with a copy (an old
+lake). The load of section 53 runs on the donor during steps 2-4 and also
+inserts into `shop.items` and updates it.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | recipient: `SET PERSIST duckdb_enable = OFF;` | |
+| 2 | donor: `SELECT duckdb_backup_begin('/backups/c1/duckdb');` | `backup begun at <file>:<pos> ...` |
+| 3 | recipient: `CLONE INSTANCE FROM clone@<donor>:<port> IDENTIFIED BY '...';` | done; without a supervisor `ERROR 3707 ... not managed by supervisor process` and the recipient stops |
+| 4 | donor: `SELECT duckdb_backup_end('/backups/c1/duckdb');`; stop the load | `binary log segment ... to ...` |
+| 5 | start the recipient (if it stopped) | `@@duckdb_enable` 0, `duckdb_apply_reader_state` `stopped`; `EXPLAIN` of a count on `shop.items` runs on InnoDB |
+| 6 | stop the recipient; in its lake directory `rm -rf repository.duckdb repository.duckdb.wal binlog_segment`; `rsync -av` the donor's `repository.duckdb` and `binlog_segment` there; start; `SET PERSIST duckdb_enable = ON;` | error log: `restored backup: replaying its binary log segment ...` then `... replayed up to <X>`; state `idle` |
+| 7 | recipient: `LIVE`, `FULL`, `PURGED`; `duckdb_check_copy` of both tables | `FULL - LIVE = PURGED`; both identical; the recipient's own old table not in `INFORMATION_SCHEMA.DUCKDB_TABLES` |
+| 8 | recipient: inserts, a tagged purge, an update of `shop.items` | `FULL - LIVE = PURGED`; both identical |
+| 9 | variant without step 1: start the recipient on its old lake after step 3 | `duckdb_apply_reader_state` `error: the last transaction applied to the DuckDB copies, ..., is not in this server's gtid_executed ...`; then steps 6-8 |
+
+## 55. Point-in-time recovery after an online backup (DWL-14 step 14c, 2026-12-23)
+
+The setup and load of section 53 on a throwaway source. The source's
+binary logs stay readable after it stops (the restore uses another data
+directory).
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | section 53 steps 1-6: backup with the load running | as there |
+| 2 | 10 more seconds of load, then stop it; on the source `LIVE`, `FULL`, `PURGED`, `@@gtid_executed` | `FULL - LIVE = PURGED`; note the four values |
+| 3 | the "disaster": `DELETE FROM shop.orders WHERE id <= 500` (untagged); its GTID: `SELECT GTID_SUBTRACT(@@gtid_executed, '<step 2 set>')` | `FULL` drops with `LIVE` (an untagged delete deletes) |
+| 4 | stop the source; restore as section 53 step 8 | segment replayed; `duckdb_check_copy` identical |
+| 5 | `mysqlbinlog --exclude-gtids='<step 3 GTID>' <source datadir>/binlog.0000* \| mysql`; wait for `idle` | exit 0 |
+| 6 | `LIVE`, `FULL`, `PURGED`, `@@gtid_executed`; `duckdb_check_copy('shop.orders')` | equal to step 2, tagged GTIDs included; identical |
+
+## 56. Restore one table's history, replicated (DWL-14 step 14f, 2026-12-23)
+
+Two throwaway instances: a source and a replica (`SOURCE_AUTO_POSITION =
+1`, `log_replica_updates` on, the default), each with the DuckDB plugin
+and its own `duckdb_restore_path` (`/mnt/backup` on each, its own mount of
+the backup volume; on one host, two directories with the same files, copied
+with `rsync -av`). The setup of section 53 on the source, with
+`"history_undo_days": 1` in the table's attribute, the user with
+`DUCKDB_HISTORY_ADMIN` too, and a tagged purge of `id <= 50` first (50
+archived rows). The load of section 53 runs on the source during steps
+1-8. "History" below is `SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */
+COUNT(*), SUM(id) FROM shop.orders WHERE id <= 1000` on each server (the
+purges archive the oldest rows, the load inserts ids above 100000).
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | source: `duckdb_backup_begin('/mnt/backup/b1/duckdb')`, then `duckdb_backup_end(...)`; the file is on both servers' mounts | `backup begun ...`, `binary log segment ...` |
+| 2 | source: `SET SESSION duckdb_history_undo = OFF; SELECT duckdb_history_delete('DELETE FROM shop.orders WHERE id <= 30', FALSE, TRUE);` | `30 rows deleted (replicated)`; history 970 on both servers |
+| 3 | source: `duckdb_history_check_only = ON`, `SELECT duckdb_history_restore('shop.orders', 'b1/duckdb/repository.duckdb', '{"replicate": true}');` | `check only: 30 archived rows would be restored, <n> already present, 0 different`; nothing changes |
+| 4 | check only OFF, the same restore | `request <id>: 30 archived rows restored, ... (replicated); undo possible ...`; history 1000 on both |
+| 5 | move the file away on the replica only; source: a replicated delete of `id BETWEEN 31 AND 40` (undo OFF), then (undo ON) the replicated restore | source: 10 restored; replica: `duckdb_apply_reader_state` `error: ... history restore of shop.orders: ... is not a file on this server; ... SET GLOBAL duckdb_enable = OFF and ON ...`; replication (SQL thread) goes on; a FULL query on the replica is refused (`applier_not_running`), never run on InnoDB |
+| 6 | the file back on the replica; `SET GLOBAL duckdb_enable = OFF; SET GLOBAL duckdb_enable = ON;` | applier resumes; the restore applied: history 1000 on the replica, request `done` |
+| 7 | source: `SELECT duckdb_history_undo(<step 5 restore id>);` | `10 restored rows removed, 0 replaced ...`; history 990 on the source, still 1000 on the replica (undo is per server) |
+| 8 | source: the replicated restore again | source: 10 restored; replica: request `failed: the backup's rows compare differently here (0 to restore, ...) than on the source (10 to restore, ...)`, applier goes on; history 1000 on both |
+| 9 | stop the load; `LIVE`, `FULL`, `PURGED`, `@@gtid_executed`, `duckdb_check_copy('shop.orders')` on both; `DUCKDB_HISTORY_REQUESTS` on both | equal on both servers, `FULL - LIVE = PURGED`, both copies identical; the same requests (KIND `RESTORE`, MODE `replicated`) with the per-server states of steps 7-8 |
+
+## 57. Import archived rows from files, replicated (DWL-14 step 14g-2, 2026-12-25)
+
+Two throwaway instances as in section 56 (a source and a GTID replica),
+each with its own `duckdb_files_path` (`/data/duckdb-files` on each, its
+own mount of a shared volume; on one host, two directories with the same
+files, copied with `rsync -av`). The setup of section 56 on the source
+(`shop.orders` with `"history_undo_days": 1`, the tagged purge of `id <=
+50`, the user with `DUCKDB_HISTORY_ADMIN` and `FILE`), plus a second
+history table with the types an import must check:
+
+```sql
+CREATE TABLE shop.events (id INT PRIMARY KEY, kind ENUM('new', 'paid', 'sent'),
+  note VARCHAR(40) COLLATE utf8mb4_0900_ai_ci, at TIMESTAMP(3), attrs JSON)
+  SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO shop.events WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 200)
+  SELECT n, ELT(1 + n % 3, 'new', 'paid', 'sent'), CONCAT(IF(n % 2, 'Note ', 'NOTE '), n % 10),
+         '2026-01-01 00:00:00' + INTERVAL n HOUR, JSON_OBJECT('n', n, 'tags', JSON_ARRAY('a', n * 0.5))
+  FROM s;
+ALTER TABLE shop.events SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM shop.events WHERE id <= 100;
+SET gtid_next = 'AUTOMATIC';
+```
+
+The load of section 53 runs on the source during steps 1-9. "History" is
+as in section 56; "Events" is `SELECT /*+ SET_VAR(duckdb_history_scope =
+FULL) */ COUNT(*), SUM(id), SUM(note = 'note 7'), SUM(kind = 'paid') FROM
+shop.events` and `SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id,
+kind, note, at, attrs FROM shop.events WHERE id IN (1, 50, 99, 150)` on each
+server (a _ci comparison, ENUM, TIMESTAMP and JSON on the imported rows; JSON
+functions are not offloaded, so we compare the values). We note both before
+step 1.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | source: `SELECT duckdb_export('{"dir": "e1", "tables": ["shop.orders", "shop.events"], "scope": "FULL"}');` then `rsync -av` of `e1` to the replica's `duckdb_files_path` | `exported 2 table(s), <n> rows (parquet, scope FULL) to e1: manifest.json` |
+| 2 | source, undo OFF: replicated `duckdb_history_delete` of `DELETE FROM shop.orders WHERE id <= 30` and of `DELETE FROM shop.events WHERE id <= 100` | history 970 and Events 100 rows on both servers |
+| 3 | source, check only ON: `SELECT duckdb_history_import('{"dir": "e1", "replicate": true}');` | `check only: shop.orders: 30 archived rows would be imported, <n> already present, 0 different, <n> live rows in the file not imported ...; shop.events: 100 archived rows would be imported, 0 already present, 0 different, 100 live rows ...`; nothing changes |
+| 4 | check only OFF, the same import | `shop.orders: request <id>, 30 archived rows imported, ...; shop.events: request <id>, 100 archived rows imported, ... (replicated)`; history 1000 and Events equal to the values noted before step 1, on both servers |
+| 5 | source: FULL exports of `shop.events` as CSV (`e2`) and JSON (`e3`); check only, `duckdb_history_import('{"dir": "e2"}')` and `'{"dir": "e3"}'` | each `0 archived rows would be imported, 100 already present, 0 different`: every format gives back the copy's values exactly |
+| 6 | source: a batch written by hand, `b1/manifest.json` = `{"format": "csv", "tables": [{"table": "shop.orders", "file": "old.csv", "rows": 3, "archived_at": "2019-12-31 00:00:00"}]}` and `old.csv` with the header `id,amount,created` and rows `900001,10.50,2019-01-01`, `900002,1.005,2019-01-02`, `900003,7,2019-01-03`; import it (local) | refused: `1 row(s) of the batch cannot be imported exactly ...; nothing imported`, `SHOW WARNINGS`: `shop.orders, id = 900002: amount: not exact in decimal(10,2) (rounding or overflow)` |
+| 7 | `1.005` changed to `1.01`, `sha256` not given; import again; then `duckdb_history_undo(<id>)` | `3 archived rows imported, ..., undo for 1 day(s)`; FULL count of `id > 900000` is 3 on the source, 0 on the replica (local); after the undo `3 imported rows removed`, 0 |
+| 8 | move `e1/shop.events.parquet` away on the replica only; source: replicated delete of `shop.events` `id <= 10` (undo OFF), then (undo ON) `duckdb_history_import('{"dir": "e1", "tables": ["shop.events"], "replicate": true}')` | source: 10 imported; replica: `duckdb_apply_reader_state` `error: ... history import of shop.events: ... is not a file on this server; ... SET GLOBAL duckdb_enable = OFF and ON ...`; the SQL thread goes on; a FULL query on the replica is refused (`applier_not_running`) |
+| 9 | the file back on the replica; `SET GLOBAL duckdb_enable = OFF; SET GLOBAL duckdb_enable = ON;` | the applier resumes; Events equal on both servers, the request `done` |
+| 10 | stop the load; `LIVE`, `FULL`, `PURGED`, `@@gtid_executed`, `duckdb_check_copy` of both tables on both servers; `DUCKDB_HISTORY_REQUESTS` on both | equal on both servers, `FULL - LIVE = PURGED`, the copies identical; the same replicated requests (KIND `IMPORT` per table), the local ones of steps 6-7 only on the source |
+
+## 58. Provision a new server from a FULL export, under a write load (DWL-14 step 14g-3, 2026-12-25)
+
+Two throwaway instances on one host: a source and a new, empty server, each
+with GTIDs, the plugin and its own `duckdb_files_path`
+(`/data/duckdb-files`; the batch copied with `rsync -av`). The same schema
+on both (on the new server the copies are loaded while empty):
+
+```sql
+CREATE DATABASE shop;
+CREATE TABLE shop.orders (id INT PRIMARY KEY, amount DECIMAL(10,2), created DATE,
+  note VARCHAR(40) COLLATE utf8mb4_0900_ai_ci)
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE '{"retain_history": true}';
+CREATE TABLE shop.events (id INT PRIMARY KEY, kind ENUM('new', 'paid', 'sent'),
+  note VARCHAR(40) COLLATE utf8mb4_0900_ai_ci, at TIMESTAMP(3), attrs JSON)
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE '{"retain_history": true}';
+CREATE TABLE shop.purge_log (id INT AUTO_INCREMENT PRIMARY KEY, purged INT)
+  SECONDARY_ENGINE = duckdb;
+ALTER TABLE shop.orders SECONDARY_LOAD; ALTER TABLE shop.events SECONDARY_LOAD;
+ALTER TABLE shop.purge_log SECONDARY_LOAD;
+```
+
+On the source: 200000 orders and 2000 events (`SET SESSION
+cte_max_recursion_depth = 1000000` for the recursive INSERT), loaded, then
+tagged purges of `orders` `id <= 10000` (logged in `purge_log`) and `events`
+`id <= 500`. The load, on the source from step 1 to step 6: an INSERT and an
+UPDATE of `orders` every 0.1 s, a tagged purge of 5 orders (logged) every
+10 inserts, a tagged purge of one event every 25.
+
+"Counts" are, on a server: `SELECT COUNT(*), SUM(id), SUM(amount) FROM
+shop.orders`, `SUM(purged)` of `purge_log`, the same under FULL scope plus
+`SUM(note = 'note 7')` (a _ci comparison), `SELECT /*+ SET_VAR(...FULL) */
+COUNT(*), SUM(id), SUM(note = 'note 7'), SUM(kind = 'paid') FROM
+shop.events`, and `duckdb_check_copy` of the three tables.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | source: `SELECT duckdb_export('{"dir": "e1", "tables": ["shop.purge_log", "shop.orders", "shop.events"], "scope": "FULL"}');` note `applied_position` (file, pos) of `e1/manifest.json`; `rsync -av` of `e1` to the new server | `exported 3 table(s), <n> rows (parquet, scope FULL) to e1: manifest.json` |
+| 2 | new server: check only ON, `duckdb_history_import('{"dir": "e1", "tables": ["shop.orders", "shop.events"]}')`, then OFF, the same | the archived rows of the files (here 10010 and 500) `would be imported`, then `imported`; FULL counts on the new server equal those archived rows, LIVE counts 0. A batch with `purge_log` in it is refused (`does not keep history`): the history tables are listed |
+| 3 | new server: `SELECT duckdb_import('{"dir": "e1", "chunk_rows": 1000}');` and `KILL QUERY` from another session after 1 s, while the files are checked | `duckdb_import UDF failed; interrupted`; nothing written (`purge_log` and `orders` empty) |
+| 4 | the same import again; `KILL QUERY` once `shop.orders` has more than 20000 rows | `shop.orders: <n> of <n> live rows imported; interrupted, the next chunk not begun. To resume: SELECT duckdb_import('{"dir": "e1", "tables": ["shop.orders", "shop.events"], "skip": {"shop.orders": <n>}, "chunk_rows": 1000}')`; `purge_log` complete (it is first in the manifest) |
+| 5 | run the resume call; note the time | `shop.orders: <n> live rows inserted, <n> skipped ("skip"), <n> archived rows in the file not imported (duckdb_history_import); shop.events: ...`; counts: LIVE = the live rows of the files, FULL - LIVE = PURGED, the three copies identical |
+| 6 | new server: `CHANGE REPLICATION SOURCE TO ... SOURCE_AUTO_POSITION = 0, SOURCE_LOG_FILE = '<file>', SOURCE_LOG_POS = <pos>` (step 1), `START REPLICA` | replication runs without errors (a transaction applied twice or missed would stop it with error 1062 or 1032) |
+| 7 | stop the load; wait for the replica and both appliers; counts on both servers; FULL exports `z` of the three tables on both, compared with DuckDB (`EXCEPT ALL` both ways) | counts equal on both servers, copies identical; no row only on one server, `__archived_at` included (archive times come from the original commit time, the same on both) |
+
 ## Results log
 
 | Date | Build | Sections run | Result | Notes |
 |---|---|---|---|---|
+| 2026-12-25 | clang-21, C++23, debug | 58 (two throwaway instances, data on tmpfs) | pass, bug fixed | e1: 202028 rows (orders 200025, events 2000, purge_log 3) at binlog.000001:4411075; history import 10010 + 500 archived rows; KILL while the files were checked returned DuckDB's `INTERRUPT Error: Interrupted!` in run 3 (runs 1-2: script errors), fixed in the loadable functions' error text; run 4 after the fix: `interrupted`, nothing written, and the same results as run 3 (FULL exports equal, orders 201122 rows); run 3: KILL at 21000 rows stopped after 22000 with the resume call, resume 168015 + 1500 rows in 68 s (about 2700 rows/s falling to 1750, debug build); replica from the manifest position without errors; after the load: LIVE 190561, FULL 201116, PURGED 10555, events 2000 FULL on both, the copies identical, FULL exports equal row for row (`__archived_at` included) |
+| 2026-12-25 | clang-21, C++23, debug | 57 steps 1-10, source 3399 and GTID replica 3398 on one host, each with its own duckdb_files_path, under the write load (script `t57.sh` in the session scratchpad; MTR history_import, history_import_rpl) | pass | FULL export of shop.orders and shop.events, 1218 rows; replicated deletes of 30 and 100 archived rows; check only: orders 30 to import / 22 present / 966 live not imported, events 100 / 0 / 100; replicated import: history 1000 = 1000 and Events 200, 20100, 20 `note 7` (_ci), 67 `paid`, the four rows (ENUM, _ci text, TIMESTAMP(3), JSON) equal on both servers and to the values before; CSV and JSON exports of events: 0 to import, 100 present (exact in every format); hand CSV with `1.005` refused (`id = 900002: amount: not exact in decimal(10,2)`), after the fix 3 imported on the source only, undone; events file missing on the replica: its applier stopped with the remedy in the message, SQL thread ON, FULL refused (applier_not_running); file back, duckdb_enable OFF/ON: import applied, request done, Events equal; at the end LIVE 2198, FULL 2560, PURGED 362 on both, same gtid_executed, all four copies identical; the same replicated requests on both, the local import (undone) on the source only |
+| 2026-12-23 | clang-21, C++23, debug | 56 steps 1-9, source 3399 and GTID replica 3398 on one host, each with its own duckdb_restore_path, under the write load (script `rs14f.sh` in the session scratchpad; MTR history_restore, history_restore_rpl) | pass | backup begun at binlog.000001:21263, segment to binlog.000001:28563; 52 archived rows in the backup; replicated delete of 30, check only 30 to restore / 22 present, replicated restore 30 on both (history 1000 = 1000); file missing on the replica: its applier stopped with the remedy in the message, SQL thread ON, FULL refused (applier_not_running); file back, duckdb_enable OFF/ON: restore applied, history 1000; undo on the source only: 990 there, 1000 on the replica; restore again: source 10 restored, replica failed (0 to restore, 52 present vs 10, 42), applier went on; at the end LIVE 2431, FULL 2851, PURGED 420 on both, same gtid_executed, both copies identical. First runs failed on script mistakes only (`\G` in `mysql -e`, backup directory not created, a session left with undo OFF) |
+| 2026-12-23 | clang-21, C++23, debug | 55 steps 1-6 with XtraBackup 9.7.2-3 (throwaway instance xb14c, port 3399) | pass | segment binlog.000001:22610 to binlog.000002:9474; before the disaster LIVE 1089, FULL 1111, PURGED 22, gtid_executed ...:1-117:duckdb_avoid_purge:1-11; the untagged DELETE (GTID :118) removed 478 rows; restored at the backup point LIVE 1035, FULL 1043, PURGED 8; after the replay without :118 LIVE 1089, FULL 1111, PURGED 22, the same gtid_executed, copy identical (22 archived rows): the tag survives mysqlbinlog |
+| 2026-12-23 | clang-21, C++23, debug | 54 steps 1-9, remote clone on one host between two throwaway instances (donor 3399, recipient 3398) under the write load | pass | round 1 (step 9 variant): begun at binlog.000001:41973, segment to binlog.000001:120549; old lake refused with the gtid_executed error; after the swap replayed to binlog.000001:100878, LIVE 1059, FULL 1073, PURGED 14, both copies identical, old table gone; after new writes 17 archived = 17 purged, identical. Round 2 (steps 1-8, recipient already a copy of the donor): duckdb_enable OFF survived the clone, queries on InnoDB; restore ran at SET PERSIST duckdb_enable = ON, replayed to binlog.000001:122057, both identical |
+| 2026-12-23 | clang-21, C++23, debug | 53 steps 1-10 and 12 with XtraBackup 9.7.2-3 under the write load (throwaway instance xb14b, port 3399; MTR backup_restore, backup_restore_debug) | pass | begun at binlog.000001:21968 with the load running; second begin refused (holds a backup already); XtraBackup point binlog.000002:258, GTID set 1-49 plus duckdb_avoid_purge:1-4, no `duckdb_data` in the backup; end: segment binlog.000001:21968 to binlog.000002:8194, 2 files, 38461 bytes, `duckdb_backup_state` empty after it. Source at the end: LIVE 1054, FULL 1066, PURGED 12, identical. Restored: replayed up to binlog.000002:258, applying from binlog.000002; LIVE 1035, FULL 1043, PURGED 8 (the 4 purges at X), identical; 30 new writes with purges: FULL - LIVE = PURGED = 20, identical. Copy without its segment: applier error, queries on InnoDB. Fixed in the plan: the load loop reused keys on the restored server (now starts after MAX(id)). Steps 13-14 by MTR; step 15 (sysbench-tpcc) not run yet |
 | 2026-12-22 | clang-21, C++23, debug | 53 steps 1-3 and 5-8 with XtraBackup 9.7.2-3 (throwaway instance xbinst, port 3399; MTR backup_restore) | pass after fixes | cut at binlog.000001:18671, XtraBackup copied no `duckdb_data`, restored copy live 700 / FULL 1000 while the original had 601 / 1001 after the post-backup writes; new writes applied; check identical (651 rows, 350 archived). Second round after the fix: GTID set with two server UUIDs, restored at binlog.000007, identical. Fixed: reading the Previous_gtids event without the format description event decoded the checksum as data (debug assertion in Gtid_set); a restore without any binary log file writes an empty Previous_gtids (the server counts the GTIDs as purged), so the rule compares Previous_gtids plus gtid_purged, as GTID sets (found by MTR backup_restore). Steps 4, 9, 10 by MTR (4, 9) or not yet (10) |
 | 2026-11-27 | clang-21, C++23, debug | 43 steps 1-2 (throwaway instance); query slots by hand before MTR query_slots | pass after a fix | planted 5 MB duckdb_temp_999_1_storage.tmp removed at startup, keep_me.txt kept; with duckdb_max_concurrent_queries = 1 one query ran, two waited with the processlist text, KILL of a FORCED waiter gave the interrupted error, counters waits / wait_us right. Fixed (found by MTR query_slots): a query with use_secondary_engine = ON killed while waiting (or while DuckDB computed its first rows) was retried on InnoDB and answered, because the statement cleanup clears KILL QUERY before the server's retry check; now a fatal error, never retried |
 | 2026-11-17 | clang-21, C++23, debug | 42, function review against DuckDB (throwaway instance; MTR offload_functions, offload_refusals) | pass after fixes | fn 28/28 identical and offloaded, refusals 11/11; every earlier list unchanged (6b refusal TRUNCATE now translated, replaced by EXP); TPC-H 19 of 22 (Q7, Q8, Q9). Found by the edge values: DuckDB substring / left / right with 0 or negative values, lpad with an empty pad (error), greatest skipping NULL, sqrt / ln domain (NaN, -inf), extract(microsecond) including seconds, upper('ß'), ascii (code point): guarded or refused; MySQL computes dates down to year 0 (first guard said 1000); the parser builds LOCATE with the string first; constants inside these functions took the date type of an enclosing comparison; the binary-equality rule first also changed GROUP BY keys (TPC-H regression, caught, limited to comparisons) |

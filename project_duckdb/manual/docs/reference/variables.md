@@ -25,6 +25,7 @@ The plugin's system variables, in the format of the MySQL [server system variabl
 | [`duckdb_encryption`](#duckdb_encryption) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_executor_stack_size`](#duckdb_executor_stack_size) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_executor_threads`](#duckdb_executor_threads) | Yes | Yes | Yes | Global | Yes | No |
+| [`duckdb_files_path`](#duckdb_files_path) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_grouped_spelling`](#duckdb_grouped_spelling) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_history_check_only`](#duckdb_history_check_only) | Yes | Yes | Yes | Both | Yes | No |
 | [`duckdb_history_request_wait_timeout`](#duckdb_history_request_wait_timeout) | Yes | Yes | Yes | Both | Yes | No |
@@ -36,9 +37,11 @@ The plugin's system variables, in the format of the MySQL [server system variabl
 | [`duckdb_memory_limit`](#duckdb_memory_limit) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_offload_float_aggregates`](#duckdb_offload_float_aggregates) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_offload_min_rows`](#duckdb_offload_min_rows) | Yes | Yes | Yes | Both | Yes | Yes |
+| [`duckdb_offload_ungrouped_columns`](#duckdb_offload_ungrouped_columns) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_offload_wait_applied`](#duckdb_offload_wait_applied) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_offload_wait_timeout_ms`](#duckdb_offload_wait_timeout_ms) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_query_lane`](#duckdb_query_lane) | Yes | Yes | Yes | Both | Yes | Yes |
+| [`duckdb_restore_path`](#duckdb_restore_path) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_short_queries_reserved`](#duckdb_short_queries_reserved) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_short_query_cost`](#duckdb_short_query_cost) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_short_query_time`](#duckdb_short_query_time) | Yes | Yes | Yes | Global | Yes | No |
@@ -321,6 +324,21 @@ Stack size of the executor threads. Each thread reserves it as address space (40
 
 Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (`duckdb_executor_queue_waits`). Above the CPUs available: lowered at startup with five `duckdb_executor_threads LOWERED` warnings ([Resources](../config/resources.md)), refused by `SET GLOBAL`.
 
+### `duckdb_files_path` {#duckdb_files_path}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-files-path=value` |
+| System Variable | `duckdb_files_path` |
+| Scope | Global |
+| Dynamic | No |
+| SET_VAR Hint Applies | No |
+| Persistable | Yes |
+| Type | String |
+| Default Value | `/tmp/claude-1000/-opt-mysql-source-percona-server/ca39c1e1-8bf5-46b7-91c7-14cd9153fe6e/scratchpad/imp/files` |
+
+Directory where `duckdb_export` writes Parquet, CSV and JSON files and `duckdb_import` and `duckdb_history_import` read them (DWL#14). Empty (the default): no exports or imports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports and imports also need the `FILE` privilege, as `SELECT ... INTO OUTFILE`. Read only: set it in the configuration file.
+
 ### `duckdb_grouped_spelling` {#duckdb_grouped_spelling}
 
 | Property | Value |
@@ -367,7 +385,7 @@ SECONDARY_LOAD of a history table only checks that it can take over a history co
 | Minimum Value | 0 |
 | Maximum Value | 86400 |
 
-How long `duckdb_history_delete` / `duckdb_history_update` wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says `request pending` (the request is in the binary log; every server applies it).
+How long `duckdb_history_delete` / `duckdb_history_update` (and a replicated `duckdb_history_restore`) wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says `request pending` (the request is in the binary log; every server applies it).
 
 ### `duckdb_history_scope` {#duckdb_history_scope}
 
@@ -501,6 +519,22 @@ SUM and AVG of FLOAT / DOUBLE: DuckDB adds in parallel in no fixed order, so the
 
 Also try a query in DuckDB when MySQL's plan reads a loaded table of at least this many rows by a full scan, full index scan or non-unique index lookup, whatever its estimated cost. 0: only `secondary_engine_cost_threshold` decides.
 
+### `duckdb_offload_ungrouped_columns` {#duckdb_offload_ungrouped_columns}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-offload-ungrouped-columns=value` |
+| System Variable | `duckdb_offload_ungrouped_columns` |
+| Scope | Global, Session |
+| Dynamic | Yes |
+| SET_VAR Hint Applies | Yes |
+| Persistable | Yes |
+| Type | Enumeration |
+| Default Value | `REFUSE` |
+| Valid Values | `REFUSE`, `ANY_VALUE` |
+
+A column shown or sorted after GROUP BY without being grouped or aggregated, when `sql_mode` has no `ONLY_FULL_GROUP_BY`: MySQL takes the value of a row of the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest primary key of the column's table (its sort order too), which may not be InnoDB's: with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB's.
+
 ### `duckdb_offload_wait_applied` {#duckdb_offload_wait_applied}
 
 | Property | Value |
@@ -548,6 +582,21 @@ How long that wait lasts, in milliseconds.
 | Valid Values | `AUTO`, `SHORT`, `HEAVY` |
 
 The lane of the session's offloaded queries: AUTO (earlier runs, the InnoDB cost, else heavy), SHORT or HEAVY. Also a SET_VAR hint. No privilege needed.
+
+### `duckdb_restore_path` {#duckdb_restore_path}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-restore-path=value` |
+| System Variable | `duckdb_restore_path` |
+| Scope | Global |
+| Dynamic | No |
+| SET_VAR Hint Applies | No |
+| Persistable | Yes |
+| Type | String |
+| Default Value | empty |
+
+Directory `duckdb_history_restore` reads backup copies of the repository from (DWL#14). Empty (the default): no restores. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it (except inside the repository directory). Not created by the server: usually a backup volume, mounted read-only; DuckDB may read only the repository directory, the spill directory and this one. Read only: set it in the configuration file.
 
 ### `duckdb_short_queries_reserved` {#duckdb_short_queries_reserved}
 

@@ -44,6 +44,7 @@
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_backup.h"
+#include "storage/duckdb/duckdb_files.h"
 #include "storage/duckdb/duckdb_check.h"
 #include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_executor.h"
@@ -79,6 +80,8 @@ namespace {
 bool srv_enable = true;
 char *srv_data_path = nullptr;
 char *srv_tmp_path = nullptr;
+char *srv_restore_path = nullptr;
+char *srv_files_path = nullptr;
 unsigned long long srv_memory_limit = 0;  // 0: not set
 unsigned int srv_threads = 0;             // 0: not set
 // 256 MiB, not DuckDB's 16 MiB (DWL#12 step 5, measured 2026-12-19): a
@@ -118,6 +121,10 @@ TYPELIB decimal_overflow_typelib = {3, "", decimal_overflow_names, nullptr};
 // duckdb_offload_float_aggregates (2026-11-18): SUM / AVG of FLOAT, DOUBLE.
 const char *float_aggregates_names[] = {"REFUSE", "APPROXIMATE", nullptr};
 TYPELIB float_aggregates_typelib = {2, "", float_aggregates_names, nullptr};
+// duckdb_offload_ungrouped_columns (DWL#9 follow-up, 2026-12-26): a column
+// neither grouped nor aggregated, without ONLY_FULL_GROUP_BY.
+const char *ungrouped_columns_names[] = {"REFUSE", "ANY_VALUE", nullptr};
+TYPELIB ungrouped_columns_typelib = {2, "", ungrouped_columns_names, nullptr};
 // duckdb_grouped_spelling (DWL#9, 2026-12-02): which spelling of values equal
 // under the collation a grouped string shows.
 const char *grouped_spelling_names[] = {"STRICT", "ANY", nullptr};
@@ -261,7 +268,9 @@ LakeSettings lake_settings() {
           srv_threads,
           executor_threads_value(srv_executor_threads),
           srv_executor_stack_size,
-          srv_tmp_path};
+          srv_tmp_path,
+          srv_restore_path,
+          srv_files_path};
 }
 
 // The server calls our entry points (handler methods, variable callbacks,
@@ -645,6 +654,24 @@ MYSQL_SYSVAR_STR(tmp_path, srv_tmp_path,
                  "temporary files there are removed at startup.",
                  nullptr, nullptr, "");
 
+MYSQL_SYSVAR_STR(restore_path, srv_restore_path,
+                 PLUGIN_VAR_READONLY | PLUGIN_VAR_RQCMDARG |
+                     PLUGIN_VAR_MEMALLOC,
+                 "Directory duckdb_history_restore reads backup copies of "
+                 "the repository from (DWL#14 14f), usually a backup volume "
+                 "mounted read-only. Empty: no restores. A relative path is "
+                 "resolved against the datadir.",
+                 nullptr, nullptr, "");
+
+MYSQL_SYSVAR_STR(files_path, srv_files_path,
+                 PLUGIN_VAR_READONLY | PLUGIN_VAR_RQCMDARG |
+                     PLUGIN_VAR_MEMALLOC,
+                 "Directory where the import and export functions read and "
+                 "write Parquet, CSV and JSON files (DWL#14 14g); outside "
+                 "the repository directory. Empty: no imports or exports. "
+                 "A relative path is resolved against the datadir.",
+                 nullptr, nullptr, "");
+
 MYSQL_SYSVAR_ULONGLONG(memory_limit, srv_memory_limit, PLUGIN_VAR_RQCMDARG,
                        "Memory limit of DuckDB in bytes, at least 256 MiB. "
                        "Mandatory: the plugin does not load without it.",
@@ -852,6 +879,20 @@ MYSQL_THDVAR_ENUM(offload_float_aggregates,
                   "SET_VAR hint.",
                   nullptr, nullptr, 1, &float_aggregates_typelib);
 
+MYSQL_THDVAR_ENUM(offload_ungrouped_columns,
+                  PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
+                  "A column shown or sorted after GROUP BY without being "
+                  "grouped or aggregated, when sql_mode has no "
+                  "ONLY_FULL_GROUP_BY: MySQL takes the value of a row of the "
+                  "group it chooses (its plan decides which). REFUSE "
+                  "(default): such queries run on InnoDB (under "
+                  "duckdb_history_scope=FULL they fail). ANY_VALUE: they run "
+                  "in DuckDB with the value of one row of the group, maybe "
+                  "not InnoDB's; with ORDER BY on that column and LIMIT, the "
+                  "rows returned can differ from InnoDB's. Also a SET_VAR "
+                  "hint.",
+                  nullptr, nullptr, 0, &ungrouped_columns_typelib);
+
 MYSQL_THDVAR_ULONGLONG(offload_min_rows,
                        PLUGIN_VAR_OPCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
                        "Besides secondary_engine_cost_threshold, a query is "
@@ -1004,6 +1045,8 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(history_undo),
                                       MYSQL_SYSVAR(history_request_wait_timeout),
                                       MYSQL_SYSVAR(tmp_path),
+                                      MYSQL_SYSVAR(restore_path),
+                                      MYSQL_SYSVAR(files_path),
                                       MYSQL_SYSVAR(executor_stack_size),
                                       MYSQL_SYSVAR(apply_debug_log),
                                       MYSQL_SYSVAR(apply_batch_max_trx),
@@ -1020,6 +1063,7 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(offload_wait_timeout_ms),
                                       MYSQL_SYSVAR(grouped_spelling),
                                       MYSQL_SYSVAR(offload_float_aggregates),
+                                      MYSQL_SYSVAR(offload_ungrouped_columns),
                                       MYSQL_SYSVAR(ddl_wait_refresh),
                                       MYSQL_SYSVAR(ddl_wait_refresh_timeout),
                                       MYSQL_SYSVAR(offload_min_rows),
@@ -1625,6 +1669,7 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
     unregister_backup_functions(reg_srv);
+    unregister_files_functions(reg_srv);
     release_privilege();
     unregister_offload_observer(plugin_handle);
     deinit_container_aware();
@@ -1696,6 +1741,12 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
         "duckdb_backup_end. Plugin not loaded.");
     return fail();
   }
+  // Import and export as files (DWL#14 14g).
+  if (register_files_functions(reg_srv)) {
+    DUCKDB_LOG_ERROR(
+        "cannot register the function duckdb_export. Plugin not loaded.");
+    return fail();
+  }
   if (srv_encryption) {
     DUCKDB_LOG_ERROR(
         "duckdb_encryption=ON is not supported in this version. Plugin not "
@@ -1751,6 +1802,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_history_functions(reg_srv);
   unregister_check_function(reg_srv);
   unregister_backup_functions(reg_srv);
+  unregister_files_functions(reg_srv);
   release_privilege();
   deinit_container_aware();
   deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
@@ -1770,6 +1822,7 @@ void cleanup_failed_init() {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
     unregister_backup_functions(reg_srv);
+    unregister_files_functions(reg_srv);
   }
   release_privilege();
   deinit_container_aware();
@@ -1842,6 +1895,12 @@ FloatAggregates float_aggregates(THD *thd) {
   return thd != nullptr ? static_cast<FloatAggregates>(
                               THDVAR(thd, offload_float_aggregates))
                         : FloatAggregates::APPROXIMATE;
+}
+
+UngroupedColumns ungrouped_columns(THD *thd) {
+  return thd != nullptr ? static_cast<UngroupedColumns>(
+                              THDVAR(thd, offload_ungrouped_columns))
+                        : UngroupedColumns::REFUSE;
 }
 
 unsigned long long offload_min_rows(THD *thd) {

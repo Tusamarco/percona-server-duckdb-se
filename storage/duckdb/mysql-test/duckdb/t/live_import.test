@@ -1,0 +1,293 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 step 14g-3: duckdb_import puts the live rows of a batch of files
+# under duckdb_files_path (option file) into InnoDB, in chunks; the applier
+# brings them to the copies. LIVE exports in Parquet, CSV and JSON imported
+# back into the emptied table give every value back (compared with a saved
+# table, column by column), the generated column computed by InnoDB; the
+# modes insert, missing and replace; chunks, a failure in the middle and the
+# resume ("skip"); archived rows counted, not imported; a batch with a table
+# without a copy; AUTO_INCREMENT 0; a trigger; foreign keys and
+# foreign_key_checks; values refused before anything is written; the
+# columns; sql_log_bin = 0, super_read_only, gtid_next, privileges.
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'import of .* stopped: ");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+SET SESSION time_zone = '+05:00';
+
+CREATE TABLE h (id INT PRIMARY KEY, amount DECIMAL(10,2), s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+  e ENUM('x', 'y', 'z'), st SET('a', 'b', 'c'), t TIME(3), ts TIMESTAMP(6) NULL, d DATETIME(2), dt DATE,
+  j JSON, b VARBINARY(8), bn BINARY(3), ch CHAR(5), y YEAR, bt BIT(4), f FLOAT, db DOUBLE,
+  u BIGINT UNSIGNED, l1 VARCHAR(5) CHARACTER SET latin1, tx TEXT, g INT AS (id * 2) STORED)
+  SECONDARY_ENGINE = duckdb;
+INSERT INTO h (id, amount, s, e, st, t, ts, d, dt, j, b, bn, ch, y, bt, f, db, u, l1, tx) VALUES
+  (0, -1.50, 'One', 'x', 'c,a', '-838:59:59.000', '2026-12-24 15:00:00.123456', '2026-12-24 10:00:00.25',
+   '0999-01-02', '{"b": 1, "a": [1, 2.50]}', 0x07FF5C27, 0x070102, 'ab', 2024, b'1010', 1.1, 0.1,
+   18446744073709551615, 'café', 'x''y\\z'),
+  (2, 2.00, '', 'y', '', '12:34:56.500', NULL, NULL, NULL, NULL, '', NULL, '', 0, b'0', -2.5, -2.5e-30, 0, '', ''),
+  (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+  (4, 99999999.99, 'Four 日本', 'z', 'a,b,c', '838:59:59.000', '2038-01-19 03:14:07.999999',
+   '9999-12-31 23:59:59.99', '1000-01-01', '"just a string"', 0x41, 0x414243, 'abcde', 1901, b'1111',
+   3.4e38, 1.7976931348623157e308, 1, 'XYZ', REPEAT('t', 300));
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE orig LIKE h;
+ALTER TABLE orig SECONDARY_ENGINE = NULL;
+INSERT INTO orig (id, amount, s, e, st, t, ts, d, dt, j, b, bn, ch, y, bt, f, db, u, l1, tx)
+  SELECT id, amount, s, e, st, t, ts, d, dt, j, b, bn, ch, y, bt, f, db, u, l1, tx FROM h;
+--let $same= SELECT (SELECT COUNT(*) FROM h) AS rows_h, COUNT(*) AS same_as_saved FROM h JOIN orig ON h.id <=> orig.id AND h.amount <=> orig.amount AND CAST(h.s AS BINARY) <=> CAST(orig.s AS BINARY) AND h.e <=> orig.e AND h.st <=> orig.st AND h.t <=> orig.t AND h.ts <=> orig.ts AND h.d <=> orig.d AND h.dt <=> orig.dt AND h.j <=> orig.j AND h.b <=> orig.b AND h.bn <=> orig.bn AND CAST(h.ch AS BINARY) <=> CAST(orig.ch AS BINARY) AND h.y <=> orig.y AND h.bt <=> orig.bt AND h.f <=> orig.f AND h.db <=> orig.db AND h.u <=> orig.u AND CAST(h.l1 AS BINARY) <=> CAST(orig.l1 AS BINARY) AND CAST(h.tx AS BINARY) <=> CAST(orig.tx AS BINARY) AND h.g <=> orig.g
+--let $copy= SELECT duckdb_check_copy('test.h') AS result
+--let $mask= /at binlog\.[0-9]+:[0-9]+/at POS/
+SELECT duckdb_export('{"dir": "p", "tables": ["test.h"]}') AS result;
+SELECT duckdb_export('{"dir": "c", "tables": ["test.h"], "format": "csv"}') AS result;
+SELECT duckdb_export('{"dir": "j", "tables": ["test.h"], "format": "json"}') AS result;
+
+--echo # Each format, into the emptied table: every value back
+DELETE FROM h;
+SELECT duckdb_import('{"dir": "p"}') AS result;
+SHOW WARNINGS;
+--eval $same
+DELETE FROM h;
+SELECT duckdb_import('{"dir": "c"}') AS result;
+--eval $same
+DELETE FROM h;
+SELECT duckdb_import('{"dir": "j"}') AS result;
+--eval $same
+SELECT id, amount, s, e, st, t, ts, d, dt, j, HEX(b), HEX(bn), ch, y, bt + 0 AS bt, f, db, u, l1, LENGTH(tx), g
+  FROM h ORDER BY id;
+--source ../include/wait_applier.inc
+--replace_regex $mask
+--eval $copy
+
+--echo # Modes: insert stops at a key that exists (nothing imported), missing
+--echo # skips it, replace gives the file's values
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "j"}') AS result;
+UPDATE h SET amount = 0 WHERE id = 4;
+DELETE FROM h WHERE id = 2;
+SELECT duckdb_import('{"dir": "j", "mode": "missing"}') AS result;
+SELECT id, amount FROM h WHERE id IN (2, 4) ORDER BY id;
+SELECT duckdb_import('{"dir": "j", "mode": "replace"}') AS result;
+--eval $same
+--source ../include/wait_applier.inc
+--replace_regex $mask
+--eval $copy
+
+--echo # Chunks: a failure in the middle, then the resume; the archived row
+--echo # of a FULL export is counted, not imported
+CREATE TABLE k (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO k WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 10)
+  SELECT n, CONCAT('v', n) FROM s;
+ALTER TABLE k SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM k WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+SELECT duckdb_export('{"dir": "k", "tables": ["test.k"], "scope": "FULL"}') AS result;
+DELETE FROM k;
+INSERT INTO k VALUES (6, 'v6');
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k", "chunk_rows": 2}') AS result;
+SELECT id FROM k ORDER BY id;
+DELETE FROM k WHERE id = 6;
+SELECT duckdb_import('{"dir": "k", "tables": ["test.k"], "skip": {"test.k": 4}, "chunk_rows": 2}') AS result;
+SELECT COUNT(*), SUM(id) FROM k;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*), SUM(id) FROM k;
+--source ../include/wait_applier.inc
+--replace_regex $mask
+SELECT duckdb_check_copy('test.k') AS result;
+
+--echo # A batch written by hand: a table with a copy and one without, in
+--echo # manifest order; AUTO_INCREMENT 0 kept; the trigger fires
+CREATE TABLE nc (id INT AUTO_INCREMENT PRIMARY KEY, v INT);
+CREATE TABLE nc_log (n INT);
+CREATE TRIGGER nc_ai AFTER INSERT ON nc FOR EACH ROW INSERT INTO nc_log VALUES (NEW.id);
+CREATE TABLE p2 (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+ALTER TABLE p2 SECONDARY_LOAD;
+--mkdir $fdir/m
+--write_file $fdir/m/manifest.json
+{"format": "json", "tables": [{"table": "test.p2", "file": "p2.json"}, {"table": "test.nc", "file": "nc.json", "rows": 3}]}
+EOF
+--write_file $fdir/m/p2.json
+{"id": 1, "v": 10}
+{"id": 2, "v": 20}
+EOF
+--write_file $fdir/m/nc.json
+{"id": 0, "v": 0}
+{"id": 5, "v": 5}
+{"id": 7, "v": null}
+EOF
+SELECT duckdb_import('{"dir": "m"}') AS result;
+SELECT * FROM nc ORDER BY id;
+SELECT * FROM nc_log ORDER BY n;
+--source ../include/wait_applier.inc
+--replace_regex $mask
+SELECT duckdb_check_copy('test.p2') AS result;
+
+--echo # Foreign keys: the child first fails at its first chunk (nothing
+--echo # imported); with foreign_key_checks = 0 it is imported
+CREATE TABLE fp (id INT PRIMARY KEY);
+CREATE TABLE fc (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES fp (id));
+--mkdir $fdir/fk
+--write_file $fdir/fk/manifest.json
+{"format": "json", "tables": [{"table": "test.fc", "file": "fc.json"}, {"table": "test.fp", "file": "fp.json"}]}
+EOF
+--write_file $fdir/fk/fc.json
+{"id": 1, "p": 1}
+EOF
+--write_file $fdir/fk/fp.json
+{"id": 1}
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "fk"}') AS result;
+SET SESSION foreign_key_checks = 0;
+SELECT duckdb_import('{"dir": "fk"}') AS result;
+SET SESSION foreign_key_checks = 1;
+SELECT * FROM fc;
+
+--echo # Values refused before anything is written
+--mkdir $fdir/bad
+--write_file $fdir/bad/manifest.json
+{"format": "csv", "tables": [{"table": "test.k", "file": "k.csv"}]}
+EOF
+--write_file $fdir/bad/k.csv
+id,v
+100,ok
+101,much too long
+102,ok
+102,again
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "bad"}') AS result;
+SHOW WARNINGS;
+SELECT COUNT(*) FROM k WHERE id >= 100;
+--echo # the empty ENUM value (strict mode cannot write it)
+CREATE TABLE en (id INT PRIMARY KEY, e ENUM('x', 'y'));
+--mkdir $fdir/en
+--write_file $fdir/en/manifest.json
+{"format": "json", "tables": [{"table": "test.en", "file": "en.json"}]}
+EOF
+--write_file $fdir/en/en.json
+{"id": 1, "e": ""}
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "en"}') AS result;
+SHOW WARNINGS;
+--echo # columns: one missing, one extra
+--mkdir $fdir/col
+--write_file $fdir/col/manifest.json
+{"format": "json", "tables": [{"table": "test.k", "file": "k.json"}]}
+EOF
+--write_file $fdir/col/k.json
+{"id": 200, "w": 1}
+EOF
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "col"}') AS result;
+SHOW WARNINGS;
+
+--echo # Refused
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k", "skip": {"test.k": 99}}');
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k", "skip": {"test.x": 1}}');
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k", "skip": {"test.k": -1}}');
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k", "chunk_rows": 0}');
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k", "mode": "all"}');
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k", "archived_to": "2000-01-01"}');
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "nosuch"}');
+--error ER_CANT_INITIALIZE_UDF
+SELECT duckdb_import();
+BEGIN;
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k"}');
+ROLLBACK;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k"}');
+SET gtid_next = 'AUTOMATIC';
+--echo # sql_log_bin = 0: a table with a copy refused, one without imported
+--echo # (no new GTID: the rows are not in the binary log)
+DELETE FROM k;
+DELETE FROM fc;
+DELETE FROM fp;
+--let $gtids_before= `SELECT @@GLOBAL.gtid_executed`
+SET SESSION sql_log_bin = 0;
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k"}');
+SELECT duckdb_import('{"dir": "fk", "tables": ["test.fp"]}') AS result;
+SET SESSION sql_log_bin = 1;
+SELECT * FROM fp;
+--let $gtids_after= `SELECT @@GLOBAL.gtid_executed`
+--let $assert_text= sql_log_bin = 0: no transaction of the import in the binary log
+--let $assert_cond= "$gtids_before" = "$gtids_after"
+--source include/assert.inc
+SET GLOBAL super_read_only = ON;
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "k"}');
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+
+--echo # Privileges: FILE, INSERT; UPDATE too for missing and replace
+--echo # (in a schema of its own: MTR lets every user write test)
+CREATE DATABASE imdb;
+CREATE TABLE imdb.t (id INT PRIMARY KEY);
+--mkdir $fdir/pr
+--write_file $fdir/pr/manifest.json
+{"format": "json", "tables": [{"table": "imdb.t", "file": "t.json"}]}
+EOF
+--write_file $fdir/pr/t.json
+{"id": 1}
+EOF
+CREATE USER imp@localhost;
+GRANT SELECT ON imdb.* TO imp@localhost;
+--connect (con_i, localhost, imp,,imdb)
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "pr"}');
+--disconnect con_i
+--connection default
+GRANT FILE ON *.* TO imp@localhost;
+--connect (con_i, localhost, imp,,imdb)
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "pr"}');
+--connection default
+GRANT INSERT ON imdb.t TO imp@localhost;
+--connection con_i
+SELECT duckdb_import('{"dir": "pr"}') AS result;
+--error ER_UDF_ERROR
+SELECT duckdb_import('{"dir": "pr", "mode": "missing"}');
+--disconnect con_i
+--connection default
+SELECT * FROM imdb.t;
+
+--echo # cleanup
+SET SESSION time_zone = DEFAULT;
+DROP USER imp@localhost;
+DROP DATABASE imdb;
+DROP TABLE h, orig, k, nc, nc_log, p2, fc, fp, en;
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.k';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--force-rmdir $fdir
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

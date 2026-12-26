@@ -216,6 +216,61 @@ The repoint forgets the load positions of the old log (they would make the
 applier skip the new log's changes) and lists every copy in the warning.
 See [`duckdb_apply_start_position`](../reference/variables.md#duckdb_apply_start_position).
 
+### The binary log is not the one the copies follow {#foreign-binlog}
+
+The copies follow one binary log. After a CLONE, after InnoDB is restored
+without its copies, or after a reset with `gtid_purged` set back, the
+binary log has the same file names but other contents. The applier then
+refuses to start, with one of:
+
+- "the last transaction applied to the DuckDB copies, ..., is not in this
+  server's gtid_executed";
+- "the applied position F:P is after the end of F (N bytes)".
+
+The copies do not hold this InnoDB's data. The right fix is to restore
+the copies that belong to this InnoDB (taken with `duckdb_backup_begin()`
+and `duckdb_backup_end()`, see [Backup and restore](backup.md)). When
+there are none, restart the applier on this log and reload every copy:
+
+```sql
+SET GLOBAL duckdb_apply_start_position = 'FIRST';   -- accepted, as after a reset
+ALTER TABLE <each classic table> SECONDARY_UNLOAD;
+ALTER TABLE <each classic table> SECONDARY_LOAD;
+```
+
+The repoint forgets every load position (all of them name the other log).
+History copies cannot be rebuilt this way: their archived rows exist only
+in the copies of the server they came from.
+
+### A replicated restore or import cannot read its file {#restore-file-missing}
+
+A replicated `duckdb_history_restore` (see
+[Backup and restore](backup.md#history-restore)) is applied by every
+server's applier from the same file under its own `duckdb_restore_path`.
+When the file is not there, the applier stops (`duckdb_apply_reader_state`)
+with "history restore of db.t: .../repository.duckdb is not a file on this
+server" (or "duckdb_restore_path is not set on this server", or "cannot
+open ... as a DuckDB repository"). It stops instead of skipping because
+the restore must be applied in binary log order, as on the source.
+
+A replicated `duckdb_history_import`
+([Import and export](import-export.md#history-import)) stops the applier
+the same way when a file of the batch is not under the server's own
+`duckdb_files_path` ("history import of db.t: .../db.t.parquet is not a
+file on this server", or "duckdb_files_path is not set on this server").
+
+We make the file readable at that path (mount the backup volume, or put
+the batch there), then restart the applier; it applies the request and goes
+on:
+
+```sql
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_enable = ON;
+```
+
+`duckdb_restore_path` and `duckdb_files_path` are read only: when one is
+not set, we set it in the configuration and restart the server.
+
 ## A query does not run in DuckDB {#not-offloaded}
 
 - `SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal'` gives the reason

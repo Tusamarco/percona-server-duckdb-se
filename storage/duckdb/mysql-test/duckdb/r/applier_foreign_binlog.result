@@ -1,0 +1,36 @@
+CREATE TABLE fb (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE pad (id INT AUTO_INCREMENT PRIMARY KEY, s TEXT);
+INSERT INTO fb VALUES (1, 1), (2, 2);
+ALTER TABLE fb SECONDARY_LOAD;
+INSERT INTO fb VALUES (3, 3);
+# applied in binlog.000001
+# 1. Binary logs and GTIDs reset; the new binlog.000001 grows past the
+#    applied position with other transactions (few and large, so their
+#    GTIDs stay below the last applied one)
+SET GLOBAL duckdb_enable = OFF;
+RESET BINARY LOGS AND GTIDS;
+SET GLOBAL duckdb_enable = ON;
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+applier_stopped
+1
+# 2. The same GTIDs again, but the applied position is after the end of
+#    its file (binlog.000002 exists)
+SET GLOBAL duckdb_enable = OFF;
+RESET BINARY LOGS AND GTIDS;
+FLUSH BINARY LOGS;
+SET GLOBAL duckdb_enable = ON;
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+applier_stopped
+1
+# FIRST and a reload bring the copy back
+SET GLOBAL duckdb_apply_start_position = 'FIRST';
+Warnings:
+Warning	3877	loaded tables that may be behind InnoDB (reload them): test.fb
+ALTER TABLE fb SECONDARY_UNLOAD;
+ALTER TABLE fb SECONDARY_LOAD;
+INSERT INTO fb VALUES (4, 4);
+UPDATE fb SET v = 20 WHERE id = 2;
+# SELECT id, v FROM fb ORDER BY id
+DROP TABLE fb, pad;

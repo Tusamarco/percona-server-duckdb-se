@@ -1,6 +1,6 @@
 # DWL#15: CI and quality gates
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28) — Target: Beta
+Affects: Percona Server 9.7 — Status: planned (created 2026-11-28) — Target: GA (moved from Beta by Marco, 2026-12-24)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -13,8 +13,9 @@ memory and concurrency bugs a manual run misses.
 
 ### CURRENT STATE
 
-MTR suite `duckdb` (91 tests) and unit tests (54) are run by hand before
-each commit; the build uses clang 21 (debug and RelWithDebInfo). No CI,
+MTR suite `duckdb` (99 tests) and unit tests (54) are run by hand: the
+tests of each step while it is built, the full suite before a worklog is
+merged into `duckdb-beta` (the Beta's quality gate until this worklog); the build uses clang 21 (debug and RelWithDebInfo). No CI,
 no sanitizer runs (`WITH_DUCKDB` refuses `WITH_MSAN`), no random query
 testing.
 

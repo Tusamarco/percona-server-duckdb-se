@@ -230,6 +230,15 @@ bool is_out_of_memory_error(const std::string &err) {
   return false;
 }
 
+std::string udf_error_text(const std::string &err) {
+  static const std::string kInterrupt = "INTERRUPT Error: Interrupted!";
+  std::string out = err;
+  for (size_t at = out.find(kInterrupt); at != std::string::npos;
+       at = out.find(kInterrupt, at))
+    out.replace(at, kInterrupt.size(), "interrupted");
+  return out;
+}
+
 bool run_sql(duckdb_connection con, const std::string &sql, std::string *err) {
   duckdb_result res;
   const bool failed = duckdb_query(con, sql.c_str(), &res) == DuckDBError;
@@ -324,6 +333,64 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
       return true;
     }
   }
+  // Where duckdb_history_restore reads backups (DWL#14 14f): DuckDB may
+  // read only inside the lake directory and this one. Not created: it is
+  // usually a backup volume, mounted read-only.
+  fs::path restore;
+  if (s.restore_path != nullptr && *s.restore_path != '\0') {
+    restore = resolve_path(s.restore_path);
+    if (restore.native().find('\'') != std::string::npos) {
+      *err = "duckdb_restore_path must not contain a single quote";
+      return true;
+    }
+    const fs::path datadir = canonical_datadir();
+    if (restore == datadir || is_inside(datadir, restore) ||
+        (is_inside(restore, datadir) && !is_inside(restore, lake))) {
+      *err = "duckdb_restore_path " + restore.string() +
+             " must not be the datadir, contain it, or be inside it";
+      return true;
+    }
+    std::error_code rec;
+    if (!fs::is_directory(restore, rec))
+      DUCKDB_LOG_WARNING(
+          "duckdb_restore_path %s is not a directory (yet): "
+          "duckdb_history_restore refuses until it is (a backup volume "
+          "mounted later is fine)",
+          restore.c_str());
+  }
+  // Where the import and export functions read and write files (DWL#14
+  // 14g). DuckDB writes there, so it must be apart from everything DuckDB
+  // must not overwrite: the repository directory and the spill directory.
+  // Not created: an empty value or a missing directory refuses the
+  // functions only.
+  fs::path files;
+  if (s.files_path != nullptr && *s.files_path != '\0') {
+    files = resolve_path(s.files_path);
+    if (files.native().find('\'') != std::string::npos) {
+      *err = "duckdb_files_path must not contain a single quote";
+      return true;
+    }
+    const fs::path datadir = canonical_datadir();
+    if (files == datadir || is_inside(datadir, files) ||
+        is_inside(files, datadir)) {
+      *err = "duckdb_files_path " + files.string() +
+             " must not be the datadir, contain it, or be inside it";
+      return true;
+    }
+    if (files == lake || is_inside(files, lake) || is_inside(lake, files) ||
+        files == tmp || is_inside(files, tmp) || is_inside(tmp, files)) {
+      *err = "duckdb_files_path " + files.string() +
+             " must be apart from the repository directory and "
+             "duckdb_tmp_path (DuckDB writes files there)";
+      return true;
+    }
+    std::error_code fec;
+    if (!fs::is_directory(files, fec))
+      DUCKDB_LOG_WARNING(
+          "duckdb_files_path %s is not a directory (yet): the import and "
+          "export functions refuse until it is",
+          files.c_str());
+  }
   if (make_dir(lake, err) || make_dir(tmp, err)) return true;
   if (check_permissions(lake, err)) return true;
   if (tmp != lake / kTmpDir && check_permissions(tmp, err)) return true;
@@ -367,6 +434,8 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
     executor.stop();
     return true;
   }
+  m_restore_path = restore.string();  // open_duckdb allows it
+  m_files_path = files.string();
   bool failed = true;
   if (executor.run(
           [&] {
@@ -377,6 +446,8 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
   }
   if (failed) {
     executor.stop();
+    m_restore_path.clear();
+    m_files_path.clear();
     return true;
   }
 
@@ -463,6 +534,10 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
       run("SET allowed_directories = ['" + lake + "/'" +
               (tmp.rfind(lake + "/", 0) == 0 ? std::string()
                                              : ", '" + tmp + "/'") +
+              (m_restore_path.empty() ? std::string()
+                                      : ", '" + m_restore_path + "/'") +
+              (m_files_path.empty() ? std::string()
+                                    : ", '" + m_files_path + "/'") +
               "]",
           &msg) ||
       run("SET enable_external_access = false", &msg) ||
@@ -520,6 +595,8 @@ void Lake::close() {
   if (m_db != nullptr) Executor::instance().run([this] { close_duckdb(); });
   Executor::instance().stop();
   m_path.clear();
+  m_restore_path.clear();
+  m_files_path.clear();
   {
     std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
     m_wal_path.clear();

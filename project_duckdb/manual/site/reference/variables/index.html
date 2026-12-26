@@ -1,0 +1,5673 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../../architecture/observability/">
+      
+      
+        <link rel="next" href="../status/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>System variables - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#system-variables" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              System variables
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../architecture/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="./" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../operations/backup/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/comparison/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/sql-support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../architecture/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/applier/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/offload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#variables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Variables
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Variables">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_delay_ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_delay_ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_rows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_trx" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_trx
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_debug_log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_debug_log
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_gap_action" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_gap_action
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_start_position" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_start_position
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_checkpoint_threshold" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_checkpoint_threshold
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_data_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_data_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_ddl_wait_refresh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_ddl_wait_refresh
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_ddl_wait_refresh_timeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_ddl_wait_refresh_timeout
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_decimal_overflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_decimal_overflow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_discard_stale_copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_discard_stale_copy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_enable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_enable
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_encryption" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_encryption
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_executor_stack_size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_executor_stack_size
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_executor_threads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_executor_threads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_files_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_files_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_grouped_spelling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_grouped_spelling
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_check_only" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_check_only
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_request_wait_timeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_request_wait_timeout
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_scope
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_undo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_undo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_undo_max_retention_days" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_undo_max_retention_days
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_lane_history_size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lane_history_size
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_max_concurrent_queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_max_concurrent_queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_memory_limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_memory_limit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_float_aggregates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_float_aggregates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_min_rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_min_rows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_ungrouped_columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_ungrouped_columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_wait_applied" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_wait_applied
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_wait_timeout_ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_wait_timeout_ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_query_lane" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_query_lane
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_restore_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_restore_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_short_queries_reserved" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_short_queries_reserved
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_short_query_cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_short_query_cost
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_short_query_time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_short_query_time
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_threads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_threads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_tmp_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_tmp_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_unload_history_confirm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_unload_history_confirm
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../refusals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison with other implementations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#variables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Variables
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Variables">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_delay_ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_delay_ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_rows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_batch_max_trx" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_batch_max_trx
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_debug_log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_debug_log
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_gap_action" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_gap_action
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_apply_start_position" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_start_position
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_checkpoint_threshold" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_checkpoint_threshold
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_data_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_data_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_ddl_wait_refresh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_ddl_wait_refresh
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_ddl_wait_refresh_timeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_ddl_wait_refresh_timeout
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_decimal_overflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_decimal_overflow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_discard_stale_copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_discard_stale_copy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_enable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_enable
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_encryption" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_encryption
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_executor_stack_size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_executor_stack_size
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_executor_threads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_executor_threads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_files_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_files_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_grouped_spelling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_grouped_spelling
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_check_only" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_check_only
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_request_wait_timeout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_request_wait_timeout
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_scope
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_undo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_undo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_undo_max_retention_days" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_undo_max_retention_days
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_lane_history_size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lane_history_size
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_max_concurrent_queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_max_concurrent_queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_memory_limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_memory_limit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_float_aggregates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_float_aggregates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_min_rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_min_rows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_ungrouped_columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_ungrouped_columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_wait_applied" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_wait_applied
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_offload_wait_timeout_ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_wait_timeout_ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_query_lane" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_query_lane
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_restore_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_restore_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_short_queries_reserved" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_short_queries_reserved
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_short_query_cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_short_query_cost
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_short_query_time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_short_query_time
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_threads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_threads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_tmp_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_tmp_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_unload_history_confirm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_unload_history_confirm
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="system-variables">System variables<a class="headerlink" href="#system-variables" title="Permanent link">&para;</a></h1>
+<!-- Generated by tools/gen_reference.py: edit the descriptions in docs/reference/data/variables.yml, not this page. -->
+
+<p>The plugin's system variables, in the format of the MySQL <a href="https://dev.mysql.com/doc/refman/9.7/en/server-system-variable-reference.html">server system variable reference</a>. Every variable is a plugin variable: in an option file use the <code>loose-</code> prefix (<code>loose-duckdb_memory_limit = 4G</code>), so that the server still starts when the plugin is not loaded. Scope, type, default and range are taken from the code and a running server.</p>
+<h2 id="summary">Summary<a class="headerlink" href="#summary" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Cmd-Line</th>
+<th>Option File</th>
+<th>System Var</th>
+<th>Var Scope</th>
+<th>Dynamic</th>
+<th>SET_VAR</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#duckdb_apply_batch_max_bytes"><code>duckdb_apply_batch_max_bytes</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_apply_batch_max_delay_ms"><code>duckdb_apply_batch_max_delay_ms</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_apply_batch_max_rows"><code>duckdb_apply_batch_max_rows</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_apply_batch_max_trx"><code>duckdb_apply_batch_max_trx</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_apply_debug_log"><code>duckdb_apply_debug_log</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_apply_gap_action"><code>duckdb_apply_gap_action</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_apply_start_position"><code>duckdb_apply_start_position</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_checkpoint_threshold"><code>duckdb_checkpoint_threshold</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_data_path"><code>duckdb_data_path</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_ddl_wait_refresh"><code>duckdb_ddl_wait_refresh</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_ddl_wait_refresh_timeout"><code>duckdb_ddl_wait_refresh_timeout</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_decimal_overflow"><code>duckdb_decimal_overflow</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_discard_stale_copy"><code>duckdb_discard_stale_copy</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_enable"><code>duckdb_enable</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_encryption"><code>duckdb_encryption</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_executor_stack_size"><code>duckdb_executor_stack_size</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_executor_threads"><code>duckdb_executor_threads</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_files_path"><code>duckdb_files_path</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_check_only"><code>duckdb_history_check_only</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_request_wait_timeout"><code>duckdb_history_request_wait_timeout</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_scope"><code>duckdb_history_scope</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_undo"><code>duckdb_history_undo</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_undo_max_retention_days"><code>duckdb_history_undo_max_retention_days</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_lane_history_size"><code>duckdb_lane_history_size</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_max_concurrent_queries"><code>duckdb_max_concurrent_queries</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_memory_limit"><code>duckdb_memory_limit</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_offload_float_aggregates"><code>duckdb_offload_float_aggregates</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_offload_min_rows"><code>duckdb_offload_min_rows</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_query_lane"><code>duckdb_query_lane</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_restore_path"><code>duckdb_restore_path</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_short_queries_reserved"><code>duckdb_short_queries_reserved</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_short_query_cost"><code>duckdb_short_query_cost</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_short_query_time"><code>duckdb_short_query_time</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_threads"><code>duckdb_threads</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_tmp_path"><code>duckdb_tmp_path</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
+<td><a href="#duckdb_unload_history_confirm"><code>duckdb_unload_history_confirm</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>No</td>
+</tr>
+</tbody>
+</table>
+<h2 id="variables">Variables<a class="headerlink" href="#variables" title="Permanent link">&para;</a></h2>
+<h3 id="duckdb_apply_batch_max_bytes"><code>duckdb_apply_batch_max_bytes</code><a class="headerlink" href="#duckdb_apply_batch_max_bytes" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-apply-batch-max-bytes=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_apply_batch_max_bytes</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer (bytes)</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>1073741824 (1 GiB)</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>68719476736 (64 GiB)</td>
+</tr>
+</tbody>
+</table>
+<p>Estimated memory of a batch (the estimate of <code>duckdb_apply_batch_memory_max</code>): a batch is committed before a transaction would take it past this size, and a larger transaction is applied in pieces of about this size inside one DuckDB transaction. Unlike the two limits above it does not grow while the applier is behind. 0: no cap.</p>
+<h3 id="duckdb_apply_batch_max_delay_ms"><code>duckdb_apply_batch_max_delay_ms</code><a class="headerlink" href="#duckdb_apply_batch_max_delay_ms" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-apply-batch-max-delay-ms=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_apply_batch_max_delay_ms</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>1000</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>10</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>60000</td>
+</tr>
+</tbody>
+</table>
+<p>A batch is committed at most this long after its first change (bounds the lag under light load). While the applier is behind, batches close on size and stay open up to 16 times this delay.</p>
+<h3 id="duckdb_apply_batch_max_rows"><code>duckdb_apply_batch_max_rows</code><a class="headerlink" href="#duckdb_apply_batch_max_rows" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-apply-batch-max-rows=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_apply_batch_max_rows</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>100000</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>1000</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>100000000</td>
+</tr>
+</tbody>
+</table>
+<p>The applier commits a batch after this many changed rows (behind: up to 16 times, as <code>duckdb_apply_batch_max_trx</code>). A larger transaction is applied in pieces of this size inside one DuckDB transaction.</p>
+<h3 id="duckdb_apply_batch_max_trx"><code>duckdb_apply_batch_max_trx</code><a class="headerlink" href="#duckdb_apply_batch_max_trx" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-apply-batch-max-trx=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_apply_batch_max_trx</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>1000</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>1000000</td>
+</tr>
+</tbody>
+</table>
+<p>The applier commits a batch after this many source transactions that change loaded tables. While the applier is behind, the limit doubles after each batch, up to 16 times this value (<code>duckdb_apply_batch_scale</code>).</p>
+<h3 id="duckdb_apply_debug_log"><code>duckdb_apply_debug_log</code><a class="headerlink" href="#duckdb_apply_debug_log" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-apply-debug-log[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_apply_debug_log</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>OFF</code></td>
+</tr>
+</tbody>
+</table>
+<p>Testing aid: one error log line per change and per table of each batch, with DuckDB row counts (needs <code>log_error_verbosity=3</code>).</p>
+<h3 id="duckdb_apply_gap_action"><code>duckdb_apply_gap_action</code><a class="headerlink" href="#duckdb_apply_gap_action" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-apply-gap-action=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_apply_gap_action</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>STOP</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>STOP</code>, <code>FIRST_AVAILABLE</code></td>
+</tr>
+</tbody>
+</table>
+<p>When binary logs the applier needs were purged and loaded tables miss changes: stop in error state, or warn and continue at the first available binary log.</p>
+<h3 id="duckdb_apply_start_position"><code>duckdb_apply_start_position</code><a class="headerlink" href="#duckdb_apply_start_position" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-apply-start-position=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_apply_start_position</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Setting it restarts the applier at the start of that binary log (<code>FIRST</code>: the oldest one; <code>CURRENT</code>: the current end of the current binary log), which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, <a href="../../operations/troubleshooting/">Troubleshooting</a>). A command: the variable stays empty afterwards. Not persisted.</p>
+<h3 id="duckdb_checkpoint_threshold"><code>duckdb_checkpoint_threshold</code><a class="headerlink" href="#duckdb_checkpoint_threshold" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-checkpoint-threshold=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_checkpoint_threshold</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer (bytes)</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>268435456 (256 MiB)</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>1048576 (1 MiB)</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>68719476736 (64 GiB)</td>
+</tr>
+</tbody>
+</table>
+<p>Size of the DuckDB WAL (<code>repository.duckdb.wal</code>) at which DuckDB checkpoints: it writes the changed data into <code>repository.duckdb</code> and empties the WAL. Applied at once and when the lake opens. DuckDB's own default is 16 MiB; why ours is 256 MiB, and what a larger value costs: "Checkpoints" below.</p>
+<h3 id="duckdb_data_path"><code>duckdb_data_path</code><a class="headerlink" href="#duckdb_data_path" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-data-path=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_data_path</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Lake directory. Empty: <code>&lt;datadir&gt;/duckdb_data</code>; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable.</p>
+<h3 id="duckdb_ddl_wait_refresh"><code>duckdb_ddl_wait_refresh</code><a class="headerlink" href="#duckdb_ddl_wait_refresh" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-ddl-wait-refresh[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_ddl_wait_refresh</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>ON</code></td>
+</tr>
+</tbody>
+</table>
+<p>After a DDL on a table with a copy, the session's next statement waits until the applier has refreshed the copy (<a href="../../using/ddl/">DDL</a>), showing the progress in SHOW PROCESSLIST and Performance Schema.</p>
+<h3 id="duckdb_ddl_wait_refresh_timeout"><code>duckdb_ddl_wait_refresh_timeout</code><a class="headerlink" href="#duckdb_ddl_wait_refresh_timeout" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-ddl-wait-refresh-timeout=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_ddl_wait_refresh_timeout</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>0</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>31536000</td>
+</tr>
+</tbody>
+</table>
+<p>Longest wait of <code>duckdb_ddl_wait_refresh</code>, in seconds; 0 = until the refresh is done.</p>
+<h3 id="duckdb_decimal_overflow"><code>duckdb_decimal_overflow</code><a class="headerlink" href="#duckdb_decimal_overflow" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-decimal-overflow=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_decimal_overflow</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>FALLBACK</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>FALLBACK</code>, <code>ROUND</code>, <code>ERROR</code></td>
+</tr>
+</tbody>
+</table>
+<p>DECIMAL results MySQL declares above 38 digits are computed as DECIMAL(38, scale) and the statement runs in DuckDB first; if a value does not fit: FALLBACK runs it on InnoDB (FORCED: error), ROUND runs it again with fewer decimals and a warning (when that helps; otherwise as FALLBACK), ERROR fails with DuckDB's error (no first run).</p>
+<h3 id="duckdb_discard_stale_copy"><code>duckdb_discard_stale_copy</code><a class="headerlink" href="#duckdb_discard_stale_copy" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-discard-stale-copy=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_discard_stale_copy</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Setting it drops a stale copy (after DROP TABLE or SECONDARY_ENGINE = NULL of a history table, or a failed refresh), whether the MySQL table exists or not. History copies need <code>duckdb_unload_history_confirm=ON</code>. A command: the variable stays empty afterwards. Not persisted.</p>
+<h3 id="duckdb_enable"><code>duckdb_enable</code><a class="headerlink" href="#duckdb_enable" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-enable[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_enable</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>ON</code></td>
+</tr>
+</tbody>
+</table>
+<p>Opens or closes the lake and starts or stops the applier. OFF behaves as if the plugin were not loaded; no data is deleted.</p>
+<h3 id="duckdb_encryption"><code>duckdb_encryption</code><a class="headerlink" href="#duckdb_encryption" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-encryption[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_encryption</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>OFF</code></td>
+</tr>
+</tbody>
+</table>
+<p>Not supported: ON prevents the plugin from loading.</p>
+<h3 id="duckdb_executor_stack_size"><code>duckdb_executor_stack_size</code><a class="headerlink" href="#duckdb_executor_stack_size" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-executor-stack-size=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_executor_stack_size</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer (bytes)</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>8388608 (8 MiB)</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>2097152 (2 MiB)</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>67108864 (64 MiB)</td>
+</tr>
+</tbody>
+</table>
+<p>Stack size of the executor threads. Each thread reserves it as address space (40 threads x 64 MiB = 2.5 GiB), used memory only as needed: not part of <code>duckdb_memory_limit</code>.</p>
+<h3 id="duckdb_executor_threads"><code>duckdb_executor_threads</code><a class="headerlink" href="#duckdb_executor_threads" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-executor-threads=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_executor_threads</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>0</code>: one thread per CPU available</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>the CPUs available (<a href="../../config/resources/">Resources</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (<code>duckdb_executor_queue_waits</code>). Above the CPUs available: lowered at startup with five <code>duckdb_executor_threads LOWERED</code> warnings (<a href="../../config/resources/">Resources</a>), refused by <code>SET GLOBAL</code>.</p>
+<h3 id="duckdb_files_path"><code>duckdb_files_path</code><a class="headerlink" href="#duckdb_files_path" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-files-path=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_files_path</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>/tmp/claude-1000/-opt-mysql-source-percona-server/ca39c1e1-8bf5-46b7-91c7-14cd9153fe6e/scratchpad/imp/files</code></td>
+</tr>
+</tbody>
+</table>
+<p>Directory where <code>duckdb_export</code> writes Parquet, CSV and JSON files and <code>duckdb_import</code> and <code>duckdb_history_import</code> read them (DWL#14). Empty (the default): no exports or imports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports and imports also need the <code>FILE</code> privilege, as <code>SELECT ... INTO OUTFILE</code>. Read only: set it in the configuration file.</p>
+<h3 id="duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code><a class="headerlink" href="#duckdb_grouped_spelling" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-grouped-spelling=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_grouped_spelling</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>ANY</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>STRICT</code>, <code>ANY</code></td>
+</tr>
+</tbody>
+</table>
+<p>A grouped <code>_ci</code> or PAD SPACE string (a column in a join, an expression, a column dependent on GROUP BY, MIN / MAX in a join) whose group holds values equal under the collation but spelled differently (<code>'Paris'</code>, <code>'paris'</code>): MySQL shows the first one it meets, which depends on its plan. ANY: DuckDB shows one of them (the same value for the collation, maybe not InnoDB's bytes). STRICT: such queries run on InnoDB (under FULL scope they fail); for byte-for-byte comparisons with InnoDB.</p>
+<h3 id="duckdb_history_check_only"><code>duckdb_history_check_only</code><a class="headerlink" href="#duckdb_history_check_only" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-history-check-only[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_history_check_only</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>OFF</code></td>
+</tr>
+</tbody>
+</table>
+<p>SECONDARY_LOAD of a history table only checks that it can take over a history copy (adopt, reattach, resync) and always ends with an error giving the result.</p>
+<h3 id="duckdb_history_request_wait_timeout"><code>duckdb_history_request_wait_timeout</code><a class="headerlink" href="#duckdb_history_request_wait_timeout" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-history-request-wait-timeout=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_history_request_wait_timeout</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>300</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>86400</td>
+</tr>
+</tbody>
+</table>
+<p>How long <code>duckdb_history_delete</code> / <code>duckdb_history_update</code> (and a replicated <code>duckdb_history_restore</code>) wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says <code>request pending</code> (the request is in the binary log; every server applies it).</p>
+<h3 id="duckdb_history_scope"><code>duckdb_history_scope</code><a class="headerlink" href="#duckdb_history_scope" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-history-scope=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_history_scope</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>LIVE</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>LIVE</code>, <code>FULL</code></td>
+</tr>
+</tbody>
+</table>
+<p>What queries see in history tables: live rows only, or also archived rows. FULL requires <code>DUCKDB_HISTORY_READER</code> and the <code>duckdb_guard</code> plugin, and always runs in DuckDB (or fails with the reason).</p>
+<h3 id="duckdb_history_undo"><code>duckdb_history_undo</code><a class="headerlink" href="#duckdb_history_undo" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-history-undo[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_history_undo</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>ON</code></td>
+</tr>
+</tbody>
+</table>
+<p>OFF: this session's history requests keep no undo even on a table with <code>history_undo_days</code> (legal erasure); recorded in <code>DUCKDB_HISTORY_REQUESTS</code> and the error log. It cannot add undo to a table without the attribute.</p>
+<h3 id="duckdb_history_undo_max_retention_days"><code>duckdb_history_undo_max_retention_days</code><a class="headerlink" href="#duckdb_history_undo_max_retention_days" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-history-undo-max-retention-days=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_history_undo_max_retention_days</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>1</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>3650</td>
+</tr>
+</tbody>
+</table>
+<p>Upper limit of the <code>history_undo_days</code> attribute (<a href="../../using/tables/">Tables</a>): an explicit SECONDARY_LOAD above it is refused, through DDL the value is capped.</p>
+<h3 id="duckdb_lane_history_size"><code>duckdb_lane_history_size</code><a class="headerlink" href="#duckdb_lane_history_size" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-lane-history-size=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_lane_history_size</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer (bytes)</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>1048576 (1 MiB)</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>1073741824 (1 GiB)</td>
+</tr>
+</tbody>
+</table>
+<p>Memory for the statement shapes whose average time is kept for the lane choice (about 121 bytes each, plus malloc's overhead: 1 MB holds about 8,600), the least recently used dropped first, at once when lowered. 0: none kept.</p>
+<h3 id="duckdb_max_concurrent_queries"><code>duckdb_max_concurrent_queries</code><a class="headerlink" href="#duckdb_max_concurrent_queries" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-max-concurrent-queries=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_max_concurrent_queries</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>0</code>: max(2, CPUs available / 4)</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>65536</td>
+</tr>
+</tbody>
+</table>
+<p>Offloaded queries that compute in DuckDB at the same time; the others wait (processlist <code>Waiting to run in DuckDB:...</code>, <code>duckdb_query_waits</code>). KILL QUERY and <code>max_execution_time</code> end the wait. Bounds memory use and spills of concurrent heavy queries. EXPLAIN is not counted. Split in two lanes by <code>duckdb_short_queries_reserved</code> (<a href="../../operations/troubleshooting/">Troubleshooting</a>).</p>
+<h3 id="duckdb_memory_limit"><code>duckdb_memory_limit</code><a class="headerlink" href="#duckdb_memory_limit" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-memory-limit=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_memory_limit</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer (bytes)</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>none (mandatory: the plugin does not load without it)</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>268435456 (256 MiB)</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>18446744073709551615 (no practical limit)</td>
+</tr>
+</tbody>
+</table>
+<p>Memory limit of DuckDB, applied at once.</p>
+<h3 id="duckdb_offload_float_aggregates"><code>duckdb_offload_float_aggregates</code><a class="headerlink" href="#duckdb_offload_float_aggregates" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-offload-float-aggregates=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_offload_float_aggregates</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>APPROXIMATE</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>REFUSE</code>, <code>APPROXIMATE</code></td>
+</tr>
+</tbody>
+</table>
+<p>SUM and AVG of FLOAT / DOUBLE: DuckDB adds in parallel in no fixed order, so the last digits can differ from InnoDB and between runs. APPROXIMATE runs them in DuckDB; REFUSE runs such queries on InnoDB (under FULL scope they fail).</p>
+<h3 id="duckdb_offload_min_rows"><code>duckdb_offload_min_rows</code><a class="headerlink" href="#duckdb_offload_min_rows" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-offload-min-rows=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_offload_min_rows</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>1000000</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>18446744073709551615</td>
+</tr>
+</tbody>
+</table>
+<p>Also try a query in DuckDB when MySQL's plan reads a loaded table of at least this many rows by a full scan, full index scan or non-unique index lookup, whatever its estimated cost. 0: only <code>secondary_engine_cost_threshold</code> decides.</p>
+<h3 id="duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code><a class="headerlink" href="#duckdb_offload_ungrouped_columns" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-offload-ungrouped-columns=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_offload_ungrouped_columns</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>REFUSE</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>REFUSE</code>, <code>ANY_VALUE</code></td>
+</tr>
+</tbody>
+</table>
+<p>A column shown or sorted after GROUP BY without being grouped or aggregated, when <code>sql_mode</code> has no <code>ONLY_FULL_GROUP_BY</code>: MySQL takes the value of a row of the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest primary key of the column's table (its sort order too), which may not be InnoDB's: with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB's.</p>
+<h3 id="duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code><a class="headerlink" href="#duckdb_offload_wait_applied" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-offload-wait-applied[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_offload_wait_applied</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>ON</code></td>
+</tr>
+</tbody>
+</table>
+<p>Before a query runs in DuckDB, wait until the applier has applied this connection's last commit (at most <code>duckdb_offload_wait_timeout_ms</code>, otherwise InnoDB).</p>
+<h3 id="duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code><a class="headerlink" href="#duckdb_offload_wait_timeout_ms" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-offload-wait-timeout-ms=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_offload_wait_timeout_ms</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>5000</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>3600000</td>
+</tr>
+</tbody>
+</table>
+<p>How long that wait lasts, in milliseconds.</p>
+<h3 id="duckdb_query_lane"><code>duckdb_query_lane</code><a class="headerlink" href="#duckdb_query_lane" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-query-lane=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_query_lane</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>AUTO</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>AUTO</code>, <code>SHORT</code>, <code>HEAVY</code></td>
+</tr>
+</tbody>
+</table>
+<p>The lane of the session's offloaded queries: AUTO (earlier runs, the InnoDB cost, else heavy), SHORT or HEAVY. Also a SET_VAR hint. No privilege needed.</p>
+<h3 id="duckdb_restore_path"><code>duckdb_restore_path</code><a class="headerlink" href="#duckdb_restore_path" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-restore-path=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_restore_path</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Directory <code>duckdb_history_restore</code> reads backup copies of the repository from (DWL#14). Empty (the default): no restores. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it (except inside the repository directory). Not created by the server: usually a backup volume, mounted read-only; DuckDB may read only the repository directory, the spill directory and this one. Read only: set it in the configuration file.</p>
+<h3 id="duckdb_short_queries_reserved"><code>duckdb_short_queries_reserved</code><a class="headerlink" href="#duckdb_short_queries_reserved" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-short-queries-reserved=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_short_queries_reserved</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>1</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>65536</td>
+</tr>
+</tbody>
+</table>
+<p>Of <code>duckdb_max_concurrent_queries</code>, how many are kept for short queries: heavy queries run in the others, short ones in any. At most <code>duckdb_max_concurrent_queries</code> - 1 (no lanes when that is 1).</p>
+<h3 id="duckdb_short_query_cost"><code>duckdb_short_query_cost</code><a class="headerlink" href="#duckdb_short_query_cost" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-short-query-cost=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_short_query_cost</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>0</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>18446744073709551615</td>
+</tr>
+</tbody>
+</table>
+<p>First run of a shape with <code>use_secondary_engine = ON</code>: short lane when the cost of the InnoDB plan is below this. 0: not used (first runs are heavy).</p>
+<h3 id="duckdb_short_query_time"><code>duckdb_short_query_time</code><a class="headerlink" href="#duckdb_short_query_time" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-short-query-time=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_short_query_time</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>500</code></td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>86400000</td>
+</tr>
+</tbody>
+</table>
+<p>A statement whose earlier runs of the same shape (digest and database) took less than this on average runs in the short lane, the others in the heavy lane. 0: earlier runs are not used.</p>
+<h3 id="duckdb_threads"><code>duckdb_threads</code><a class="headerlink" href="#duckdb_threads" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-threads=#</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_threads</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>none (mandatory: the plugin does not load without it)</td>
+</tr>
+<tr>
+<td>Minimum Value</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Maximum Value</td>
+<td>the CPUs available: the smaller of the CPU affinity and the cgroup CPU quota, counted at startup (<a href="../../config/resources/">Resources</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>DuckDB worker threads, applied at once. Above the CPUs available: lowered at startup with five <code>duckdb_threads LOWERED</code> warnings (<a href="../../config/resources/">Resources</a>), refused by <code>SET GLOBAL</code>.</p>
+<h3 id="duckdb_tmp_path"><code>duckdb_tmp_path</code><a class="headerlink" href="#duckdb_tmp_path" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-tmp-path=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_tmp_path</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Directory of DuckDB's temporary data (spills). Empty: <code>&lt;duckdb_data_path&gt;/tmp</code>; a relative path is resolved against the datadir. Must not be the datadir or inside a schema directory, must not be world-writable. Leftover <code>duckdb_temp_*</code> files are removed at startup.</p>
+<h3 id="duckdb_unload_history_confirm"><code>duckdb_unload_history_confirm</code><a class="headerlink" href="#duckdb_unload_history_confirm" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-unload-history-confirm[={OFF|ON}]</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_unload_history_confirm</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Boolean</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>OFF</code></td>
+</tr>
+</tbody>
+</table>
+<p>Allows SECONDARY_UNLOAD of a history table and <code>duckdb_discard_stale_copy</code> of a history copy (archived rows are deleted).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

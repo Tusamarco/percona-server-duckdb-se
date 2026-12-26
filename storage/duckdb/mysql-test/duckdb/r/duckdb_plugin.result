@@ -32,6 +32,7 @@ duckdb_enable
 duckdb_encryption
 duckdb_executor_stack_size
 duckdb_executor_threads
+duckdb_files_path
 duckdb_grouped_spelling
 duckdb_history_check_only
 duckdb_history_request_wait_timeout
@@ -43,9 +44,11 @@ duckdb_max_concurrent_queries
 duckdb_memory_limit
 duckdb_offload_float_aggregates
 duckdb_offload_min_rows
+duckdb_offload_ungrouped_columns
 duckdb_offload_wait_applied
 duckdb_offload_wait_timeout_ms
 duckdb_query_lane
+duckdb_restore_path
 duckdb_short_queries_reserved
 duckdb_short_query_cost
 duckdb_short_query_time

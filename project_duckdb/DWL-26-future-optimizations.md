@@ -177,6 +177,38 @@ time and the last one's duration, failures; loads and resyncs are long
 write transactions (the backstop covers them); stop with the lake; an MTR
 test and a crash point during a checkpoint.
 
+### 5. LOAD DATA for the live import (from DWL#14 14g-3, set aside 2026-12-25)
+
+**What.** `duckdb_import` writes the live rows with multi-row INSERT
+statements (up to about 4 MB each, one transaction per chunk). LOAD DATA
+from a file DuckDB writes (tab-separated, MySQL's escapes) parses faster
+in the server and sends less text.
+
+**Measured**: hand test 58 (2026-12-25, debug build, data on tmpfs, the
+applier of the same server applying the import meanwhile): about 2700 rows/s
+at first, 1750 near the end of 190000 rows (4 columns, chunks of 1000);
+not measured on a release build, the cause of the slowdown not measured.
+The INSERT path was chosen for exactness and
+simplicity (each value's literal built in DuckDB; in the binary log the
+chunks are row events, as any write).
+
+**Why parked** (Marco chose INSERTs on 2026-12-25, from the reasons in the
+14g-3 plan): LOAD DATA needs a file under `secure_file_priv` (or LOCAL, a
+client-side setting) and its own escaping rules for every type; its
+`REPLACE` deletes and inserts (delete triggers, cascading foreign keys),
+unlike our `ON DUPLICATE KEY UPDATE`. INSERTs need none of that.
+
+**Revisit when**: a measurement shows the live import too slow for a
+provisioning run (measure on a release build first), or a
+user reports it.
+
+**Design sketch**: DuckDB writes each chunk to a temporary file under
+`secure_file_priv` with `COPY ... (FORMAT csv, DELIMITER '\t', ESCAPE
+'\\', NULL '\\N')` from the literal expressions; the client session runs
+`LOAD DATA INFILE` with the column list (generated columns left out) for
+mode insert; modes missing and replace stay on INSERT (LOAD DATA has only
+IGNORE, which turns foreign key errors into warnings, and REPLACE, above).
+
 ## Dependent Tasks
 
 - Each item names the worklog it came from.

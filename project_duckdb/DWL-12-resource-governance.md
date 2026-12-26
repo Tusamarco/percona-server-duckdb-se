@@ -468,3 +468,21 @@ earlier runs, the cost only for a first run.
   in the dashboard with the history bytes against
   `duckdb_lane_history_size`. Memory per query is not available exactly
   (one DuckDB buffer manager for all queries).
+- Intermittent failure of MTR `apply_large_out_of_memory` (seen once,
+  2026-12-25, in the full suite with `--parallel=2` before the DWL#14
+  merge): the data was right (20001 rows on InnoDB and on the copy), but
+  `duckdb_apply_pieces` grew by less than 20 for a 20,000-row transaction
+  applied in pieces of 1000 rows (each complete pass adds about 20, the
+  retry after the out-of-memory error adds more; the counter is read
+  under the reader's mutex, not from a cache). Not reproduced in 7 runs
+  the same day (alone, in the worker's test order, beside a parallel
+  worker). The server log of the failing run was lost (overwritten by
+  the reruns). Since 2026-12-26 the test prints, when the check fails,
+  the applier counters and its log lines for the transaction; next
+  failure: read them before rerunning. Cause found 2026-12-26 (full suite
+  before the DWL#14 merge, the diagnostic printed): a test bug. The pass
+  that commits writes 19 pieces (a piece closes at the first rows event
+  past 1000 rows), and the failed pass adds the pieces it wrote before
+  DuckDB ran out of memory: none when that happens at the very first piece,
+  as under the load of a parallel worker (17 -> 36). The test now checks at
+  least 10 pieces (the transaction went in pieces), not 20.

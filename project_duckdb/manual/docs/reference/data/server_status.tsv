@@ -1,6 +1,6 @@
-duckdb_applied_file	
-duckdb_applied_gtid	
-duckdb_applied_position	0
+duckdb_applied_file	binlog.000001
+duckdb_applied_gtid	76dfb9cc-010e-11f2-8bd6-9c5c8e51b4c0:4
+duckdb_applied_position	1163
 duckdb_apply_archived_rows	0
 duckdb_apply_batch_memory_max	0
 duckdb_apply_batch_scale	1
@@ -20,27 +20,27 @@ duckdb_apply_last_gtid
 duckdb_apply_out_of_memory_retries	0
 duckdb_apply_pieces	0
 duckdb_apply_purge_transactions	0
-duckdb_apply_reader_file	binlog.000011
-duckdb_apply_reader_position	158
+duckdb_apply_reader_file	binlog.000001
+duckdb_apply_reader_position	1163
 duckdb_apply_reader_state	idle
 duckdb_apply_reader_state_code	0
 duckdb_apply_refresh_queue	0
 duckdb_apply_row_events_read	0
 duckdb_apply_rows_decoded	0
 duckdb_apply_rows_written	0
-duckdb_apply_time_commit_us	0
-duckdb_apply_time_read_us	0
+duckdb_apply_time_commit_us	19743
+duckdb_apply_time_read_us	975
 duckdb_apply_time_refresh_us	0
 duckdb_apply_time_refresh_worker_us	0
 duckdb_apply_time_wait_commit_us	0
-duckdb_apply_time_write_us	0
+duckdb_apply_time_write_us	41
 duckdb_apply_transactions_read	0
 duckdb_backup_state	
 duckdb_enabled	ON
 duckdb_executor_queue_length	0
 duckdb_executor_queue_wait_us	0
 duckdb_executor_queue_waits	0
-duckdb_executor_tasks	9
+duckdb_executor_tasks	149
 duckdb_executor_threads_busy	0
 duckdb_guard_forced	0
 duckdb_guard_rejected	0
@@ -49,21 +49,21 @@ duckdb_history_request_rows	0
 duckdb_history_requests	0
 duckdb_history_undo_rows_final	0
 duckdb_lake_path	<datadir>/duckdb_data
-duckdb_lane_history_bytes	0
-duckdb_lane_history_entries	0
+duckdb_lane_history_bytes	216
+duckdb_lane_history_entries	1
 duckdb_lane_history_hits	0
-duckdb_lane_history_misses	0
-duckdb_memory_used_bytes	262144
+duckdb_lane_history_misses	1
+duckdb_memory_used_bytes	89760
 duckdb_offload_decimal_reruns	0
 duckdb_offload_explained	0
-duckdb_offload_last_refusal	
+duckdb_offload_last_refusal	ungrouped_column:status (no key to choose the row)
 duckdb_offload_out_of_memory	0
-duckdb_offload_queries	0
-duckdb_offload_refused	0
-duckdb_offload_time_us	0
+duckdb_offload_queries	1
+duckdb_offload_refused	1
+duckdb_offload_time_us	48885
 duckdb_offload_wait_timeouts	0
-duckdb_offload_waits	0
-duckdb_queries_heavy	0
+duckdb_offload_waits	1
+duckdb_queries_heavy	1
 duckdb_queries_running	0
 duckdb_queries_running_heavy	0
 duckdb_queries_running_short	0
@@ -75,5 +75,5 @@ duckdb_query_waits	0
 duckdb_query_waits_heavy	0
 duckdb_query_waits_short	0
 duckdb_temp_spill_bytes	0
-duckdb_version	0.1 (commit duckdb-poc-369269-g95ff439eb799-dirty, DuckDB v2.0.1)
-duckdb_wal_bytes	0
+duckdb_version	0.1 (commit duckdb-poc-369310-g74fc634ddb1f-dirty, DuckDB v2.0.1)
+duckdb_wal_bytes	4799

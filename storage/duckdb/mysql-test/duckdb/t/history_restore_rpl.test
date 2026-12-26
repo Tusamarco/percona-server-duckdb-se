@@ -1,0 +1,176 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#14 step 14f: duckdb_history_restore in replicated mode
+# ('{"replicate": true}'). The request goes through the binary log; every
+# server's applier restores from the same backup under its own
+# duckdb_restore_path, after checking it finds the source's counts. A
+# replica whose history differs records the restore as failed and goes on;
+# a replica that cannot read the backup stops its applier until the file is
+# there and the applier is restarted (duckdb_enable OFF and ON).
+--source include/have_binlog_format_row.inc
+--let $rpl_skip_start_slave= 0
+--source include/rpl/init_source_replica.inc
+--source ../include/have_duckdb.inc
+--connection slave
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_restore_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'replicated history restore .* not applied here");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader stopped: replicated history request .* history restore of test.h");
+--connection master
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_restore_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+--let $r1= $MYSQLTEST_VARDIR/tmp/duckdb_restore_1
+--let $r2= $MYSQLTEST_VARDIR/tmp/duckdb_restore_2
+--mkdir $r1
+--mkdir $r1/b1
+--mkdir $r2
+--mkdir $r2/b1
+--let $full= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h ORDER BY id
+
+CREATE TABLE h (id INT PRIMARY KEY, v INT)
+  SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6);
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id <= 4;
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+--let $rbase= `SELECT COALESCE(MAX(ID), 0) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`
+
+--echo # The backup, on the source; each server reads it from its own mount
+--connection master
+--let $sbase= `SELECT COALESCE(MAX(ID), 0) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`
+# The query log off: $r1 holds the vardir, var/<n>/ with --parallel.
+--echo SELECT duckdb_backup_begin('VARDIR/tmp/duckdb_restore_1/b1') AS result;
+--disable_query_log
+--replace_regex /backup begun at [^:]*:[0-9]+:.*/backup begun/
+--eval SELECT duckdb_backup_begin('$r1/b1') AS result
+--enable_query_log
+--echo SELECT duckdb_backup_end('VARDIR/tmp/duckdb_restore_1/b1') AS result;
+--disable_query_log
+--replace_regex /binary log segment .*/segment written/
+--eval SELECT duckdb_backup_end('$r1/b1') AS result
+--enable_query_log
+--copy_file $r1/b1/repository.duckdb $r2/b1/repository.duckdb
+
+--echo # After the backup: archived rows 1 and 2 deleted everywhere, no undo
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id <= 2', FALSE, TRUE) AS result;
+SET SESSION duckdb_history_undo = ON;
+--eval $full
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+--eval $full
+
+--echo # Refused before anything is written
+--connection master
+--error ER_UDF_ERROR
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": 1}') AS result;
+SET SESSION sql_log_bin = 0;
+--error ER_UDF_ERROR
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+SET SESSION sql_log_bin = 1;
+--echo # check only counts here, nothing to replicate
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+SET SESSION duckdb_history_check_only = OFF;
+
+--echo # The replicated restore: both servers get rows 1 and 2 back
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+--eval $full
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+--eval $full
+--disable_query_log
+--eval SELECT ID - $rbase AS n, MODE, KIND, TABLE_NAME, ROWS_CHANGED, STATE, UNDO_MODE, GTID IS NOT NULL AS has_gtid, REQUEST_KEY IS NOT NULL AS has_key FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE ID > $rbase ORDER BY ID
+--enable_query_log
+
+--echo # Undo on the replica changes the replica only
+--let $rid= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'RESTORE'`
+--replace_regex /request [0-9]+/request <n>/
+--disable_query_log
+--eval SELECT duckdb_history_undo($rid) AS result
+--enable_query_log
+--eval $full
+--connection master
+--eval $full
+
+--echo # The same restore again: nothing to do on the source; the replica,
+--echo # whose history now differs, records it as failed and goes on
+--replace_regex /request [0-9]+/request <n>/
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+--eval $full
+SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS ORDER BY ID DESC LIMIT 1;
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+--echo # a local restore on the replica repairs it
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb') AS result;
+--eval $full
+
+--echo # The backup missing on the replica: its applier stops
+--remove_file $r2/b1/repository.duckdb
+--connection master
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id = 3', FALSE, TRUE) AS result;
+SET SESSION duckdb_history_undo = ON;
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb', '{"replicate": true}') AS result;
+--eval $full
+--source include/rpl/sync_to_replica.inc
+--let $wait_condition= SELECT VARIABLE_VALUE LIKE 'error%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+--replace_regex /request [0-9a-f-]+:[0-9]+:[0-9]+/request KEY/
+--replace_result $MYSQLTEST_VARDIR VARDIR
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+--echo # row 3 is still deleted here
+--eval $full
+--echo # the file back, the applier restarted: the restore is applied
+--copy_file $r1/b1/repository.duckdb $r2/b1/repository.duckdb
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_enable = ON;
+--source ../include/wait_applier.inc
+--eval $full
+SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS ORDER BY ID DESC LIMIT 1;
+
+--echo # cleanup
+--connection master
+DROP TABLE h;
+DROP DATABASE __duckdb;
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.h';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--source include/rpl/sync_to_replica.inc
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.h';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+--force-rmdir $r2
+--connection master
+--force-rmdir $r1
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;
+--source include/rpl/deinit.inc

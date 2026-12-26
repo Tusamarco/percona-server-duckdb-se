@@ -52,6 +52,7 @@
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_ddl.h"   // parse_ddl
 #include "storage/duckdb/duckdb_load.h"  // gtid_executed_set
+#include "storage/duckdb/duckdb_lake.h"  // udf_error_text
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_literal
 
@@ -691,7 +692,7 @@ char *udf_main(UDF_INIT *initid, UDF_ARGS *args, unsigned long *length,
       err = "internal error";
     }
     if (st->failed && !thd->is_error())
-      my_error(ER_UDF_ERROR, MYF(0), name, err.c_str());
+      my_error(ER_UDF_ERROR, MYF(0), name, udf_error_text(err).c_str());
   }
   if (st->failed) {
     *error = 1;
