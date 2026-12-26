@@ -3042,8 +3042,12 @@ take seconds. <code>after_commit</code> has no such gap. With semi-synchronous
 replication (AFTER_SYNC) a transaction therefore reaches DuckDB after
 the replica's acknowledgement.</p>
 </div>
-<p><strong>At start.</strong> When the reader starts, it takes the current end of the binary
-log as committed. At server startup this is exact: crash recovery has
+<p><strong>At start.</strong> At server startup the reader waits until the server is
+operating: <code>gtid_executed</code> is completed from the binary logs only after
+the binary log opens, and the check that the binary log is the one the
+copies follow (<a href="#binary-log-retention-and-gaps">Another binary log</a>) needs
+the complete set. When the reader starts, it takes the current end of the
+binary log as committed. At server startup this is exact: crash recovery has
 committed every transaction in the binary log before. When the applier is
 started at runtime (<code>duckdb_enable</code> OFF then ON, or
 <code>duckdb_apply_start_position</code>), a transaction that is between its binary

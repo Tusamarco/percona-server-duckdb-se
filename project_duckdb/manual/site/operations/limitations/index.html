@@ -2575,17 +2575,18 @@ operation.</p>
 </ul>
 <h2 id="replicas">Replicas<a class="headerlink" href="#replicas" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Replicas are tested with a source without the plugin (see
-  <a href="../../config/replicas/">Replicas</a>).</li>
+<li>Replicas are tested with a source without the plugin, and with the
+  plugin on both servers (see <a href="../../config/replicas/">Replicas</a>).</li>
 <li>Loads, unloads and the grant of the history privilege need
   <code>sql_log_bin = 0</code> on the replica (server behavior).</li>
 <li>With <code>super_read_only = ON</code>, the refresh after a replicated DDL works only
   while <code>duckdb_guard</code> is active.</li>
 </ul>
 <h2 id="testing">Testing<a class="headerlink" href="#testing" title="Permanent link">&para;</a></h2>
-<p>The MTR suite (<code>storage/duckdb/mysql-test/duckdb</code>, 91 tests) covers the
-features. Restarts with special options, replicas, semi-synchronous
-replication and performance are tested by hand.</p>
+<p>The MTR suite (<code>storage/duckdb/mysql-test/duckdb</code>, 102 tests) covers the
+features, replication from a source to a replica included (the <code>*_rpl</code>
+tests). Restarts with special options, semi-synchronous replication and
+performance are tested by hand.</p>
 <h2 id="upgrade-note-char-values-loaded-with-pad_char_to_full_length">Upgrade note: CHAR values loaded with PAD_CHAR_TO_FULL_LENGTH<a class="headerlink" href="#upgrade-note-char-values-loaded-with-pad_char_to_full_length" title="Permanent link">&para;</a></h2>
 <p>Since 2026-11-26, CHAR columns are compared without <code>rtrim()</code>, which needs
 CHAR values stored without trailing spaces. A table loaded by an earlier

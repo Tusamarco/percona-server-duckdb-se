@@ -3218,9 +3218,10 @@ queries take.</p>
 <span class="w">       </span><span class="n">LIVE_ROWS_CHANGED</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_BY</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_AT</span>
 <span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">INFORMATION_SCHEMA</span><span class="p">.</span><span class="n">DUCKDB_HISTORY_REQUESTS</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">ID</span><span class="p">;</span>
 </code></pre></div>
-<p><code>INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS</code> has one row per
-<code>duckdb_history_delete</code> / <code>duckdb_history_update</code> applied on this server
-(see <a href="../../using/history-requests/">History requests</a>), read from
+<p><code>INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS</code> has one row per history
+request applied on this server: <code>duckdb_history_delete</code>,
+<code>duckdb_history_update</code>, <code>duckdb_history_restore</code> and
+<code>duckdb_history_import</code> (see <a href="../../using/history-requests/">History requests</a>), read from
 <code>lake.__mysql.history_requests</code>. Like <code>DUCKDB_TABLES</code>, it needs the
 <code>PROCESS</code> privilege.</p>
 <table>
@@ -3241,7 +3242,7 @@ queries take.</p>
 </tr>
 <tr>
 <td><code>KIND</code></td>
-<td><code>DELETE</code> or <code>UPDATE</code>.</td>
+<td><code>DELETE</code>, <code>UPDATE</code>, <code>RESTORE</code> or <code>IMPORT</code>.</td>
 </tr>
 <tr>
 <td><code>TABLE_SCHEMA</code>, <code>TABLE_NAME</code></td>
@@ -3253,7 +3254,7 @@ queries take.</p>
 </tr>
 <tr>
 <td><code>ROWS_CHANGED</code></td>
-<td>Rows changed.</td>
+<td>Rows deleted, updated, restored or imported.</td>
 </tr>
 <tr>
 <td><code>LIVE_ROWS_CHANGED</code></td>
@@ -3315,9 +3316,12 @@ tab-separated:</p>
 ~/duckq<span class="w"> </span>:memory:<span class="w"> </span><span class="s2">"</span><span class="nv">$A</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="s2">"COPY (SELECT * FROM lake.shop.orders) TO '/backup/orders.parquet' (FORMAT parquet)"</span>
 </code></pre></div>
-<p>Export from a running server (to Parquet or CSV) and import of history from
-Parquet, CSV or JSON files are planned. Until then a copy is exported with
-mysqld stopped, as above.</p>
+<p>From a running server, <a href="../import-export/#export"><code>duckdb_export</code></a> writes
+the copies to Parquet, CSV or JSON files, and
+<a href="../import-export/#history-import"><code>duckdb_history_import</code></a> and
+<a href="../import-export/#live-import"><code>duckdb_import</code></a> read such files back (see
+<a href="../import-export/">Import and export</a>). Reading the file directly, as
+above, is for a stopped server.</p>
 <p>What to know when reading the tables:</p>
 <ul>
 <li><strong>Names:</strong> MySQL schema <code>db</code>, table <code>t</code> is <code>lake.db.t</code>. The registry of

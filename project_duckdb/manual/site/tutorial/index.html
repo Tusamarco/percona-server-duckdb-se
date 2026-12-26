@@ -4212,7 +4212,7 @@
 <h1 id="duckdb-secondary-engine-tutorial">DuckDB secondary engine: tutorial<a class="headerlink" href="#duckdb-secondary-engine-tutorial" title="Permanent link">&para;</a></h1>
 <p>Copyright (c) 2026-present, Marco Tusa.</p>
 <p>A step by step guide to the DuckDB secondary engine plugin of Percona
-Server 9.7 (beta, branch <code>duckdb-beta</code>, as on 2026-12-17): build it, start a server with it, create
+Server 9.7 (beta, branch <code>duckdb-beta</code>, as on 2026-12-26): build it, start a server with it, create
 tables with and without history, query them on InnoDB and on DuckDB, delete
 with and without archiving, archive whole partitions, then every variable,
 every status variable, how to debug, and what the plugin can and cannot do.</p>
@@ -5447,6 +5447,15 @@ the lane and why.</p>
 <code>&lt;duckdb_data_path&gt;/tmp</code>). Where DuckDB spills large sorts, joins and
 aggregates. Same location checks as <code>duckdb_data_path</code>; leftover spill
 files are removed at startup.</p>
+<p><strong><code>duckdb_files_path</code></strong> (global, my.cnf only, default empty = no files).
+Where <code>duckdb_export</code> writes Parquet, CSV and JSON files and
+<code>duckdb_import</code> and <code>duckdb_history_import</code> read them. Apart from the
+datadir, the lake directory and the spill directory; the functions also
+need the <code>FILE</code> privilege (manual: Import and export).</p>
+<p><strong><code>duckdb_restore_path</code></strong> (global, my.cnf only, default empty = no
+restores). Where <code>duckdb_history_restore</code> reads backup copies of the
+repository, for example a backup volume mounted read-only (manual: Backup
+and restore).</p>
 <p><strong><code>duckdb_encryption</code></strong> (global, my.cnf only, default OFF). Not supported in
 this version: ON keeps the plugin from loading.</p>
 <h3 id="applier">Applier<a class="headerlink" href="#applier" title="Permanent link">&para;</a></h3>
@@ -5543,6 +5552,14 @@ fail). SUM and AVG of integers and DECIMAL are always exact.</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="cm">/*+ SET_VAR(duckdb_offload_float_aggregates = REFUSE) */</span><span class="w"> </span><span class="n">sensor</span><span class="p">,</span><span class="w"> </span><span class="k">AVG</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
 <span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">readings</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">sensor</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">sensor</span><span class="w"> </span><span class="k">LIMIT</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span><span class="w">   </span><span class="c1">-- InnoDB's digits</span>
 </code></pre></div>
+<p><strong><code>duckdb_offload_ungrouped_columns</code></strong> (session, global or <code>SET_VAR</code> hint,
+default REFUSE). Without <code>ONLY_FULL_GROUP_BY</code> in <code>sql_mode</code>, MySQL accepts
+a column that is neither grouped nor aggregated and shows the value of a
+row its plan chooses. REFUSE: such queries run on InnoDB (under
+<code>duckdb_history_scope = FULL</code> they fail). ANY_VALUE: they run in DuckDB
+with the value of the row with the smallest primary key, which may not be
+InnoDB's (with ORDER BY on that column and LIMIT, the rows returned can
+differ).</p>
 <p><strong><code>duckdb_history_scope</code></strong> (session, global, <code>SET_VAR</code> hint; default LIVE).
 LIVE or FULL (section 7). FULL needs <code>DUCKDB_HISTORY_READER</code> and the active
 <code>duckdb_guard</code> plugin.</p>
@@ -6018,7 +6035,7 @@ loading).</p>
 </tr>
 <tr>
 <td><code>ungrouped_column:&lt;name&gt;</code></td>
-<td>A column neither grouped nor aggregated in a grouped query while <code>sql_mode</code> lacks <code>ONLY_FULL_GROUP_BY</code>: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB.</td>
+<td>A column neither grouped nor aggregated in a grouped query while <code>sql_mode</code> lacks <code>ONLY_FULL_GROUP_BY</code>: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. Without it, <code>duckdb_offload_ungrouped_columns = ANY_VALUE</code> (session or <code>SET_VAR</code>) runs the query in DuckDB with the value of the row with the smallest primary key, which may not be InnoDB's.</td>
 </tr>
 <tr>
 <td><code>column_type_in_function:&lt;name&gt;</code></td>
@@ -6059,6 +6076,15 @@ loading).</p>
 <span class="c1">-- ALTER TABLE &lt;each named history table&gt; SECONDARY_LOAD;   -- resync, history kept</span>
 <span class="c1">-- SET GLOBAL duckdb_apply_start_position = 'FIRST';</span>
 </code></pre></div>
+<ul>
+<li><code>error: ... is not in this server's gtid_executed</code> or <code>... is after the
+  end of ...</code>: the binary log is not the one the copies follow (after a
+  CLONE, <code>RESET BINARY LOGS AND GTIDS</code>, or InnoDB restored without its
+  copies). Restore the copies that belong to this InnoDB, or restart the
+  applier with <code>SET GLOBAL duckdb_apply_start_position = 'FIRST'</code> and
+  reload the classic copies (manual: Troubleshooting, "The binary log is
+  not the one the copies follow").</li>
+</ul>
 <h3 id="125-a-copy-is-stale">12.5 A copy is STALE<a class="headerlink" href="#125-a-copy-is-stale" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">TABLE_SCHEMA</span><span class="p">,</span><span class="w"> </span><span class="k">TABLE_NAME</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">information_schema</span><span class="p">.</span><span class="n">DUCKDB_TABLES</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="k">STATE</span><span class="w"> </span><span class="o">&lt;&gt;</span><span class="w"> </span><span class="s1">'LOADED'</span><span class="p">;</span>
 </code></pre></div>
@@ -6230,6 +6256,12 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   replication or the applier.</li>
 <li>Read your own writes; KILL QUERY and <code>max_execution_time</code> stop a DuckDB
   query.</li>
+<li>Back up online with XtraBackup (<code>duckdb_backup_begin</code> /
+  <code>duckdb_backup_end</code>), provision a replica with CLONE, recover to a point
+  in time, restore one table's history (<code>duckdb_history_restore</code>), export
+  the copies to Parquet, CSV or JSON and import them (<code>duckdb_export</code>,
+  <code>duckdb_import</code>, <code>duckdb_history_import</code>); manual: Backup and restore,
+  Import and export.</li>
 </ul>
 <h3 id="cannot-in-this-version">Cannot (in this version)<a class="headerlink" href="#cannot-in-this-version" title="Permanent link">&para;</a></h3>
 <ul>
@@ -6247,8 +6279,9 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   <code>innodb_native_foreign_keys = ON</code>, children of cascading foreign keys
   (with the default OFF every foreign key works).</li>
 <li><code>DROP PARTITION</code> / <code>TRUNCATE PARTITION</code> as archiving (purge first).</li>
-<li>Update or delete archived rows (they are history); UPDATE / DELETE of a
-  history table under FULL scope.</li>
+<li>UPDATE / DELETE statements on archived rows, or on a history table under
+  FULL scope: archived rows are changed only through
+  <code>duckdb_history_delete</code> / <code>duckdb_history_update</code>.</li>
 <li><code>binlog_encryption=ON</code>, <code>duckdb_encryption</code>, XA transactions on loaded
   tables.</li>
 <li>Reclaim the space of dropped copies and old versions (later phase).</li>

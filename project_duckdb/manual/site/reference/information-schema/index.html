@@ -2667,8 +2667,9 @@ that changed this table and is not in DuckDB yet.</p>
 stages of a session that waits for the refresh; see
 <a href="../stages/">Performance Schema stages</a>.</p>
 <h2 id="duckdb_history_requests">DUCKDB_HISTORY_REQUESTS<a class="headerlink" href="#duckdb_history_requests" title="Permanent link">&para;</a></h2>
-<p>One row per <code>duckdb_history_delete</code> / <code>duckdb_history_update</code> applied on
-this server (see <a href="../functions/#history-maintenance-functions">Functions</a>),
+<p>One row per history request applied on this server: <code>duckdb_history_delete</code>,
+<code>duckdb_history_update</code>, <code>duckdb_history_restore</code> and
+<code>duckdb_history_import</code> (see <a href="../functions/#history-maintenance-functions">Functions</a>),
 from <code>lake.__mysql.history_requests</code>, ordered by <code>ID</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">ID</span><span class="p">,</span><span class="w"> </span><span class="n">KIND</span><span class="p">,</span><span class="w"> </span><span class="n">TABLE_SCHEMA</span><span class="p">,</span><span class="w"> </span><span class="k">TABLE_NAME</span><span class="p">,</span><span class="w"> </span><span class="n">FORCE_LIVE</span><span class="p">,</span><span class="w"> </span><span class="n">ROWS_CHANGED</span><span class="p">,</span>
 <span class="w">       </span><span class="n">LIVE_ROWS_CHANGED</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_BY</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_AT</span>
@@ -2716,7 +2717,7 @@ from <code>lake.__mysql.history_requests</code>, ordered by <code>ID</code>.</p>
 <tr>
 <td><code>ROWS_CHANGED</code></td>
 <td>BIGINT UNSIGNED</td>
-<td>Rows deleted or updated.</td>
+<td>Rows deleted, updated, restored or imported.</td>
 </tr>
 <tr>
 <td><code>LIVE_ROWS_CHANGED</code></td>
