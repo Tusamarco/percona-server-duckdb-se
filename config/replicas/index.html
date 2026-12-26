@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -2050,6 +2050,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2094,6 +2098,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2451,8 +2511,10 @@ the clause without the plugin, and the table definition reaches the replica
 through replication. Then load the copy on the replica.</p>
 <p>Replicated DML, replicated DDL, large transactions, the multi-threaded
 replication applier, restarts and tagged purges all work on a replica.</p>
-<p>Not tested: a source that also runs the plugin, with copies loaded on both
-servers.</p>
+<p>A source that also runs the plugin, with copies on both servers, is
+covered by the MTR tests of replicated history requests, restores and
+imports (the <code>*_rpl</code> tests). A load on the source is then replicated and
+loads the copy on the replica too.</p>
 <h2 id="why-loads-need-sql_log_bin-0">Why loads need <code>sql_log_bin = 0</code><a class="headerlink" href="#why-loads-need-sql_log_bin-0" title="Permanent link">&para;</a></h2>
 <p>This is server behavior, not a choice of the plugin. MySQL writes
 <code>ALTER TABLE ... SECONDARY_LOAD</code>, <code>SECONDARY_UNLOAD</code> and

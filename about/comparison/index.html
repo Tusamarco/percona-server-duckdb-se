@@ -378,7 +378,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -1932,6 +1932,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1976,6 +1980,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2728,7 +2788,7 @@ DUCKDB_SE keeps InnoDB as the source of truth and a DuckDB copy beside it.</p>
 <td>Real MySQL 8.0, 8.4, 9.7 in CI; randomized copy checker</td>
 <td>MTR tests, replication crash tests included</td>
 <td>MTR tests, part of them disabled</td>
-<td>MTR and unit tests; no CI yet</td>
+<td>MTR and unit tests; no CI yet (planned for GA)</td>
 </tr>
 <tr>
 <td>License</td>
@@ -2909,9 +2969,14 @@ code, is listed here; each point links to where it can be checked.</p>
 <h3 id="duckdb_se">DUCKDB_SE<a class="headerlink" href="#duckdb_se" title="Permanent link">&para;</a></h3>
 <ul>
 <li>Young: beta since late 2026, one developer working with an AI assistant,
-  no production use yet, no CI, no sanitizer or randomized query testing.</li>
-<li>XtraBackup does not cover the DuckDB copy: a consistent backup needs the
-  copy closed (see <a href="../../architecture/storage/#backups">Backups</a>). The file
+  no production use yet, no CI, no sanitizer or randomized query testing
+  (planned for GA, DWL#15).</li>
+<li>XtraBackup does not copy the DuckDB copy itself: an online backup takes
+  two plugin functions around XtraBackup (the copy, then the binary log
+  written meanwhile, replayed at restore), and the same functions around
+  <code>CLONE INSTANCE</code> with the copy moved by hand; a logical backup of
+  history tables is not available yet
+  (see <a href="../../operations/backup/">Backup and restore</a>). The file
   format follows the embedded DuckDB version (see
   <a href="../../install/upgrading/">Upgrading</a>), and the file does not shrink by
   itself.</li>

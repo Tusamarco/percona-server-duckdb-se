@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="../monitoring/" class="md-tabs__link">
+        <a href="../backup/" class="md-tabs__link">
           
   
   
@@ -1934,6 +1934,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1981,6 +1985,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2148,6 +2208,28 @@
     <span class="md-ellipsis">
       
         Binary logs reset
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#foreign-binlog" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The binary log is not the one the copies follow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore-file-missing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A replicated restore or import cannot read its file
       
     </span>
   </a>
@@ -2516,6 +2598,28 @@
     <span class="md-ellipsis">
       
         Binary logs reset
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#foreign-binlog" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The binary log is not the one the copies follow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore-file-missing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A replicated restore or import cannot read its file
       
     </span>
   </a>
@@ -2939,6 +3043,49 @@ reached DuckDB):</p>
 <p>The repoint forgets the load positions of the old log (they would make the
 applier skip the new log's changes) and lists every copy in the warning.
 See <a href="../../reference/variables/#duckdb_apply_start_position"><code>duckdb_apply_start_position</code></a>.</p>
+<h3 id="foreign-binlog">The binary log is not the one the copies follow<a class="headerlink" href="#foreign-binlog" title="Permanent link">&para;</a></h3>
+<p>The copies follow one binary log. After a CLONE, after InnoDB is restored
+without its copies, or after a reset with <code>gtid_purged</code> set back, the
+binary log has the same file names but other contents. The applier then
+refuses to start, with one of:</p>
+<ul>
+<li>"the last transaction applied to the DuckDB copies, ..., is not in this
+  server's gtid_executed";</li>
+<li>"the applied position F:P is after the end of F (N bytes)".</li>
+</ul>
+<p>The copies do not hold this InnoDB's data. The right fix is to restore
+the copies that belong to this InnoDB (taken with <code>duckdb_backup_begin()</code>
+and <code>duckdb_backup_end()</code>, see <a href="../backup/">Backup and restore</a>). When
+there are none, restart the applier on this log and reload every copy:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_apply_start_position</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'FIRST'</span><span class="p">;</span><span class="w">   </span><span class="c1">-- accepted, as after a reset</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="o">&lt;</span><span class="k">each</span><span class="w"> </span><span class="n">classic</span><span class="w"> </span><span class="k">table</span><span class="o">&gt;</span><span class="w"> </span><span class="n">SECONDARY_UNLOAD</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="o">&lt;</span><span class="k">each</span><span class="w"> </span><span class="n">classic</span><span class="w"> </span><span class="k">table</span><span class="o">&gt;</span><span class="w"> </span><span class="n">SECONDARY_LOAD</span><span class="p">;</span>
+</code></pre></div>
+<p>The repoint forgets every load position (all of them name the other log).
+History copies cannot be rebuilt this way: their archived rows exist only
+in the copies of the server they came from.</p>
+<h3 id="restore-file-missing">A replicated restore or import cannot read its file<a class="headerlink" href="#restore-file-missing" title="Permanent link">&para;</a></h3>
+<p>A replicated <code>duckdb_history_restore</code> (see
+<a href="../backup/#history-restore">Backup and restore</a>) is applied by every
+server's applier from the same file under its own <code>duckdb_restore_path</code>.
+When the file is not there, the applier stops (<code>duckdb_apply_reader_state</code>)
+with "history restore of db.t: .../repository.duckdb is not a file on this
+server" (or "duckdb_restore_path is not set on this server", or "cannot
+open ... as a DuckDB repository"). It stops instead of skipping because
+the restore must be applied in binary log order, as on the source.</p>
+<p>A replicated <code>duckdb_history_import</code>
+(<a href="../import-export/#history-import">Import and export</a>) stops the applier
+the same way when a file of the batch is not under the server's own
+<code>duckdb_files_path</code> ("history import of db.t: .../db.t.parquet is not a
+file on this server", or "duckdb_files_path is not set on this server").</p>
+<p>We make the file readable at that path (mount the backup volume, or put
+the batch there), then restart the applier; it applies the request and goes
+on:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">OFF</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">duckdb_enable</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">ON</span><span class="p">;</span>
+</code></pre></div>
+<p><code>duckdb_restore_path</code> and <code>duckdb_files_path</code> are read only: when one is
+not set, we set it in the configuration and restart the server.</p>
 <h2 id="not-offloaded">A query does not run in DuckDB<a class="headerlink" href="#not-offloaded" title="Permanent link">&para;</a></h2>
 <ul>
 <li><code>SHOW GLOBAL STATUS LIKE 'duckdb_offload_last_refusal'</code> gives the reason
@@ -3071,9 +3218,10 @@ queries take.</p>
 <span class="w">       </span><span class="n">LIVE_ROWS_CHANGED</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_BY</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_AT</span>
 <span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">INFORMATION_SCHEMA</span><span class="p">.</span><span class="n">DUCKDB_HISTORY_REQUESTS</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">ID</span><span class="p">;</span>
 </code></pre></div>
-<p><code>INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS</code> has one row per
-<code>duckdb_history_delete</code> / <code>duckdb_history_update</code> applied on this server
-(see <a href="../../using/history-requests/">History requests</a>), read from
+<p><code>INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS</code> has one row per history
+request applied on this server: <code>duckdb_history_delete</code>,
+<code>duckdb_history_update</code>, <code>duckdb_history_restore</code> and
+<code>duckdb_history_import</code> (see <a href="../../using/history-requests/">History requests</a>), read from
 <code>lake.__mysql.history_requests</code>. Like <code>DUCKDB_TABLES</code>, it needs the
 <code>PROCESS</code> privilege.</p>
 <table>
@@ -3094,7 +3242,7 @@ queries take.</p>
 </tr>
 <tr>
 <td><code>KIND</code></td>
-<td><code>DELETE</code> or <code>UPDATE</code>.</td>
+<td><code>DELETE</code>, <code>UPDATE</code>, <code>RESTORE</code> or <code>IMPORT</code>.</td>
 </tr>
 <tr>
 <td><code>TABLE_SCHEMA</code>, <code>TABLE_NAME</code></td>
@@ -3106,7 +3254,7 @@ queries take.</p>
 </tr>
 <tr>
 <td><code>ROWS_CHANGED</code></td>
-<td>Rows changed.</td>
+<td>Rows deleted, updated, restored or imported.</td>
 </tr>
 <tr>
 <td><code>LIVE_ROWS_CHANGED</code></td>
@@ -3168,9 +3316,12 @@ tab-separated:</p>
 ~/duckq<span class="w"> </span>:memory:<span class="w"> </span><span class="s2">"</span><span class="nv">$A</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="s2">"COPY (SELECT * FROM lake.shop.orders) TO '/backup/orders.parquet' (FORMAT parquet)"</span>
 </code></pre></div>
-<p>Export from a running server (to Parquet or CSV) and import of history from
-Parquet, CSV or JSON files are planned. Until then a copy is exported with
-mysqld stopped, as above.</p>
+<p>From a running server, <a href="../import-export/#export"><code>duckdb_export</code></a> writes
+the copies to Parquet, CSV or JSON files, and
+<a href="../import-export/#history-import"><code>duckdb_history_import</code></a> and
+<a href="../import-export/#live-import"><code>duckdb_import</code></a> read such files back (see
+<a href="../import-export/">Import and export</a>). Reading the file directly, as
+above, is for a stopped server.</p>
 <p>What to know when reading the tables:</p>
 <ul>
 <li><strong>Names:</strong> MySQL schema <code>db</code>, table <code>t</code> is <code>lake.db.t</code>. The registry of

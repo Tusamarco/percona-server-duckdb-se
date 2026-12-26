@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -2100,6 +2100,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2144,6 +2148,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2564,6 +2624,16 @@ in every database as long as the plugin is loaded.</p>
 <td>text</td>
 <td>Makes a request with undo final at once.</td>
 </tr>
+<tr>
+<td><code>duckdb_history_restore(table, file [, options])</code></td>
+<td>text</td>
+<td>Adds archived rows of one table from a backup copy of the repository (<a href="../../operations/backup/#history-restore">Backup and restore</a>).</td>
+</tr>
+<tr>
+<td><code>duckdb_history_import(options)</code></td>
+<td>text</td>
+<td>Adds archived rows from Parquet, CSV or JSON files (<a href="../../operations/import-export/#history-import">Import and export</a>).</td>
+</tr>
 </tbody>
 </table>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_count</span><span class="p">(</span><span class="s1">'DELETE FROM shop.orders_h WHERE created_at &lt; ''2020-01-01'''</span><span class="p">,</span><span class="w"> </span><span class="k">FALSE</span><span class="p">);</span>
@@ -2692,6 +2762,17 @@ the table applies the request, in binary log order.</p>
   reads their own binary log.</li>
 <li><strong>A server without the copy</strong> records the request as failed and goes on;
   the applier does not stop.</li>
+<li><strong>A restore</strong> (<code>duckdb_history_restore</code> with <code>'{"replicate": true}'</code>,
+  <a href="../../operations/backup/#history-restore">Backup and restore</a>) travels
+  the same way, with no SQL to run: the row carries the backup file, the
+  options, the source table and the counts the source found. Each applier
+  restores from its own <code>duckdb_restore_path</code> and records the request as
+  failed when its counts differ from the source's. A file it cannot read
+  stops the applier: the restore must be applied everywhere, in binary log
+  order.</li>
+<li><strong>An import</strong> (<code>duckdb_history_import</code> with <code>"replicate": true</code>) travels
+  the same way, one request per table: each server reads the batch from
+  its own <code>duckdb_files_path</code>, and a file it cannot read stops the applier.</li>
 <li>Each server keeps its own undo and its own request ids. The <code>GTID</code> and
   <code>REQUEST_KEY</code> columns of <code>DUCKDB_HISTORY_REQUESTS</code> are the same on every
   server and link the records.</li>
@@ -2754,8 +2835,9 @@ queries (they exclude archived rows anyway), nothing on tables without the
 attribute. During the window the deleted rows keep their space; after it,
 DuckDB reuses the space at its next checkpoint.</p>
 <h2 id="the-request-log">The request log<a class="headerlink" href="#the-request-log" title="Permanent link">&para;</a></h2>
-<p>Every <code>duckdb_history_delete</code> and <code>duckdb_history_update</code> applied on this
-server is recorded in the lake (<code>lake.__mysql.history_requests</code>), in the
+<p>Every history request applied on this server (<code>duckdb_history_delete</code>,
+<code>duckdb_history_update</code>, <code>duckdb_history_restore</code>, <code>duckdb_history_import</code>)
+is recorded in the lake (<code>lake.__mysql.history_requests</code>), in the
 same DuckDB transaction as the change, and shown by
 <code>INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">ID</span><span class="p">,</span><span class="w"> </span><span class="k">MODE</span><span class="p">,</span><span class="w"> </span><span class="n">KIND</span><span class="p">,</span><span class="w"> </span><span class="n">TABLE_SCHEMA</span><span class="p">,</span><span class="w"> </span><span class="k">TABLE_NAME</span><span class="p">,</span><span class="w"> </span><span class="n">ROWS_CHANGED</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="p">,</span><span class="w"> </span><span class="n">UNDO_UNTIL</span>

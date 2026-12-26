@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -1996,6 +1996,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_files_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_files_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_grouped_spelling" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2117,6 +2128,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_offload_ungrouped_columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_ungrouped_columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_offload_wait_applied" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2143,6 +2165,17 @@
     <span class="md-ellipsis">
       
         duckdb_query_lane
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_restore_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_restore_path
       
     </span>
   </a>
@@ -2419,6 +2452,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2463,6 +2500,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2913,6 +3006,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_files_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_files_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_grouped_spelling" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3034,6 +3138,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_offload_ungrouped_columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_ungrouped_columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_offload_wait_applied" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3060,6 +3175,17 @@
     <span class="md-ellipsis">
       
         duckdb_query_lane
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_restore_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_restore_path
       
     </span>
   </a>
@@ -3329,6 +3455,15 @@
 <td>No</td>
 </tr>
 <tr>
+<td><a href="#duckdb_files_path"><code>duckdb_files_path</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
+</tr>
+<tr>
 <td><a href="#duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code></a></td>
 <td>Yes</td>
 <td>Yes</td>
@@ -3428,6 +3563,15 @@
 <td>Yes</td>
 </tr>
 <tr>
+<td><a href="#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
 <td><a href="#duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code></a></td>
 <td>Yes</td>
 <td>Yes</td>
@@ -3453,6 +3597,15 @@
 <td>Both</td>
 <td>Yes</td>
 <td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_restore_path"><code>duckdb_restore_path</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Global</td>
+<td>No</td>
+<td>No</td>
 </tr>
 <tr>
 <td><a href="#duckdb_short_queries_reserved"><code>duckdb_short_queries_reserved</code></a></td>
@@ -4331,6 +4484,50 @@
 </tbody>
 </table>
 <p>Threads that run DuckDB calls (DuckDB never runs on connection threads). An offloaded query holds one while DuckDB computes its first rows: with fewer threads than concurrent offloaded queries, queries wait (<code>duckdb_executor_queue_waits</code>). Above the CPUs available: lowered at startup with five <code>duckdb_executor_threads LOWERED</code> warnings (<a href="../../config/resources/">Resources</a>), refused by <code>SET GLOBAL</code>.</p>
+<h3 id="duckdb_files_path"><code>duckdb_files_path</code><a class="headerlink" href="#duckdb_files_path" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-files-path=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_files_path</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Directory where <code>duckdb_export</code> writes Parquet, CSV and JSON files and <code>duckdb_import</code> and <code>duckdb_history_import</code> read them (DWL#14). Empty (the default): no exports or imports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports and imports also need the <code>FILE</code> privilege, as <code>SELECT ... INTO OUTFILE</code>. Read only: set it in the configuration file.</p>
 <h3 id="duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code><a class="headerlink" href="#duckdb_grouped_spelling" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -4474,7 +4671,7 @@
 </tr>
 </tbody>
 </table>
-<p>How long <code>duckdb_history_delete</code> / <code>duckdb_history_update</code> wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says <code>request pending</code> (the request is in the binary log; every server applies it).</p>
+<p>How long <code>duckdb_history_delete</code> / <code>duckdb_history_update</code> (and a replicated <code>duckdb_history_restore</code>) wait for the binlog applier (0: no limit). Local mode: an error, nothing changed. Replicated mode: the result says <code>request pending</code> (the request is in the binary log; every server applies it).</p>
 <h3 id="duckdb_history_scope"><code>duckdb_history_scope</code><a class="headerlink" href="#duckdb_history_scope" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -4875,6 +5072,54 @@
 </tbody>
 </table>
 <p>Also try a query in DuckDB when MySQL's plan reads a loaded table of at least this many rows by a full scan, full index scan or non-unique index lookup, whatever its estimated cost. 0: only <code>secondary_engine_cost_threshold</code> decides.</p>
+<h3 id="duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code><a class="headerlink" href="#duckdb_offload_ungrouped_columns" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-offload-ungrouped-columns=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_offload_ungrouped_columns</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>REFUSE</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>REFUSE</code>, <code>ANY_VALUE</code></td>
+</tr>
+</tbody>
+</table>
+<p>A column shown or sorted after GROUP BY without being grouped or aggregated, when <code>sql_mode</code> has no <code>ONLY_FULL_GROUP_BY</code>: MySQL takes the value of a row of the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest primary key of the column's table (its sort order too), which may not be InnoDB's: with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB's.</p>
 <h3 id="duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code><a class="headerlink" href="#duckdb_offload_wait_applied" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -5019,6 +5264,50 @@
 </tbody>
 </table>
 <p>The lane of the session's offloaded queries: AUTO (earlier runs, the InnoDB cost, else heavy), SHORT or HEAVY. Also a SET_VAR hint. No privilege needed.</p>
+<h3 id="duckdb_restore_path"><code>duckdb_restore_path</code><a class="headerlink" href="#duckdb_restore_path" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-restore-path=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_restore_path</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>No</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>String</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td>empty</td>
+</tr>
+</tbody>
+</table>
+<p>Directory <code>duckdb_history_restore</code> reads backup copies of the repository from (DWL#14). Empty (the default): no restores. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it (except inside the repository directory). Not created by the server: usually a backup volume, mounted read-only; DuckDB may read only the repository directory, the spill directory and this one. Read only: set it in the configuration file.</p>
 <h3 id="duckdb_short_queries_reserved"><code>duckdb_short_queries_reserved</code><a class="headerlink" href="#duckdb_short_queries_reserved" title="Permanent link">&para;</a></h3>
 <table>
 <thead>

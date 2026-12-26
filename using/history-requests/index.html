@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -2100,6 +2100,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2144,6 +2148,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2539,6 +2599,9 @@ the internals are described in
 <span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_update</span><span class="p">(</span><span class="s1">'UPDATE shop.orders_h SET obsolete = 1, note = ''migrated'' WHERE created_at &lt; ''2021-01-01'''</span><span class="p">,</span><span class="w"> </span><span class="k">FALSE</span><span class="p">);</span>
 <span class="c1">-- -&gt; request 8: 4310 rows updated</span>
 </code></pre></div>
+<p>Archived rows deleted by mistake, after their undo window, come back from a
+backup with <code>duckdb_history_restore</code>: see
+<a href="../../operations/backup/#history-restore">Restore one table's history</a>.</p>
 <h2 id="the-statement">The statement<a class="headerlink" href="#the-statement" title="Permanent link">&para;</a></h2>
 <p>The first argument is one statement, as a string:</p>
 <ul>
@@ -2670,6 +2733,10 @@ days to undo its history requests on the server where they ran. N is at most
 <li>A delete with undo marks the archived rows instead of deleting them
   (hidden column <code>__deleted_by</code>); every query hides the marked rows. An
   update keeps the old values of the changed columns. Nothing is copied.</li>
+<li>A <a href="../../operations/backup/#history-restore">restore from a backup</a> keeps
+  the keys of the rows it added and the old values of the rows it replaced;
+  its undo removes the first and puts the second back. When it becomes
+  final, the restored rows stay.</li>
 <li>Live rows changed with <code>force</code> are never undoable: InnoDB has them, and a
   reload restores them.</li>
 <li>The requests on a table are undone newest first.</li>

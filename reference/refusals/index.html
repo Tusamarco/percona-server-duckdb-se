@@ -16,7 +16,7 @@
         <link rel="prev" href="../stages/">
       
       
-        <link rel="next" href="../../operations/monitoring/">
+        <link rel="next" href="../../operations/backup/">
       
       
         
@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -2145,6 +2145,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2189,6 +2193,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -3179,7 +3239,7 @@ answers the query.</p>
 </tr>
 <tr>
 <td><code>ungrouped_column:&lt;column&gt;</code></td>
-<td>A column shown without an aggregate and not in GROUP BY, without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows any row's value).</td>
+<td>A column shown or sorted without an aggregate and not in GROUP BY, without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows the value of a row its plan chooses), under <a href="../variables/#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a> <code>= REFUSE</code> (the default); with <code>ANY_VALUE</code>, a <code>_ci</code> or PAD SPACE string of a derived table (<code>(no key to choose the row)</code>).</td>
 </tr>
 <tr>
 <td><code>group_concat_charset</code>, <code>group_concat_arguments</code>, <code>group_concat_distinct_argument</code></td>

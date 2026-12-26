@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -1881,6 +1881,50 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_backup_begin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_backup_begin
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_backup_end" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_backup_end
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_export
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_import
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#history-maintenance-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1985,6 +2029,28 @@
     <span class="md-ellipsis">
       
         duckdb_history_undo_purge
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_restore
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_import
       
     </span>
   </a>
@@ -2122,6 +2188,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2166,6 +2236,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2417,6 +2543,50 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_backup_begin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_backup_begin
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_backup_end" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_backup_end
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_export
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_import
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#history-maintenance-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2528,6 +2698,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_history_restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_restore
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_import" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_import
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#counters" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2564,7 +2756,7 @@
 
 
 <h1 id="functions">Functions<a class="headerlink" href="#functions" title="Permanent link">&para;</a></h1>
-<p>The plugin registers six loadable functions when it is loaded, and removes
+<p>The plugin registers twelve loadable functions when it is loaded, and removes
 them when it is unloaded. There is no <code>CREATE FUNCTION</code> to run. This page
 gives the syntax, arguments, result, privileges and errors of each.</p>
 <table>
@@ -2580,6 +2772,26 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <td><a href="#duckdb_check_copy"><code>duckdb_check_copy</code></a></td>
 <td>string</td>
 <td>Compare a copy with InnoDB, row by row.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_backup_begin"><code>duckdb_backup_begin</code></a></td>
+<td>string</td>
+<td>Start an online backup: copy the DuckDB repository and hold the binary logs.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_backup_end"><code>duckdb_backup_end</code></a></td>
+<td>string</td>
+<td>End it after XtraBackup or CLONE: copy the binary log segment for the restore.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_export"><code>duckdb_export</code></a></td>
+<td>string</td>
+<td>Write tables from their copies to Parquet, CSV or JSON files, at one point.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_import"><code>duckdb_import</code></a></td>
+<td>string</td>
+<td>Insert the live rows of Parquet, CSV or JSON files into InnoDB tables.</td>
 </tr>
 <tr>
 <td><a href="#duckdb_history_count"><code>duckdb_history_count</code></a></td>
@@ -2606,6 +2818,16 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <td>string</td>
 <td>Make a history request final now.</td>
 </tr>
+<tr>
+<td><a href="#duckdb_history_restore"><code>duckdb_history_restore</code></a></td>
+<td>string</td>
+<td>Bring back archived rows of one table from a backup copy of the repository.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_import"><code>duckdb_history_import</code></a></td>
+<td>string</td>
+<td>Put archived rows from Parquet, CSV or JSON files into history copies.</td>
+</tr>
 </tbody>
 </table>
 <p>Common rules:</p>
@@ -2620,6 +2842,8 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <li>Errors are returned as MySQL's loadable function error (<code>ER_UDF_ERROR</code>,
   "<function> UDF failed; <reason>"), unless the server already reported a
   more precise error.</li>
+<li><code>KILL QUERY</code> stops them with the reason <code>interrupted</code>; <code>duckdb_import</code>
+  also says how many rows it committed and gives the call that resumes.</li>
 </ul>
 <h2 id="duckdb_check_copy">duckdb_check_copy<a class="headerlink" href="#duckdb_check_copy" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="n">duckdb_check_copy</span><span class="p">(</span><span class="s1">'db.table'</span><span class="p">)</span>
@@ -2684,6 +2908,207 @@ plugin records that statement.</p>
 archived rows). Then run the check again, and report the case: a difference
 is a bug. After a crash, run it for the tables that matter once
 <a href="../information-schema/#duckdb_tables"><code>DUCKDB_TABLES</code></a> shows them <code>LOADED</code>.</p>
+<h2 id="duckdb_backup_begin">duckdb_backup_begin<a class="headerlink" href="#duckdb_backup_begin" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_backup_begin</span><span class="p">(</span><span class="s1">'/absolute/backup/directory'</span><span class="p">)</span>
+</code></pre></div>
+<p>Starts an online backup: copies the DuckDB repository into the directory, at
+the applier's position, and holds the binary logs from there against purge.
+Percona XtraBackup (or a <code>CLONE INSTANCE</code> from a recipient) runs next,
+then <a href="#duckdb_backup_end"><code>duckdb_backup_end</code></a> with the same directory.
+The procedures and the restore are in
+<a href="../../operations/backup/#xtrabackup">Backup and restore</a> and
+<a href="../../operations/backup/#clone">New replica with CLONE</a>.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_backup_begin</span><span class="p">(</span><span class="s1">'/backups/2026-12-22/duckdb'</span><span class="p">);</span>
+<span class="c1">-- backup begun at binlog.000042:1537: /backups/2026-12-22/duckdb/repository.duckdb</span>
+<span class="c1">-- (1323008 bytes). Run the InnoDB backup now (XtraBackup), then</span>
+<span class="c1">-- SELECT duckdb_backup_end('/backups/2026-12-22/duckdb')</span>
+</code></pre></div>
+<p>How it works: with the applier held, the function reads the applied
+position P, records a cut marker (P and <code>gtid_executed</code>) in
+<code>lake.__mysql.backup_cut</code>, checkpoints the repository, copies
+<code>repository.duckdb</code> to the directory (as <code>repository.duckdb.tmp</code>, synced to
+disk, then renamed) and removes the marker again: only the copy keeps it.
+It then registers a hold on P's binary log file, so that no binary log from
+P on is purged until <code>duckdb_backup_end</code>. Writes and offloaded queries go
+on; the applier waits for the copy and catches up after. The backup stays
+pending in memory
+(<a href="../status/#duckdb_backup_state"><code>duckdb_backup_state</code></a>); a new
+<code>duckdb_backup_begin</code> replaces a pending one (with a warning in the error
+log). The line is also written to the error log.</p>
+<ul>
+<li><strong>Argument</strong>: one constant string, an existing directory given as an
+  absolute path, inside <code>secure_file_priv</code>. It must not hold a
+  <code>repository.duckdb</code> or a <code>binlog_segment</code> already.</li>
+<li><strong>Result</strong>: a string, the line above.</li>
+<li><strong>Privileges</strong>: <code>BACKUP_ADMIN</code> and <code>FILE</code>.</li>
+<li><strong>Errors</strong>: inside a transaction; without the privileges ("the
+  BACKUP_ADMIN and FILE privileges are required"); the binary log disabled;
+  the repository closed; a relative or missing directory ("'<dir>' is not
+  an existing directory (absolute path)"); outside <code>secure_file_priv</code>, or
+  <code>secure_file_priv</code> NULL; a backup already in the directory ("... holds a
+  backup already"); another <code>duckdb_backup_begin</code> or <code>duckdb_backup_end</code>
+  running; no applied position yet; a copy being refreshed after a DDL
+  ("try again when INFORMATION_SCHEMA.DUCKDB_TABLES shows it LOADED"); a
+  checkpoint that left the WAL not empty ("try again").</li>
+</ul>
+<h2 id="duckdb_backup_end">duckdb_backup_end<a class="headerlink" href="#duckdb_backup_end" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_backup_end</span><span class="p">(</span><span class="s1">'/absolute/backup/directory'</span><span class="p">)</span>
+</code></pre></div>
+<p>Ends the online backup begun with
+<a href="#duckdb_backup_begin"><code>duckdb_backup_begin</code></a> into the same directory, after
+the InnoDB backup or the clone: copies the binary log from the copy's position to the
+current end into <code>&lt;directory&gt;/binlog_segment</code>, and releases the hold. At
+restore, the applier replays this segment up to InnoDB's point
+(<a href="../../operations/backup/#restore-rule">Backup and restore</a>).</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_backup_end</span><span class="p">(</span><span class="s1">'/backups/2026-12-22/duckdb'</span><span class="p">);</span>
+<span class="c1">-- binary log segment binlog.000042:1537 to binlog.000043:52310 (2 files,</span>
+<span class="c1">-- 1210442 bytes): /backups/2026-12-22/duckdb/binlog_segment. Restore it</span>
+<span class="c1">-- with the InnoDB backup: repository.duckdb and binlog_segment into the</span>
+<span class="c1">-- lake directory</span>
+</code></pre></div>
+<p>How it works: the function waits (up to 60 seconds) until the applier has
+applied everything committed up to the current end E, and checks that no
+table with a copy was changed by DDL, loaded, unloaded or dropped since
+<code>duckdb_backup_begin</code>. It copies each binary log file from P's file to E's
+(the last one up to E) into <code>binlog_segment.tmp</code>, checks that no event in
+the range is DDL on a table with a copy, writes a <code>manifest</code> (start, end,
+the server's <code>gtid_purged</code>, each file and its size), syncs and renames the
+directory to <code>binlog_segment</code>, and releases the hold. The line is also
+written to the error log.</p>
+<ul>
+<li><strong>Argument</strong>: the directory given to <code>duckdb_backup_begin</code>.</li>
+<li><strong>Result</strong>: a string, the line above.</li>
+<li><strong>Privileges</strong>: <code>BACKUP_ADMIN</code> and <code>FILE</code>.</li>
+<li><strong>Errors</strong>: as for <code>duckdb_backup_begin</code> (transaction, privileges,
+  directory); no backup pending ("no backup begun: run duckdb_backup_begin
+  first (a backup begun before a restart of mysqld cannot be ended)");
+  another directory than the begin's ("the backup was begun into ..., not
+  ..."); <code>binlog_segment</code> already in the directory; the applier not
+  running, or behind for more than 60 seconds ("... try again", the backup
+  stays pending); a table with a copy changed meanwhile, or DDL on one in
+  the range ("take the backup again (XtraBackup with --lock-ddl=ON)": the
+  backup is ended, its hold released); P's binary log file no longer in
+  the index.</li>
+</ul>
+<h2 id="duckdb_export">duckdb_export<a class="headerlink" href="#duckdb_export" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_export</span><span class="p">(</span><span class="s1">'{"dir": "&lt;directory&gt;", "tables": ["db.table", ...]</span>
+<span class="s1">                [, "format": "parquet" | "csv" | "json"] [, "scope": "LIVE" | "FULL"]}'</span><span class="p">)</span>
+</code></pre></div>
+<p>Writes a batch of tables, read from their DuckDB copies, into a new
+directory under <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>: one
+file per table and a <code>manifest.json</code>. Guide:
+<a href="../../operations/import-export/">Import and export</a>.</p>
+<ul>
+<li><code>dir</code>: the new directory, relative to <code>duckdb_files_path</code> (subdirectories
+  are created); without <code>..</code>, not absolute; it must not exist.</li>
+<li><code>tables</code>: the tables (<code>db.table</code>, or <code>table</code> in the current database);
+  each must have a usable copy.</li>
+<li><code>format</code>: <code>parquet</code> (default), <code>csv</code> (with a header) or <code>json</code> (one object
+  per line).</li>
+<li><code>scope</code>: <code>LIVE</code> (default) writes the live rows; <code>FULL</code> also writes the
+  archived rows of history tables, with their <code>__archived_at</code> as the last
+  column (other tables: live rows).</li>
+</ul>
+<p>All tables are read at one point: the function waits for the binlog applier
+to reach the binary log end (at most
+<a href="../variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a>),
+then reads every table in one DuckDB transaction begun while no batch
+commits. The manifest records that applied position, and per table the
+file, scope, rows, SHA-256 and columns with their MySQL types. Rows pending
+an undoable history delete are not written. Each file is read back after
+writing: the rows it holds must be the rows written. On an error the
+directory is removed.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_export</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24", "tables": ["shop.orders", "shop.customers"]}'</span><span class="p">);</span>
+<span class="c1">-- exported 2 table(s), 1520433 rows (parquet, scope LIVE) to 2026-12-24: manifest.json</span>
+</code></pre></div>
+<p>Values are written as MySQL returns them, except:</p>
+<ul>
+<li><code>TIMESTAMP</code> and <code>__archived_at</code>: in UTC. Parquet: a timestamp marked as
+  UTC (<code>isAdjustedToUTC</code>); CSV and JSON: text ending in <code>+00:00</code>.</li>
+<li><code>TIME</code>: MySQL's text (<code>-838:59:59.000000</code>), since DuckDB's TIME holds
+  only one day.</li>
+<li><code>BINARY</code>, <code>VARBINARY</code>, <code>BLOB</code>, <code>GEOMETRY</code>: bytes in Parquet; in CSV and
+  JSON, DuckDB's text for bytes (<code>\x00\xFF</code>, printable ASCII as is).</li>
+<li>JSON columns: JSON in JSON files, text elsewhere.</li>
+<li>
+<p>CSV: NULL is an unquoted empty field, an empty string is <code>""</code>. Readers
+  must keep them apart (DuckDB: <code>read_csv(..., allow_quoted_nulls = false)</code>).</p>
+</li>
+<li>
+<p><strong>Result</strong>: <code>exported &lt;n&gt; table(s), &lt;n&gt; rows (&lt;format&gt;, scope &lt;scope&gt;) to
+  &lt;dir&gt;: manifest.json</code>.</p>
+</li>
+<li><strong>Privileges</strong>: <code>FILE</code>; <code>SELECT</code> on every table; <code>DUCKDB_HISTORY_READER</code>
+  when <code>scope</code> is <code>FULL</code> and a table keeps history.</li>
+<li><strong>Errors</strong>: <code>duckdb_files_path is not set ...</code>; <code>... exists: an export
+  writes a new directory</code>; <code>"dir" must be a path relative to
+  duckdb_files_path ...</code>; options (<code>unknown key</code>, <code>format is ...</code>, <code>scope is
+  ...</code>, <code>"tables" is required ...</code>, <code>... listed twice</code>); <code>db.t has no DuckDB
+  copy: an export reads the copies ...</code>; <code>the DuckDB copy of db.t is not
+  usable now ...</code>; <code>the structure of db.t is not recorded ...: reload it to
+  export it</code>; <code>the binlog applier did not reach the binary log end ...</code>;
+  <code>another export is running</code>.</li>
+</ul>
+<h2 id="duckdb_import">duckdb_import<a class="headerlink" href="#duckdb_import" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_import</span><span class="p">(</span><span class="s1">'{"dir": "&lt;directory&gt;"[, "tables": ["db.table", ...]]</span>
+<span class="s1">                [, "mode": "insert" | "missing" | "replace"]</span>
+<span class="s1">                [, "chunk_rows": &lt;n&gt;] [, "skip": {"db.table": &lt;n&gt;, ...}]}'</span><span class="p">)</span>
+</code></pre></div>
+<p>Inserts the live rows of a batch directory under
+<a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a> (an export, or a
+<a href="../../operations/import-export/#import-manifest">batch written by hand</a>)
+into the InnoDB tables, as ordinary transactions: the binlog applier brings
+them to the copies, replication to the replicas. Guide:
+<a href="../../operations/import-export/#live-import">Import live rows into InnoDB</a>.</p>
+<ul>
+<li><code>dir</code>: the batch directory, relative to <code>duckdb_files_path</code>, with its
+  <code>manifest.json</code>.</li>
+<li><code>tables</code>: import only these tables of the batch, in this order (default:
+  every table, in manifest order). A table does not need a copy.</li>
+<li><code>mode</code>: <code>insert</code> (default) stops at a key that exists; <code>missing</code> leaves
+  the rows whose key exists alone (<code>INSERT ... ON DUPLICATE KEY UPDATE</code> that
+  changes nothing); <code>replace</code> gives them the file's values.</li>
+<li><code>chunk_rows</code>: rows per transaction, 1 to 1000000 (default 10000).</li>
+<li><code>skip</code>: per table, the number of live rows of its file not imported (the
+  first ones, in file order): to resume after a stop.</li>
+</ul>
+<p>Every file is checked before the first row is written, as in
+<a href="#duckdb_history_import"><code>duckdb_history_import</code></a>: every value against its
+MySQL column, keys twice in a file, <code>sha256</code> and <code>rows</code> of the manifest,
+the file's columns against the table's (missing or extra columns are
+refused). The rows are then inserted table by table, in file order, in
+multi-row <code>INSERT</code> statements, one transaction per chunk, with the
+caller's account and roles, <code>sql_mode</code>
+<code>STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO</code>, <code>time_zone = '+00:00'</code> and the
+caller's <code>foreign_key_checks</code>. Generated columns are left to InnoDB. Rows
+with an archive time are counted, not imported. A chunk that fails is
+rolled back and the import stops: the chunks before it stay committed, and
+the error gives the call that resumes. <code>KILL</code> is acted on between chunks.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_import</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24"}'</span><span class="p">);</span>
+<span class="c1">-- shop.orders: 48210 live rows inserted, 1520 archived rows in the file</span>
+<span class="c1">--   not imported (duckdb_history_import); shop.customers: 433 live rows inserted</span>
+</code></pre></div>
+<ul>
+<li><strong>Result</strong>: per table, <code>&lt;db.t&gt;: &lt;n&gt; live rows inserted</code>, then, when not
+  zero, <code>&lt;n&gt; already there (key exists)</code> (mode <code>missing</code>), <code>&lt;n&gt; skipped
+  ("skip")</code> and <code>&lt;n&gt; archived rows in the file not imported
+  (duckdb_history_import)</code>; mode <code>replace</code> says <code>&lt;n&gt; live rows written (new
+  or replaced)</code>. Tables are separated by <code>;</code>. Notes for generated columns.</li>
+<li><strong>Privileges</strong>: <code>FILE</code>; on every table <code>INSERT</code>, and <code>UPDATE</code> for modes
+  <code>missing</code> and <code>replace</code>.</li>
+<li><strong>Errors</strong>: those of <code>duckdb_history_import</code> for the batch and its
+  values (<code>... row(s) of the batch cannot be imported exactly (see SHOW
+  WARNINGS ...)</code>, <code>the columns of &lt;file&gt; are not the columns of &lt;db.t&gt; (see
+  SHOW WARNINGS)</code>); <code>&lt;db.t&gt;: &lt;n&gt; of &lt;n&gt; live rows imported; the next chunk
+  failed, nothing of it written: &lt;error&gt;</code>, followed by <code>To resume: SELECT
+  duckdb_import(...)</code> or, when nothing was written, <code>nothing imported</code>;
+  <code>"skip" for &lt;db.t&gt; is &lt;n&gt;, the file has &lt;n&gt; live rows</code>; <code>"skip" names
+  &lt;db.t&gt;, which is not a table of this import</code>; <code>chunk_rows is a number of
+  rows from 1 to 1000000</code>; <code>gtid_next must be AUTOMATIC: each chunk is a
+  transaction with its own GTID</code>; <code>sql_log_bin = 0: the rows of &lt;db.t&gt;
+  would not be written to the binary log, and its DuckDB copy follows the
+  binary log ...</code>.</li>
+</ul>
 <h2 id="history-maintenance-functions">History maintenance functions<a class="headerlink" href="#history-maintenance-functions" title="Permanent link">&para;</a></h2>
 <p>Archived rows of a history table exist only in the DuckDB copy: no DML
 reaches them. These functions delete or update them with MySQL's semantics.
@@ -2747,6 +3172,14 @@ applier's lock in one DuckDB transaction with its record in
 <tr>
 <td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code></td>
 <td><code>DUCKDB_HISTORY_ADMIN</code></td>
+</tr>
+<tr>
+<td><code>duckdb_history_restore</code></td>
+<td><code>DUCKDB_HISTORY_ADMIN</code> and <code>INSERT</code> on the table (<code>INSERT</code> and <code>UPDATE</code> with mode <code>replace</code>, <code>SELECT</code> with <code>duckdb_history_check_only</code>)</td>
+</tr>
+<tr>
+<td><code>duckdb_history_import</code></td>
+<td><code>FILE</code>, <code>DUCKDB_HISTORY_ADMIN</code> and, on every table of the batch, the privileges of <code>duckdb_history_restore</code></td>
 </tr>
 </tbody>
 </table>
@@ -2844,7 +3277,10 @@ result says <code>undo skipped (session: duckdb_history_undo = OFF)</code>.</p>
 <ul>
 <li><code>request_id</code>: the integer id the request returned (the <code>ID</code> column of
   <code>DUCKDB_HISTORY_REQUESTS</code>).</li>
-<li><strong>Result</strong>: <code>request &lt;id&gt; undone: &lt;n&gt; rows restored</code>.</li>
+<li><strong>Result</strong>: <code>request &lt;id&gt; undone: &lt;n&gt; rows restored</code>; for a
+  <a href="#duckdb_history_restore">restore</a>, <code>request &lt;id&gt; undone: &lt;n&gt; restored
+  rows removed, &lt;n&gt; replaced rows given their values back</code>; for an
+  <a href="#duckdb_history_import">import</a>, <code>... &lt;n&gt; imported rows removed, ...</code>.</li>
 <li><strong>Errors</strong>: no such request on this server; a request that is not <code>done</code>
   (already undone or final); a request without undo (its table has no
   <code>history_undo_days</code>, the session had <code>duckdb_history_undo = OFF</code>, or it
@@ -2857,13 +3293,158 @@ restores them).</p>
 <div class="highlight"><pre><span></span><code><span class="n">duckdb_history_undo_purge</span><span class="p">(</span><span class="n">request_id</span><span class="p">)</span>
 </code></pre></div>
 <p>Makes a pending request final now: the marked rows are deleted (DELETE) or
-the old values dropped (UPDATE). Without it, the binlog applier makes a
+the old values dropped (UPDATE, RESTORE, IMPORT: the added rows stay). Without it, the binlog applier makes a
 request final when its window ends, when the applier is idle, about once an
 hour.</p>
 <ul>
 <li><strong>Result</strong>: <code>request &lt;id&gt; is final: &lt;n&gt; marked rows deleted</code> or <code>... &lt;n&gt;
-  before-image rows dropped</code>.</li>
+  before-image rows dropped</code> or <code>... &lt;n&gt; undo rows dropped</code> (RESTORE, IMPORT).</li>
 <li><strong>Errors</strong>: as for <code>duckdb_history_undo</code>, except the window check.</li>
+</ul>
+<h3 id="duckdb_history_restore">duckdb_history_restore<a class="headerlink" href="#duckdb_history_restore" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'db.table'</span><span class="p">,</span><span class="w"> </span><span class="s1">'file'</span><span class="w"> </span><span class="p">[,</span><span class="w"> </span><span class="s1">'options'</span><span class="p">])</span>
+</code></pre></div>
+<p>Brings back archived rows of one history table from a backup copy of the
+repository: rows deleted from the history by mistake (beyond their undo
+window, or without undo), or lost. The procedure is in
+<a href="../../operations/backup/#history-restore">Backup and restore</a>.</p>
+<ul>
+<li><code>db.table</code>: the table (or <code>table</code>, in the current database); it must
+  have a loaded copy that keeps history.</li>
+<li><code>file</code>: the backup's <code>repository.duckdb</code> (for example the one
+  <a href="#duckdb_backup_begin"><code>duckdb_backup_begin</code></a> wrote), as a path relative
+  to <a href="../variables/#duckdb_restore_path"><code>duckdb_restore_path</code></a>; DuckDB reads
+  no other directory. Without <code>..</code>, not absolute.</li>
+<li><code>options</code> (optional), a JSON object:<ul>
+<li><code>"mode"</code>: <code>"missing"</code> (default) adds the backup's archived rows the
+  copy does not have; <code>"replace"</code> also gives the rows that differ the
+  backup's values;</li>
+<li><code>"archived_from"</code>, <code>"archived_to"</code>: only rows archived in that range
+  (UTC, as the binary log times the archive times come from);</li>
+<li><code>"source_table"</code>: the table's name in the backup, for a table renamed
+  since;</li>
+<li><code>"replicate"</code>: <code>true</code> restores on every server (replicated mode, below);
+  <code>false</code> (default) on this server only.</li>
+</ul>
+</li>
+</ul>
+<p>Rows are matched on the primary key and the archive time. Each archived row
+of the backup is:</p>
+<ul>
+<li><strong>missing</strong> in the copy: added;</li>
+<li><strong>present</strong> with the same values: left alone;</li>
+<li><strong>different</strong> (changed since, for example by <code>duckdb_history_update</code>):
+  left alone and listed in <code>SHOW WARNINGS</code> (the first 10), or replaced with
+  <code>"mode": "replace"</code>;</li>
+<li><strong>pending a delete</strong> (marked by an undoable <code>duckdb_history_delete</code>):
+  left alone; <code>duckdb_history_undo</code> brings it back.</li>
+</ul>
+<p>Live rows are never touched: they follow InnoDB. The table's structure must
+be the same in the backup and now (every column's type, MySQL type,
+nullability and collation, and the primary key); every difference is listed
+in <code>SHOW WARNINGS</code> and nothing is restored. The restore runs under the
+applier's lock in one DuckDB transaction, recorded in
+<a href="../information-schema/#duckdb_history_requests"><code>DUCKDB_HISTORY_REQUESTS</code></a>
+with <code>KIND = 'RESTORE'</code>. On a table with <code>history_undo_days</code> it can be
+undone like the other requests (<a href="#undo">Undo</a>): <code>duckdb_history_undo</code>
+removes the rows it added and gives the replaced rows their values back.
+With
+<a href="../variables/#duckdb_history_check_only"><code>duckdb_history_check_only</code></a> <code>ON</code>
+it only counts, on this server, also with <code>"replicate": true</code>.</p>
+<p>In replicated mode the request goes through the binary log, like a
+<a href="../../architecture/history-requests/#replicated-mode">replicated history request</a>:
+it is run on the source (binary log on, <code>sql_log_bin = 1</code>, not read only).
+The source counts its copy against the backup, then every server's applier,
+the source's included, restores from the same <code>file</code> under its own
+<code>duckdb_restore_path</code>. Each server must find the source's counts: a copy
+whose history differs records the request as <code>failed: the backup's rows
+compare differently here ...</code> and the applier goes on (a local restore
+there repairs it). A server that cannot read the file stops its applier
+until the file is there and the applier is restarted
+(<a href="../../operations/troubleshooting/#restore-file-missing">Troubleshooting</a>).</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'2026-12-22/duckdb/repository.duckdb'</span><span class="p">);</span>
+<span class="c1">-- request 12: 1520 archived rows restored, 48210 already present, 0 different</span>
+</code></pre></div>
+<ul>
+<li><strong>Result</strong>: <code>request &lt;id&gt;: &lt;n&gt; archived rows restored, &lt;n&gt; already
+  present, &lt;n&gt; different</code> (with <code>(replaced)</code>, <code>(replicated)</code>, and <code>&lt;n&gt; pending a delete</code>
+  when there are some), then the undo window or <code>undo skipped (session:
+  duckdb_history_undo = OFF)</code> as for the other requests; replicated, after
+  <code>duckdb_history_request_wait_timeout</code>, <code>request pending (replicated) ...</code>
+  as for the other requests; with check only, <code>check only: &lt;n&gt; archived rows
+  would be restored, ...</code>.</li>
+<li><strong>Errors</strong>: <code>duckdb_restore_path is not set ...</code>; <code>the file must be a
+  path relative to duckdb_restore_path ...</code>; <code>... is not a file</code>; <code>cannot
+  open ... as a DuckDB repository</code>; <code>the backup ... has no copy of db.t</code>;
+  <code>... does not keep history</code>; <code>the structure of db.t does not match its
+  copy in the backup (n differences, see SHOW WARNINGS); nothing
+  restored</code>; <code>the structure of ... is not recorded (a copy loaded before
+  2026-12-13 ...)</code>: such a backup cannot be used by the restore; options (<code>unknown key</code>, <code>mode is "missing" ... or
+  "replace"</code>, <code>... is not a time</code>, <code>replicate is true or false</code>); replicated
+  mode refused without the binary log, with <code>sql_log_bin = 0</code> or on a
+  read-only server; <code>the replicated restore was not applied on this server
+  (failed: ...)</code>).</li>
+</ul>
+<h3 id="duckdb_history_import">duckdb_history_import<a class="headerlink" href="#duckdb_history_import" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_history_import</span><span class="p">(</span><span class="s1">'{"dir": "&lt;directory&gt;"[, "tables": ["db.table", ...]]</span>
+<span class="s1">                       [, "mode": "missing" | "replace"]</span>
+<span class="s1">                       [, "archived_from": "&lt;time&gt;"] [, "archived_to": "&lt;time&gt;"]</span>
+<span class="s1">                       [, "replicate": true | false]}'</span><span class="p">)</span>
+</code></pre></div>
+<p>Puts the archived rows of a batch of files (a directory with a
+<code>manifest.json</code>, as <a href="#duckdb_export"><code>duckdb_export</code></a> writes it with scope
+FULL, or written by hand) straight into the history copies, with the rules
+of <a href="#duckdb_history_restore"><code>duckdb_history_restore</code></a>. The procedure and
+the manifest are in
+<a href="../../operations/import-export/#history-import">Import and export</a>.</p>
+<ul>
+<li><code>"dir"</code>: the batch directory, relative to
+  <a href="../variables/#duckdb_files_path"><code>duckdb_files_path</code></a>. Without <code>..</code>, not
+  absolute.</li>
+<li><code>"tables"</code>: only these tables of the manifest (default: all of them).</li>
+<li><code>"mode"</code>, <code>"archived_from"</code>, <code>"archived_to"</code>, <code>"replicate"</code>: as for
+  <code>duckdb_history_restore</code>.</li>
+</ul>
+<p>Every value is checked against the MySQL column before anything is written:
+a value MySQL would round, truncate, convert or refuse (a DECIMAL with more
+digits, a string longer than the column or with a character the column's
+character set does not have, a date out of range, a TIME beyond 838 hours,
+an ENUM or SET value not in the list, invalid JSON, a NULL in a NOT NULL
+column, ...) refuses the whole batch, with the first 10 rows per table and
+their reasons in <code>SHOW WARNINGS</code>. So are a primary key and archive time
+twice in a file, and a file whose <code>sha256</code> or <code>rows</code> differ from the
+manifest's. JSON values are kept as MySQL prints them; the hidden weight,
+ENUM and SET columns of the copy are computed as a load computes them.</p>
+<p>Live rows of the file (no archive time) are not imported: they are counted
+in the result; they belong in InnoDB. Each table is recorded in
+<a href="../information-schema/#duckdb_history_requests"><code>DUCKDB_HISTORY_REQUESTS</code></a>
+with <code>KIND = 'IMPORT'</code> and can be undone like a restore. Locally the whole
+batch is one DuckDB transaction. In replicated mode each table is its own
+request in the binary log, and every server's applier reads the same file
+under its own <code>duckdb_files_path</code>, checks it again and must find the
+source's counts (as for a replicated restore).</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_import</span><span class="p">(</span><span class="s1">'{"dir": "2026-12-24"}'</span><span class="p">);</span>
+<span class="c1">-- shop.orders: request 14, 1520 archived rows imported, 0 already present, 0 different,</span>
+<span class="c1">--   48210 live rows in the file not imported (they go through InnoDB),</span>
+<span class="c1">--   undo for 7 day(s): SELECT duckdb_history_undo(14)</span>
+</code></pre></div>
+<ul>
+<li><strong>Result</strong>: per table, joined by <code>;</code>: <code>db.t: request &lt;id&gt;, &lt;n&gt; archived
+  rows imported, &lt;n&gt; already present, &lt;n&gt; different</code> (with <code>(replaced)</code>,
+  <code>&lt;n&gt; pending a delete</code>, <code>&lt;n&gt; live rows in the file not imported</code> when
+  there are some), then the undo window; <code>(replicated)</code> at the end; with
+  check only, <code>check only: db.t: &lt;n&gt; archived rows would be imported, ...</code>.</li>
+<li><strong>Errors</strong>: <code>duckdb_files_path is not set ...</code>; <code>"dir" must be a path
+  relative to duckdb_files_path ...</code>; <code>... is not a file: a batch directory
+  holds a manifest.json</code>; <code>... is not a manifest</code>; <code>db.t is not in the
+  batch's manifest</code>; <code>... does not keep history</code>; <code>column ... is
+  generated</code>; <code>geometry columns cannot be imported yet ...</code>;
+  <code>the columns of ... are not the columns of db.t's copy (see SHOW
+  WARNINGS)</code>; <code>... has no __archived_at column and the manifest gives no
+  "archived_at"</code>; <code>&lt;n&gt; row(s) of the batch cannot be imported exactly (see
+  SHOW WARNINGS ...); nothing imported</code>; <code>&lt;n&gt; file(s) of the batch are not
+  the files of the manifest ...</code>; the options and the replicated mode as for
+  <code>duckdb_history_restore</code>.</li>
 </ul>
 <h3 id="counters">Counters<a class="headerlink" href="#counters" title="Permanent link">&para;</a></h3>
 <p><a href="../status/#duckdb_history_requests"><code>duckdb_history_requests</code></a>,

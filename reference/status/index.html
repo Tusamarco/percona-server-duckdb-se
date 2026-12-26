@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -2244,6 +2244,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_backup_state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_backup_state
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_enabled" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2870,6 +2881,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2914,6 +2929,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -3584,6 +3655,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_backup_state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_backup_state
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_enabled" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4075,12 +4157,12 @@
 <tbody>
 <tr>
 <td><a href="#duckdb_applied_file"><code>duckdb_applied_file</code></a></td>
-<td>Integer</td>
+<td>String</td>
 <td>Global</td>
 </tr>
 <tr>
 <td><a href="#duckdb_applied_gtid"><code>duckdb_applied_gtid</code></a></td>
-<td>Integer</td>
+<td>String</td>
 <td>Global</td>
 </tr>
 <tr>
@@ -4259,6 +4341,11 @@
 <td>Global</td>
 </tr>
 <tr>
+<td><a href="#duckdb_backup_state"><code>duckdb_backup_state</code></a></td>
+<td>Integer</td>
+<td>Global</td>
+</tr>
+<tr>
 <td><a href="#duckdb_enabled"><code>duckdb_enabled</code></a></td>
 <td>Boolean</td>
 <td>Global</td>
@@ -4360,7 +4447,7 @@
 </tr>
 <tr>
 <td><a href="#duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code></a></td>
-<td>Integer</td>
+<td>String</td>
 <td>Global</td>
 </tr>
 <tr>
@@ -4467,10 +4554,10 @@
 </table>
 <h2 id="variables">Variables<a class="headerlink" href="#variables" title="Permanent link">&para;</a></h2>
 <h3 id="duckdb_applied_file"><code>duckdb_applied_file</code><a class="headerlink" href="#duckdb_applied_file" title="Permanent link">&para;</a></h3>
-<p>Type: Integer. Scope: Global.</p>
+<p>Type: String. Scope: Global.</p>
 <p>Binary log file of the applied position: DuckDB contains every change up to this file and <code>duckdb_applied_position</code>. Stored in DuckDB in the same transaction as the data, so it is exact after a crash.</p>
 <h3 id="duckdb_applied_gtid"><code>duckdb_applied_gtid</code><a class="headerlink" href="#duckdb_applied_gtid" title="Permanent link">&para;</a></h3>
-<p>Type: Integer. Scope: Global.</p>
+<p>Type: String. Scope: Global.</p>
 <p>GTID of the last transaction committed in DuckDB.</p>
 <h3 id="duckdb_applied_position"><code>duckdb_applied_position</code><a class="headerlink" href="#duckdb_applied_position" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
@@ -4543,7 +4630,7 @@
 <p>Applier state (<a href="../../operations/troubleshooting/">Troubleshooting</a>).</p>
 <h3 id="duckdb_apply_reader_state_code"><code>duckdb_apply_reader_state_code</code><a class="headerlink" href="#duckdb_apply_reader_state_code" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
-<p>The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory.</p>
+<p>The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory, 8 restoring a backup (replaying its binary log segment).</p>
 <h3 id="duckdb_apply_refresh_queue"><code>duckdb_apply_refresh_queue</code><a class="headerlink" href="#duckdb_apply_refresh_queue" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>Refreshes after DDL queued or running on the applier's refresh worker.</p>
@@ -4577,6 +4664,9 @@
 <h3 id="duckdb_apply_transactions_read"><code>duckdb_apply_transactions_read</code><a class="headerlink" href="#duckdb_apply_transactions_read" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>Transactions read that change loaded tables.</p>
+<h3 id="duckdb_backup_state"><code>duckdb_backup_state</code><a class="headerlink" href="#duckdb_backup_state" title="Permanent link">&para;</a></h3>
+<p>Type: Integer. Scope: Global.</p>
+<p>An online backup begun with <code>duckdb_backup_begin</code> and not ended yet: <code>begun &lt;time&gt; into &lt;directory&gt;, binary logs held from &lt;file&gt;</code>; empty when none is pending (<a href="../../operations/backup/#xtrabackup">Backup and restore</a>).</p>
 <h3 id="duckdb_enabled"><code>duckdb_enabled</code><a class="headerlink" href="#duckdb_enabled" title="Permanent link">&para;</a></h3>
 <p>Type: Boolean. Scope: Global.</p>
 <p>The lake is open.</p>
@@ -4638,7 +4728,7 @@
 <p>Type: Integer. Scope: Global.</p>
 <p>EXPLAIN of statements that would run in DuckDB.</p>
 <h3 id="duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code><a class="headerlink" href="#duckdb_offload_last_refusal" title="Permanent link">&para;</a></h3>
-<p>Type: Integer. Scope: Global.</p>
+<p>Type: String. Scope: Global.</p>
 <p>Reason of the last refusal, as a reason code and its explanation (see <a href="../refusals/">Refusal reasons</a>).</p>
 <h3 id="duckdb_offload_out_of_memory"><code>duckdb_offload_out_of_memory</code><a class="headerlink" href="#duckdb_offload_out_of_memory" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>

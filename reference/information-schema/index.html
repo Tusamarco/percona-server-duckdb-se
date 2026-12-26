@@ -380,7 +380,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../operations/monitoring/" class="md-tabs__link">
+        <a href="../../operations/backup/" class="md-tabs__link">
           
   
   
@@ -2062,6 +2062,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2106,6 +2110,62 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -2607,8 +2667,9 @@ that changed this table and is not in DuckDB yet.</p>
 stages of a session that waits for the refresh; see
 <a href="../stages/">Performance Schema stages</a>.</p>
 <h2 id="duckdb_history_requests">DUCKDB_HISTORY_REQUESTS<a class="headerlink" href="#duckdb_history_requests" title="Permanent link">&para;</a></h2>
-<p>One row per <code>duckdb_history_delete</code> / <code>duckdb_history_update</code> applied on
-this server (see <a href="../functions/#history-maintenance-functions">Functions</a>),
+<p>One row per history request applied on this server: <code>duckdb_history_delete</code>,
+<code>duckdb_history_update</code>, <code>duckdb_history_restore</code> and
+<code>duckdb_history_import</code> (see <a href="../functions/#history-maintenance-functions">Functions</a>),
 from <code>lake.__mysql.history_requests</code>, ordered by <code>ID</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">ID</span><span class="p">,</span><span class="w"> </span><span class="n">KIND</span><span class="p">,</span><span class="w"> </span><span class="n">TABLE_SCHEMA</span><span class="p">,</span><span class="w"> </span><span class="k">TABLE_NAME</span><span class="p">,</span><span class="w"> </span><span class="n">FORCE_LIVE</span><span class="p">,</span><span class="w"> </span><span class="n">ROWS_CHANGED</span><span class="p">,</span>
 <span class="w">       </span><span class="n">LIVE_ROWS_CHANGED</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_BY</span><span class="p">,</span><span class="w"> </span><span class="n">REQUESTED_AT</span>
@@ -2636,7 +2697,7 @@ from <code>lake.__mysql.history_requests</code>, ordered by <code>ID</code>.</p>
 <tr>
 <td><code>KIND</code></td>
 <td>VARCHAR(16)</td>
-<td><code>DELETE</code> or <code>UPDATE</code>.</td>
+<td><code>DELETE</code>, <code>UPDATE</code>, <code>RESTORE</code> (<code>duckdb_history_restore</code>) or <code>IMPORT</code> (<code>duckdb_history_import</code>).</td>
 </tr>
 <tr>
 <td><code>TABLE_SCHEMA</code></td>
@@ -2656,7 +2717,7 @@ from <code>lake.__mysql.history_requests</code>, ordered by <code>ID</code>.</p>
 <tr>
 <td><code>ROWS_CHANGED</code></td>
 <td>BIGINT UNSIGNED</td>
-<td>Rows deleted or updated.</td>
+<td>Rows deleted, updated, restored or imported.</td>
 </tr>
 <tr>
 <td><code>LIVE_ROWS_CHANGED</code></td>
