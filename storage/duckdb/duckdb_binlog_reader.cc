@@ -961,10 +961,17 @@ bool BinlogReader::finish_restore(const RestorePlan &plan, std::string *err) {
 }
 
 void BinlogReader::loop() {
-  // We wait until the server has opened (and recovered) the binary log.
+  // We wait until the server has opened (and recovered) the binary log and
+  // is operating. The binary log opens inside init_server_components(), but
+  // gtid_executed is completed from the binary logs only later
+  // (init_gtid_sets()): after a crash, the check of the last applied GTID
+  // against gtid_executed (foreign_position()) could see an incomplete set,
+  // take our own binary log for a foreign one and stop the applier (found
+  // by MTR crash_load, 2026-12-26).
   {
     std::unique_lock<std::mutex> lk(m_mutex);
-    while (!m_stop && !mysql_bin_log.is_open())
+    while (!m_stop &&
+           (!mysql_bin_log.is_open() || !internal_statements_available()))
       m_cv.wait_for(lk, std::chrono::seconds(1));
     if (m_stop) return;
   }

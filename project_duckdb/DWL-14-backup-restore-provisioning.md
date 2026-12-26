@@ -378,6 +378,16 @@ from an export starts with file and position, not `SOURCE_AUTO_POSITION`
 refuses a batch with a table without history, so a FULL export of mixed
 tables is imported with `"tables"`.
 
+Bug fixed before the merge (2026-12-26, found by MTR crash_load in the full
+suite): the check of 14d that refuses a binary log the copies do not follow
+(`foreign_position()`, the last applied GTID against `gtid_executed`) ran
+as soon as the binary log was open. The server completes `gtid_executed`
+from the binary logs only later in its start (`init_gtid_sets()`), so after
+a crash, on a slow start, our own binary log could be taken for a foreign
+one and the applier stopped, with advice to reload the copies. The reader
+now starts once the server is operating (`SERVER_OPERATING`, the same test
+as before internal statements).
+
 **14h. Logical backup and restore of history tables (requirement 8,
 mydumper / myloader), added 2026-12-22.** After 14b, built on 14g's
 export and history import. To design:

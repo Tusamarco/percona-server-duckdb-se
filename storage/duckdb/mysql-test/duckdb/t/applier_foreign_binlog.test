@@ -30,6 +30,17 @@ CALL mtr.add_suppression("binlog reader: the applied position .* is after the en
 CALL mtr.add_suppression("binlog applier repointed to");
 CALL mtr.add_suppression("binlog applier: the binary logs were reset after the applied position");
 CALL mtr.add_suppression("binlog applier: .* the binary log is not the one the copies followed");
+CALL mtr.add_suppression("binlog reader: the applied position .* is after the end of the binary log");
+# The checks below need the copy applied in binlog.000001: after another
+# test on the same server the applied position is in a later file, and a
+# reset then stops the reader with the other refusal (applied position after
+# the end of the binary log). We start from a reset binary log, as on a
+# fresh server.
+RESET BINARY LOGS AND GTIDS;
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_enable = ON;
+SET GLOBAL duckdb_apply_start_position = 'FIRST';
+--source ../include/wait_applier.inc
 --enable_query_log
 CREATE TABLE fb (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
 CREATE TABLE pad (id INT AUTO_INCREMENT PRIMARY KEY, s TEXT);

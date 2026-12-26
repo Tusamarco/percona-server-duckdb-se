@@ -479,4 +479,10 @@ earlier runs, the cost only for a first run.
   worker). The server log of the failing run was lost (overwritten by
   the reruns). Since 2026-12-26 the test prints, when the check fails,
   the applier counters and its log lines for the transaction; next
-  failure: read them before rerunning.
+  failure: read them before rerunning. Cause found 2026-12-26 (full suite
+  before the DWL#14 merge, the diagnostic printed): a test bug. The pass
+  that commits writes 19 pieces (a piece closes at the first rows event
+  past 1000 rows), and the failed pass adds the pieces it wrote before
+  DuckDB ran out of memory: none when that happens at the very first piece,
+  as under the load of a parallel worker (17 -> 36). The test now checks at
+  least 10 pieces (the transaction went in pieces), not 20.
