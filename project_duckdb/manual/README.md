@@ -24,7 +24,10 @@ A system or status variable added, removed or changed:
 ```bash
 cd project_duckdb/manual
 # 1. the description: docs/reference/data/variables.yml or status.yml
-# 2. the server's values, from a fresh server with the plugin loaded:
+# 2. the server's values, from a fresh server with the plugin loaded and
+#    no duckdb_ variable set beyond the two mandatory ones (the dump
+#    records the values as defaults; a path set on a test server would be
+#    published as the default):
 python3 tools/gen_reference.py dump --mysql "mysql -S <socket> -uroot"
 # 3. the reference pages
 python3 tools/gen_reference.py build

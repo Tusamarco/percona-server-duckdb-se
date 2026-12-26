@@ -15,7 +15,7 @@ duckdb_enable	0	0	ON
 duckdb_encryption	0	0	OFF
 duckdb_executor_stack_size	2097152	67108864	8388608
 duckdb_executor_threads	0	65536	0
-duckdb_files_path	0	0	/tmp/claude-1000/-opt-mysql-source-percona-server/ca39c1e1-8bf5-46b7-91c7-14cd9153fe6e/scratchpad/imp/files
+duckdb_files_path	0	0	
 duckdb_grouped_spelling	0	0	ANY
 duckdb_history_check_only	0	0	OFF
 duckdb_history_request_wait_timeout	0	86400	300
