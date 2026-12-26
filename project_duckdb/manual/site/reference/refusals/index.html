@@ -3239,7 +3239,7 @@ answers the query.</p>
 </tr>
 <tr>
 <td><code>ungrouped_column:&lt;column&gt;</code></td>
-<td>A column shown without an aggregate and not in GROUP BY, without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows any row's value).</td>
+<td>A column shown or sorted without an aggregate and not in GROUP BY, without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows the value of a row its plan chooses), under <a href="../variables/#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a> <code>= REFUSE</code> (the default); with <code>ANY_VALUE</code>, a <code>_ci</code> or PAD SPACE string of a derived table (<code>(no key to choose the row)</code>).</td>
 </tr>
 <tr>
 <td><code>group_concat_charset</code>, <code>group_concat_arguments</code>, <code>group_concat_distinct_argument</code></td>

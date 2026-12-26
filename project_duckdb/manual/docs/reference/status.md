@@ -8,8 +8,8 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 
 | Name | Variable Type | Variable Scope |
 |---|---|---|
-| [`duckdb_applied_file`](#duckdb_applied_file) | Integer | Global |
-| [`duckdb_applied_gtid`](#duckdb_applied_gtid) | Integer | Global |
+| [`duckdb_applied_file`](#duckdb_applied_file) | String | Global |
+| [`duckdb_applied_gtid`](#duckdb_applied_gtid) | String | Global |
 | [`duckdb_applied_position`](#duckdb_applied_position) | Integer | Global |
 | [`duckdb_apply_archived_rows`](#duckdb_apply_archived_rows) | Integer | Global |
 | [`duckdb_apply_batch_memory_max`](#duckdb_apply_batch_memory_max) | Integer | Global |
@@ -66,7 +66,7 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_memory_used_bytes`](#duckdb_memory_used_bytes) | Integer | Global |
 | [`duckdb_offload_decimal_reruns`](#duckdb_offload_decimal_reruns) | Integer | Global |
 | [`duckdb_offload_explained`](#duckdb_offload_explained) | Integer | Global |
-| [`duckdb_offload_last_refusal`](#duckdb_offload_last_refusal) | Integer | Global |
+| [`duckdb_offload_last_refusal`](#duckdb_offload_last_refusal) | String | Global |
 | [`duckdb_offload_out_of_memory`](#duckdb_offload_out_of_memory) | Integer | Global |
 | [`duckdb_offload_queries`](#duckdb_offload_queries) | Integer | Global |
 | [`duckdb_offload_refused`](#duckdb_offload_refused) | Integer | Global |
@@ -92,13 +92,13 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 
 ### `duckdb_applied_file` {#duckdb_applied_file}
 
-Type: Integer. Scope: Global.
+Type: String. Scope: Global.
 
 Binary log file of the applied position: DuckDB contains every change up to this file and `duckdb_applied_position`. Stored in DuckDB in the same transaction as the data, so it is exact after a crash.
 
 ### `duckdb_applied_gtid` {#duckdb_applied_gtid}
 
-Type: Integer. Scope: Global.
+Type: String. Scope: Global.
 
 GTID of the last transaction committed in DuckDB.
 
@@ -440,7 +440,7 @@ EXPLAIN of statements that would run in DuckDB.
 
 ### `duckdb_offload_last_refusal` {#duckdb_offload_last_refusal}
 
-Type: Integer. Scope: Global.
+Type: String. Scope: Global.
 
 Reason of the last refusal, as a reason code and its explanation (see [Refusal reasons](refusals.md)).
 

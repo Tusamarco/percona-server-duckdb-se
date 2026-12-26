@@ -37,6 +37,7 @@ The plugin's system variables, in the format of the MySQL [server system variabl
 | [`duckdb_memory_limit`](#duckdb_memory_limit) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_offload_float_aggregates`](#duckdb_offload_float_aggregates) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_offload_min_rows`](#duckdb_offload_min_rows) | Yes | Yes | Yes | Both | Yes | Yes |
+| [`duckdb_offload_ungrouped_columns`](#duckdb_offload_ungrouped_columns) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_offload_wait_applied`](#duckdb_offload_wait_applied) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_offload_wait_timeout_ms`](#duckdb_offload_wait_timeout_ms) | Yes | Yes | Yes | Both | Yes | Yes |
 | [`duckdb_query_lane`](#duckdb_query_lane) | Yes | Yes | Yes | Both | Yes | Yes |
@@ -334,7 +335,7 @@ Threads that run DuckDB calls (DuckDB never runs on connection threads). An offl
 | SET_VAR Hint Applies | No |
 | Persistable | Yes |
 | Type | String |
-| Default Value | empty |
+| Default Value | `/tmp/claude-1000/-opt-mysql-source-percona-server/ca39c1e1-8bf5-46b7-91c7-14cd9153fe6e/scratchpad/imp/files` |
 
 Directory where `duckdb_export` writes Parquet, CSV and JSON files and `duckdb_import` and `duckdb_history_import` read them (DWL#14). Empty (the default): no exports or imports. A relative path is resolved against the datadir. Must not be the datadir, contain it, or be inside it, and must be apart from the repository directory and the spill directory (DuckDB writes there). Not created by the server. Exports and imports also need the `FILE` privilege, as `SELECT ... INTO OUTFILE`. Read only: set it in the configuration file.
 
@@ -517,6 +518,22 @@ SUM and AVG of FLOAT / DOUBLE: DuckDB adds in parallel in no fixed order, so the
 | Maximum Value | 18446744073709551615 |
 
 Also try a query in DuckDB when MySQL's plan reads a loaded table of at least this many rows by a full scan, full index scan or non-unique index lookup, whatever its estimated cost. 0: only `secondary_engine_cost_threshold` decides.
+
+### `duckdb_offload_ungrouped_columns` {#duckdb_offload_ungrouped_columns}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-offload-ungrouped-columns=value` |
+| System Variable | `duckdb_offload_ungrouped_columns` |
+| Scope | Global, Session |
+| Dynamic | Yes |
+| SET_VAR Hint Applies | Yes |
+| Persistable | Yes |
+| Type | Enumeration |
+| Default Value | `REFUSE` |
+| Valid Values | `REFUSE`, `ANY_VALUE` |
+
+A column shown or sorted after GROUP BY without being grouped or aggregated, when `sql_mode` has no `ONLY_FULL_GROUP_BY`: MySQL takes the value of a row of the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest primary key of the column's table (its sort order too), which may not be InnoDB's: with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB's.
 
 ### `duckdb_offload_wait_applied` {#duckdb_offload_wait_applied}
 

@@ -3185,7 +3185,7 @@ notes); <strong>Not supported</strong> (the query runs on InnoDB); <strong>Not a
 <tr>
 <td>A column that depends on the GROUP BY columns, shown without an aggregate (<code>GROUP BY w_id</code> showing <code>w_ytd</code>)</td>
 <td>Supported</td>
-<td>Under <code>ONLY_FULL_GROUP_BY</code> (the default). Without that mode: refused (<code>ungrouped_column</code>).</td>
+<td>Under <code>ONLY_FULL_GROUP_BY</code> (the default). Without that mode MySQL also accepts columns that do not depend on the GROUP BY columns, and shows the value of a row its plan chooses: refused (<code>ungrouped_column</code>), or with <a href="../../reference/variables/#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a> <code>= ANY_VALUE</code> offloaded with the value of the row with the smallest primary key (maybe not InnoDB's; with ORDER BY on it and LIMIT, the rows returned can differ).</td>
 </tr>
 <tr>
 <td>A grouped string shown in a join; GROUP BY a string expression</td>

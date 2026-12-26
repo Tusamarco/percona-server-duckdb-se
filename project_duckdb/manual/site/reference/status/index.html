@@ -4157,12 +4157,12 @@
 <tbody>
 <tr>
 <td><a href="#duckdb_applied_file"><code>duckdb_applied_file</code></a></td>
-<td>Integer</td>
+<td>String</td>
 <td>Global</td>
 </tr>
 <tr>
 <td><a href="#duckdb_applied_gtid"><code>duckdb_applied_gtid</code></a></td>
-<td>Integer</td>
+<td>String</td>
 <td>Global</td>
 </tr>
 <tr>
@@ -4447,7 +4447,7 @@
 </tr>
 <tr>
 <td><a href="#duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code></a></td>
-<td>Integer</td>
+<td>String</td>
 <td>Global</td>
 </tr>
 <tr>
@@ -4554,10 +4554,10 @@
 </table>
 <h2 id="variables">Variables<a class="headerlink" href="#variables" title="Permanent link">&para;</a></h2>
 <h3 id="duckdb_applied_file"><code>duckdb_applied_file</code><a class="headerlink" href="#duckdb_applied_file" title="Permanent link">&para;</a></h3>
-<p>Type: Integer. Scope: Global.</p>
+<p>Type: String. Scope: Global.</p>
 <p>Binary log file of the applied position: DuckDB contains every change up to this file and <code>duckdb_applied_position</code>. Stored in DuckDB in the same transaction as the data, so it is exact after a crash.</p>
 <h3 id="duckdb_applied_gtid"><code>duckdb_applied_gtid</code><a class="headerlink" href="#duckdb_applied_gtid" title="Permanent link">&para;</a></h3>
-<p>Type: Integer. Scope: Global.</p>
+<p>Type: String. Scope: Global.</p>
 <p>GTID of the last transaction committed in DuckDB.</p>
 <h3 id="duckdb_applied_position"><code>duckdb_applied_position</code><a class="headerlink" href="#duckdb_applied_position" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
@@ -4728,7 +4728,7 @@
 <p>Type: Integer. Scope: Global.</p>
 <p>EXPLAIN of statements that would run in DuckDB.</p>
 <h3 id="duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code><a class="headerlink" href="#duckdb_offload_last_refusal" title="Permanent link">&para;</a></h3>
-<p>Type: Integer. Scope: Global.</p>
+<p>Type: String. Scope: Global.</p>
 <p>Reason of the last refusal, as a reason code and its explanation (see <a href="../refusals/">Refusal reasons</a>).</p>
 <h3 id="duckdb_offload_out_of_memory"><code>duckdb_offload_out_of_memory</code><a class="headerlink" href="#duckdb_offload_out_of_memory" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>

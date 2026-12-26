@@ -194,7 +194,7 @@ answers the query.
 | `bit_aggregate_argument:<function>`, `bit_aggregate_decimal_range` | BIT_AND / OR / XOR of DOUBLE, strings or special columns, or of DECIMAL beyond 18 integer digits. |
 | `unsupported_aggregate:<function>` | The aggregate is not translated (JSON_ARRAYAGG, JSON_OBJECTAGG ...). |
 | `aggregate_arguments`, `nested_aggregate`, `aggregate_of_outer_query` | An aggregate with several arguments, an aggregate inside an aggregate, or an aggregate of an outer query used in a subquery. |
-| `ungrouped_column:<column>` | A column shown without an aggregate and not in GROUP BY, without `ONLY_FULL_GROUP_BY` (MySQL shows any row's value). |
+| `ungrouped_column:<column>` | A column shown or sorted without an aggregate and not in GROUP BY, without `ONLY_FULL_GROUP_BY` (MySQL shows the value of a row its plan chooses), under [`duckdb_offload_ungrouped_columns`](variables.md#duckdb_offload_ungrouped_columns) `= REFUSE` (the default); with `ANY_VALUE`, a `_ci` or PAD SPACE string of a derived table (`(no key to choose the row)`). |
 | `group_concat_charset`, `group_concat_arguments`, `group_concat_distinct_argument` | GROUP_CONCAT with a result character set other than utf8mb4 / utf8mb3 / ascii, no fields, or DISTINCT on a special column. |
 | `group_concat_order` | Under `STRICT`: GROUP_CONCAT without ORDER BY over several tables. |
 | `group_concat_distinct_order` | GROUP_CONCAT(DISTINCT ...) with ORDER BY on other expressions. |

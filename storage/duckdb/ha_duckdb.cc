@@ -121,6 +121,10 @@ TYPELIB decimal_overflow_typelib = {3, "", decimal_overflow_names, nullptr};
 // duckdb_offload_float_aggregates (2026-11-18): SUM / AVG of FLOAT, DOUBLE.
 const char *float_aggregates_names[] = {"REFUSE", "APPROXIMATE", nullptr};
 TYPELIB float_aggregates_typelib = {2, "", float_aggregates_names, nullptr};
+// duckdb_offload_ungrouped_columns (DWL#9 follow-up, 2026-12-26): a column
+// neither grouped nor aggregated, without ONLY_FULL_GROUP_BY.
+const char *ungrouped_columns_names[] = {"REFUSE", "ANY_VALUE", nullptr};
+TYPELIB ungrouped_columns_typelib = {2, "", ungrouped_columns_names, nullptr};
 // duckdb_grouped_spelling (DWL#9, 2026-12-02): which spelling of values equal
 // under the collation a grouped string shows.
 const char *grouped_spelling_names[] = {"STRICT", "ANY", nullptr};
@@ -875,6 +879,20 @@ MYSQL_THDVAR_ENUM(offload_float_aggregates,
                   "SET_VAR hint.",
                   nullptr, nullptr, 1, &float_aggregates_typelib);
 
+MYSQL_THDVAR_ENUM(offload_ungrouped_columns,
+                  PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
+                  "A column shown or sorted after GROUP BY without being "
+                  "grouped or aggregated, when sql_mode has no "
+                  "ONLY_FULL_GROUP_BY: MySQL takes the value of a row of the "
+                  "group it chooses (its plan decides which). REFUSE "
+                  "(default): such queries run on InnoDB (under "
+                  "duckdb_history_scope=FULL they fail). ANY_VALUE: they run "
+                  "in DuckDB with the value of one row of the group, maybe "
+                  "not InnoDB's; with ORDER BY on that column and LIMIT, the "
+                  "rows returned can differ from InnoDB's. Also a SET_VAR "
+                  "hint.",
+                  nullptr, nullptr, 0, &ungrouped_columns_typelib);
+
 MYSQL_THDVAR_ULONGLONG(offload_min_rows,
                        PLUGIN_VAR_OPCMDARG | PLUGIN_VAR_HINTUPDATEABLE,
                        "Besides secondary_engine_cost_threshold, a query is "
@@ -1045,6 +1063,7 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(offload_wait_timeout_ms),
                                       MYSQL_SYSVAR(grouped_spelling),
                                       MYSQL_SYSVAR(offload_float_aggregates),
+                                      MYSQL_SYSVAR(offload_ungrouped_columns),
                                       MYSQL_SYSVAR(ddl_wait_refresh),
                                       MYSQL_SYSVAR(ddl_wait_refresh_timeout),
                                       MYSQL_SYSVAR(offload_min_rows),
@@ -1876,6 +1895,12 @@ FloatAggregates float_aggregates(THD *thd) {
   return thd != nullptr ? static_cast<FloatAggregates>(
                               THDVAR(thd, offload_float_aggregates))
                         : FloatAggregates::APPROXIMATE;
+}
+
+UngroupedColumns ungrouped_columns(THD *thd) {
+  return thd != nullptr ? static_cast<UngroupedColumns>(
+                              THDVAR(thd, offload_ungrouped_columns))
+                        : UngroupedColumns::REFUSE;
 }
 
 unsigned long long offload_min_rows(THD *thd) {

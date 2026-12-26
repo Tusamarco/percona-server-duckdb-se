@@ -1,0 +1,89 @@
+CREATE TABLE stats (order_id INT PRIMARY KEY, status VARCHAR(20)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE lookup (id INT PRIMARY KEY, order_id INT, product_id INT, qty INT,
+revenue DECIMAL(10,2), created DATETIME, note VARCHAR(20) COLLATE utf8mb4_0900_ai_ci)
+SECONDARY_ENGINE = duckdb;
+INSERT INTO stats VALUES (1, 'wc-completed'), (2, 'wc-completed'), (3, 'wc-trash'), (4, 'wc-processing');
+INSERT INTO lookup VALUES
+(1, 1, 10, 1, 5.00, '2025-03-01 10:00:00', 'b'),
+(2, 2, 10, 2, 9.00, '2025-01-01 10:00:00', 'A'),
+(3, 1, 20, 1, 3.00, '2025-02-01 10:00:00', 'a'),
+(4, 4, 20, 5, 7.50, '2025-06-01 10:00:00', 'Z'),
+(5, 2, 30, 1, 1.00, '2025-04-01 10:00:00', 'C'),
+(6, 3, 30, 9, 99.00, '2025-07-01 10:00:00', 'c'),
+(7, 4, 40, 1, NULL, NULL, NULL),
+(8, 1, 40, 2, 4.00, '2025-05-01 10:00:00', 'd');
+ALTER TABLE stats SECONDARY_LOAD;
+ALTER TABLE lookup SECONDARY_LOAD;
+SET @old_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = REPLACE(@@sql_mode, 'ONLY_FULL_GROUP_BY', '');
+# The variable: REFUSE by default, global and session, a SET_VAR hint
+SELECT @@GLOBAL.duckdb_offload_ungrouped_columns, @@SESSION.duckdb_offload_ungrouped_columns;
+@@GLOBAL.duckdb_offload_ungrouped_columns	@@SESSION.duckdb_offload_ungrouped_columns
+REFUSE	REFUSE
+SET SESSION duckdb_offload_ungrouped_columns = 'FIRST';
+ERROR 42000: Variable 'duckdb_offload_ungrouped_columns' can't be set to the value of 'FIRST'
+# REFUSE: the WooCommerce report (ORDER BY a column not grouped) runs on InnoDB
+# SELECT product_id, SUM(qty) AS items_sold, SUM(revenue) AS net_revenue, COUNT(DISTINCT (CASE WHEN revenue >= 0 THEN lookup.order_id END)) AS orders_count FROM lookup JOIN stats ON lookup.order_id = stats.order_id WHERE 1=1 AND (stats.status NOT IN ('wc-auto-draft', 'wc-trash', 'wc-pending')) AND lookup.created <= '2025-12-31 23:59:59' GROUP BY product_id ORDER BY lookup.created DESC LIMIT 0, 100
+SET SESSION use_secondary_engine = FORCED;
+SELECT product_id, SUM(qty) AS items_sold, SUM(revenue) AS net_revenue, COUNT(DISTINCT (CASE WHEN revenue >= 0 THEN lookup.order_id END)) AS orders_count FROM lookup JOIN stats ON lookup.order_id = stats.order_id WHERE 1=1 AND (stats.status NOT IN ('wc-auto-draft', 'wc-trash', 'wc-pending')) AND lookup.created <= '2025-12-31 23:59:59' GROUP BY product_id ORDER BY lookup.created DESC LIMIT 0, 100;
+Got one of the listed errors
+# ANY_VALUE: offloaded; each product sorted by the created of its row
+# with the smallest id among the rows kept (40: id 8, its id 7 has no
+# date; 30: id 5, id 6 is in the trash; 10: id 1; 20: id 3)
+SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
+SET SESSION use_secondary_engine = FORCED;
+SELECT product_id, SUM(qty) AS items_sold, SUM(revenue) AS net_revenue, COUNT(DISTINCT (CASE WHEN revenue >= 0 THEN lookup.order_id END)) AS orders_count FROM lookup JOIN stats ON lookup.order_id = stats.order_id WHERE 1=1 AND (stats.status NOT IN ('wc-auto-draft', 'wc-trash', 'wc-pending')) AND lookup.created <= '2025-12-31 23:59:59' GROUP BY product_id ORDER BY lookup.created DESC LIMIT 0, 100;
+product_id	items_sold	net_revenue	orders_count
+40	2	4.00	1
+30	1	1.00	1
+10	3	14.00	2
+20	6	10.50	2
+# the hint alone, the session at REFUSE
+SET SESSION duckdb_offload_ungrouped_columns = REFUSE;
+SELECT /*+ SET_VAR(duckdb_offload_ungrouped_columns = ANY_VALUE) */ product_id, created FROM lookup GROUP BY product_id ORDER BY product_id;
+product_id	created
+10	2025-03-01 10:00:00
+20	2025-02-01 10:00:00
+30	2025-04-01 10:00:00
+40	NULL
+SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
+# The row with the smallest key, NULL included (product 40: id 7)
+SELECT product_id, created, revenue, note FROM lookup GROUP BY product_id ORDER BY product_id;
+product_id	created	revenue	note
+10	2025-03-01 10:00:00	5.00	b
+20	2025-02-01 10:00:00	3.00	a
+30	2025-04-01 10:00:00	1.00	C
+40	NULL	NULL	NULL
+# A _ci string sorted by the value shown, under its collation:
+# 'a' (20), 'b' (10), 'C' (30); NULL (40) first
+SELECT product_id, note FROM lookup GROUP BY product_id ORDER BY note, product_id;
+product_id	note
+40	NULL
+20	a
+10	b
+30	C
+SELECT product_id, note FROM lookup GROUP BY product_id ORDER BY note DESC, product_id;
+product_id	note
+30	C
+10	b
+20	a
+40	NULL
+# The same group, values the same in every row: InnoDB's answer
+SET SESSION use_secondary_engine = ON;
+# SELECT order_id, status, COUNT(*) FROM stats GROUP BY order_id ORDER BY status, order_id
+# A derived table has no key to choose the row: a _ci string refused,
+# another type offloaded (the same value in every row of its group here)
+# SELECT d.product_id, d.note FROM (SELECT product_id, note FROM lookup WHERE id < 7 UNION ALL SELECT product_id, note FROM lookup WHERE id < 7) d GROUP BY d.product_id ORDER BY d.note
+SET SESSION use_secondary_engine = FORCED;
+SELECT d.product_id, d.note FROM (SELECT product_id, note FROM lookup WHERE id < 7 UNION ALL SELECT product_id, note FROM lookup WHERE id < 7) d GROUP BY d.product_id ORDER BY d.note;
+Got one of the listed errors
+# SELECT d.id, d.qty FROM (SELECT id, qty FROM lookup UNION ALL SELECT id, qty FROM lookup) d GROUP BY d.id ORDER BY d.id
+# With ONLY_FULL_GROUP_BY the variable changes nothing: MySQL refuses
+# the column itself
+SET SESSION sql_mode = @old_mode;
+SET SESSION use_secondary_engine = FORCED;
+SELECT product_id, created FROM lookup GROUP BY product_id;
+ERROR 42000: Expression #2 of SELECT list is not in GROUP BY clause and contains nonaggregated column 'test.lookup.created' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by
+SET SESSION use_secondary_engine = DEFAULT;
+SET SESSION duckdb_offload_ungrouped_columns = DEFAULT;
+DROP TABLE stats, lookup;

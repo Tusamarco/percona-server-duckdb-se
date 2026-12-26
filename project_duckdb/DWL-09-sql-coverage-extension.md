@@ -1380,3 +1380,14 @@ All four agreed by Marco on 2026-12-01.
   their refused reasons, DWL#20 aggregated refusal reasons).
 - Whether `_ci` LIKE can be exact in DuckDB, or stays refused for some
   collations.
+- Follow-up done 2026-12-26 (Marco, after a WooCommerce report:
+  `GROUP BY product_id ORDER BY date_created DESC LIMIT 100`, refused
+  `ungrouped_column`): `duckdb_offload_ungrouped_columns` = REFUSE
+  (default) | ANY_VALUE, global, session and SET_VAR. Without
+  `ONLY_FULL_GROUP_BY` MySQL shows the value of a row its plan chooses,
+  which we cannot reproduce; ANY_VALUE shows the row with the smallest
+  primary key of the column's table (`arg_min_null`, NULL included), for
+  the value and its sort weight alike, so a `_ci` string is never sorted
+  by a value from another row; a `_ci` string of a derived table (no key)
+  stays refused. Precedent: `duckdb_offload_float_aggregates`. MTR
+  `offload_ungrouped`.

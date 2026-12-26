@@ -2128,6 +2128,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_offload_ungrouped_columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_ungrouped_columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_offload_wait_applied" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3127,6 +3138,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_offload_ungrouped_columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_offload_ungrouped_columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_offload_wait_applied" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3533,6 +3555,15 @@
 </tr>
 <tr>
 <td><a href="#duckdb_offload_min_rows"><code>duckdb_offload_min_rows</code></a></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Both</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a href="#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a></td>
 <td>Yes</td>
 <td>Yes</td>
 <td>Yes</td>
@@ -4492,7 +4523,7 @@
 </tr>
 <tr>
 <td>Default Value</td>
-<td>empty</td>
+<td><code>/tmp/claude-1000/-opt-mysql-source-percona-server/ca39c1e1-8bf5-46b7-91c7-14cd9153fe6e/scratchpad/imp/files</code></td>
 </tr>
 </tbody>
 </table>
@@ -5041,6 +5072,54 @@
 </tbody>
 </table>
 <p>Also try a query in DuckDB when MySQL's plan reads a loaded table of at least this many rows by a full scan, full index scan or non-unique index lookup, whatever its estimated cost. 0: only <code>secondary_engine_cost_threshold</code> decides.</p>
+<h3 id="duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code><a class="headerlink" href="#duckdb_offload_ungrouped_columns" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command-Line Format</td>
+<td><code>--duckdb-offload-ungrouped-columns=value</code></td>
+</tr>
+<tr>
+<td>System Variable</td>
+<td><code>duckdb_offload_ungrouped_columns</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>Global, Session</td>
+</tr>
+<tr>
+<td>Dynamic</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>SET_VAR Hint Applies</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Persistable</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Type</td>
+<td>Enumeration</td>
+</tr>
+<tr>
+<td>Default Value</td>
+<td><code>REFUSE</code></td>
+</tr>
+<tr>
+<td>Valid Values</td>
+<td><code>REFUSE</code>, <code>ANY_VALUE</code></td>
+</tr>
+</tbody>
+</table>
+<p>A column shown or sorted after GROUP BY without being grouped or aggregated, when <code>sql_mode</code> has no <code>ONLY_FULL_GROUP_BY</code>: MySQL takes the value of a row of the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest primary key of the column's table (its sort order too), which may not be InnoDB's: with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB's.</p>
 <h3 id="duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code><a class="headerlink" href="#duckdb_offload_wait_applied" title="Permanent link">&para;</a></h3>
 <table>
 <thead>

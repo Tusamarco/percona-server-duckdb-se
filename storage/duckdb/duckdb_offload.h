@@ -76,6 +76,15 @@ unsigned long long offload_wait_timeout_ms(THD *thd);
 enum class FloatAggregates : unsigned long { REFUSE = 0, APPROXIMATE = 1 };
 FloatAggregates float_aggregates(THD *thd);
 
+/** duckdb_offload_ungrouped_columns (ha_duckdb.cc): a column neither grouped
+    nor aggregated after GROUP BY, without ONLY_FULL_GROUP_BY. MySQL shows
+    the value of a row of the group its plan meets first. REFUSE: InnoDB
+    answers. ANY_VALUE: DuckDB shows one row's value (the row with the
+    smallest primary key of the column's table, for the value and its sort
+    weight alike). */
+enum class UngroupedColumns : unsigned long { REFUSE = 0, ANY_VALUE = 1 };
+UngroupedColumns ungrouped_columns(THD *thd);
+
 /** duckdb_grouped_spelling (ha_duckdb.cc): a grouped string whose group
     holds spellings equal under the collation. STRICT: refused (InnoDB
     shows the first row it meets). ANY: any of them (DWL#9, 2026-12-02). */
