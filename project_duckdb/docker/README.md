@@ -9,7 +9,7 @@ plugin (`ha_duckdb.so`), built from this source tree.
 |---|---|
 | `Dockerfile` | Two stages: `build` compiles Percona Server with `-DWITH_DUCKDB=ON`; the runtime stage holds only the installed server, clients and plugin. |
 | `Dockerfile.dockerignore` | What is left out of the build context (`.git`, build files). |
-| `my.cnf` | Defaults, installed as `/etc/my.cnf`: fixed settings and every `duckdb_*` variable (30); includes `/etc/mysql/auto.d` (sizing) and `/etc/mysql/conf.d` (yours). |
+| `my.cnf` | Defaults, installed as `/etc/my.cnf`: fixed settings and 30 of the 40 `duckdb_*` variables (as of 2026-11-28; the later ones take their defaults); includes `/etc/mysql/auto.d` (sizing) and `/etc/mysql/conf.d` (yours). |
 | `docker-entrypoint.sh` | Every start: sizes InnoDB and DuckDB from the container's limits. First start: initializes the data directory, creates the accounts, runs `/docker-entrypoint-initdb.d`. Then starts mysqld. |
 
 Contents:
@@ -254,7 +254,7 @@ Three layers, read in this order (later values win):
 
 | File | Written by | Content |
 |---|---|---|
-| `/etc/my.cnf` | the image | fixed settings: paths, the binary log settings `SECONDARY_LOAD` requires, the fixed InnoDB settings below, every `duckdb_*` variable with its default |
+| `/etc/my.cnf` | the image | fixed settings: paths, the binary log settings `SECONDARY_LOAD` requires, the fixed InnoDB settings below, 30 of the 40 `duckdb_*` variables with their defaults (as of 2026-11-28; the later ones take their defaults) |
 | `/etc/mysql/auto.d/00-autotune.cnf` | the entry point, at every start | sizes computed from the container's memory and CPUs (below) |
 | `/etc/mysql/conf.d/*.cnf` | you (mounted) | anything you set here wins over both |
 

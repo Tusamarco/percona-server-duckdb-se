@@ -3,7 +3,7 @@
 Copyright (c) 2026-present, Marco Tusa.
 
 A step by step guide to the DuckDB secondary engine plugin of Percona
-Server 9.7 (beta, branch `duckdb-beta`, as on 2026-12-17): build it, start a server with it, create
+Server 9.7 (beta, branch `duckdb-beta`, as on 2026-12-26): build it, start a server with it, create
 tables with and without history, query them on InnoDB and on DuckDB, delete
 with and without archiving, archive whole partitions, then every variable,
 every status variable, how to debug, and what the plugin can and cannot do.
@@ -1538,6 +1538,17 @@ SET SESSION optimizer_trace = 'enabled=off';
 aggregates. Same location checks as `duckdb_data_path`; leftover spill
 files are removed at startup.
 
+**`duckdb_files_path`** (global, my.cnf only, default empty = no files).
+Where `duckdb_export` writes Parquet, CSV and JSON files and
+`duckdb_import` and `duckdb_history_import` read them. Apart from the
+datadir, the lake directory and the spill directory; the functions also
+need the `FILE` privilege (manual: Import and export).
+
+**`duckdb_restore_path`** (global, my.cnf only, default empty = no
+restores). Where `duckdb_history_restore` reads backup copies of the
+repository, for example a backup volume mounted read-only (manual: Backup
+and restore).
+
 **`duckdb_encryption`** (global, my.cnf only, default OFF). Not supported in
 this version: ON keeps the plugin from loading.
 
@@ -1665,6 +1676,15 @@ fail). SUM and AVG of integers and DECIMAL are always exact.
 SELECT /*+ SET_VAR(duckdb_offload_float_aggregates = REFUSE) */ sensor, AVG(value)
   FROM readings GROUP BY sensor ORDER BY sensor LIMIT 3;   -- InnoDB's digits
 ```
+
+**`duckdb_offload_ungrouped_columns`** (session, global or `SET_VAR` hint,
+default REFUSE). Without `ONLY_FULL_GROUP_BY` in `sql_mode`, MySQL accepts
+a column that is neither grouped nor aggregated and shows the value of a
+row its plan chooses. REFUSE: such queries run on InnoDB (under
+`duckdb_history_scope = FULL` they fail). ANY_VALUE: they run in DuckDB
+with the value of the row with the smallest primary key, which may not be
+InnoDB's (with ORDER BY on that column and LIMIT, the rows returned can
+differ).
 
 **`duckdb_history_scope`** (session, global, `SET_VAR` hint; default LIVE).
 LIVE or FULL (section 7). FULL needs `DUCKDB_HISTORY_READER` and the active
@@ -1884,7 +1904,7 @@ Common reasons:
 | `collation:<column> (...)` | An operation on a string whose collation DuckDB cannot reproduce exactly (e.g. LIKE on `_ci`). |
 | `grouped_string_value_in_join` | With `duckdb_grouped_spelling = STRICT`: a grouped `_ci` or PAD SPACE string shown in a join, or a grouped string expression (`GROUP BY CONCAT(name, '')`, also on one table), where a group of the result holds values equal under the collation but stored differently (`'a'` and `'a '`, `'A'` and `'a'`, `'Köln'` and `'Koln'`): InnoDB shows the first one it meets, which depends on its plan. Groups with one stored value are offloaded (checked in the query, 2026-11-22; expressions under `_ci` since DWL-09 2b). The name is kept for compatibility. |
 | `arithmetic_on_unsigned` | Unsigned arithmetic that could leave 0..2^64-1 (MySQL error 1690). |
-| `ungrouped_column:<name>` | A column neither grouped nor aggregated in a grouped query while `sql_mode` lacks `ONLY_FULL_GROUP_BY`: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. |
+| `ungrouped_column:<name>` | A column neither grouped nor aggregated in a grouped query while `sql_mode` lacks `ONLY_FULL_GROUP_BY`: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. Without it, `duckdb_offload_ungrouped_columns = ANY_VALUE` (session or `SET_VAR`) runs the query in DuckDB with the value of the row with the smallest primary key, which may not be InnoDB's. |
 | `column_type_in_function:<name>` | A TIME, ENUM, SET, YEAR or BIT column inside a function the plugin does not translate for that type. |
 | `applier_behind` | The copy is not yet current for this connection's last commit (5 s wait expired). |
 | `not_loaded:<table>` | That table has no copy. |
@@ -1914,6 +1934,14 @@ SHOW GLOBAL STATUS LIKE 'duckdb_apply_reader_state';
 -- ALTER TABLE <each named history table> SECONDARY_LOAD;   -- resync, history kept
 -- SET GLOBAL duckdb_apply_start_position = 'FIRST';
 ```
+
+- `error: ... is not in this server's gtid_executed` or `... is after the
+  end of ...`: the binary log is not the one the copies follow (after a
+  CLONE, `RESET BINARY LOGS AND GTIDS`, or InnoDB restored without its
+  copies). Restore the copies that belong to this InnoDB, or restart the
+  applier with `SET GLOBAL duckdb_apply_start_position = 'FIRST'` and
+  reload the classic copies (manual: Troubleshooting, "The binary log is
+  not the one the copies follow").
 
 ### 12.5 A copy is STALE
 
@@ -2080,6 +2108,12 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   replication or the applier.
 - Read your own writes; KILL QUERY and `max_execution_time` stop a DuckDB
   query.
+- Back up online with XtraBackup (`duckdb_backup_begin` /
+  `duckdb_backup_end`), provision a replica with CLONE, recover to a point
+  in time, restore one table's history (`duckdb_history_restore`), export
+  the copies to Parquet, CSV or JSON and import them (`duckdb_export`,
+  `duckdb_import`, `duckdb_history_import`); manual: Backup and restore,
+  Import and export.
 
 ### Cannot (in this version)
 
@@ -2097,8 +2131,9 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
   `innodb_native_foreign_keys = ON`, children of cascading foreign keys
   (with the default OFF every foreign key works).
 - `DROP PARTITION` / `TRUNCATE PARTITION` as archiving (purge first).
-- Update or delete archived rows (they are history); UPDATE / DELETE of a
-  history table under FULL scope.
+- UPDATE / DELETE statements on archived rows, or on a history table under
+  FULL scope: archived rows are changed only through
+  `duckdb_history_delete` / `duckdb_history_update`.
 - `binlog_encryption=ON`, `duckdb_encryption`, XA transactions on loaded
   tables.
 - Reclaim the space of dropped copies and old versions (later phase).

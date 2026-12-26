@@ -63,8 +63,10 @@ flowchart LR
 - **Crash-safe, and checked.** The server killed at every step of an
   applier batch, a load, a refresh after DDL or a history request restarts
   with a copy equal to InnoDB and an applied position that never goes back
-  (MTR `crash_*` tests). `SELECT duckdb_check_copy('db.table')` compares a
-  copy with InnoDB row by row.
+  (MTR `crash_*` tests). The applier refuses to resume in a binary log the
+  copies do not follow (after a CLONE, a reset of the binary logs, or InnoDB
+  restored without its copies). `SELECT duckdb_check_copy('db.table')`
+  compares a copy with InnoDB row by row.
 - **Apply throughput.** A committer thread commits a batch to DuckDB while
   the reader reads the next one; batches grow with the backlog; a rebuild
   after DDL runs on a refresh worker without stopping the other tables, and
@@ -72,6 +74,14 @@ flowchart LR
   COLUMN and others) are made in place. `DUCKDB_TABLES` shows the lag
   (`APPLY_LAG_SECONDS`) and the rows applied per table. The running applier
   keeps the binary logs it still needs from `PURGE BINARY LOGS`.
+- **Backup, restore and provisioning.** `duckdb_backup_begin()` and
+  `duckdb_backup_end()` around XtraBackup give an online backup of InnoDB
+  and its copies at the same point; CLONE and point-in-time recovery follow
+  documented procedures. `duckdb_history_restore` brings back one table's
+  archived rows from a backup. `duckdb_export`, `duckdb_import` and
+  `duckdb_history_import` move tables as batches of Parquet, CSV or JSON
+  files: live rows go back through InnoDB, archived rows into the history
+  copies, enough to provision a new server with its history.
 - **Replicas.** It works on a replica of a source that doesn't have the
   plugin, including the multi-threaded applier, restarts, tagged purges and
   `super_read_only`.
@@ -133,14 +143,15 @@ The function-by-function version of both paths is in the
 | Apply throughput and refresh after DDL (DWL-11): committer thread beside the reader, growing batches, rebuilds on a refresh worker, column changes in place, lag and rows applied per table, binary logs kept from PURGE | done (merged 2026-12-17) |
 | Storage: one native DuckDB file (`repository.duckdb`); DuckLake and CRoaring removed 2026-12-17. A DuckLake lake from before 2026-11-25 that was never migrated refuses the start and names the tag `duckdb-ducklake-migration`, which migrates it | done |
 | Resource governance ([DWL-12](/project_duckdb/DWL-12-resource-governance.md)): short and heavy query lanes, out of memory refused with a reason and retried by the applier, checkpoint threshold 256 MiB, batch byte cap 1 GiB, CPUs counted from the affinity and the cgroup quota | done (merged 2026-12-21) |
+| Backup, restore and provisioning ([DWL-14](/project_duckdb/DWL-14-backup-restore-provisioning.md)): XtraBackup quiesced and online, CLONE and point-in-time recovery procedures, restore of one table's history (local or replicated, with undo), export and import of batches in Parquet, CSV or JSON | done (merged 2026-12-26); next: a replica started from an export by GTID; mydumper and XtraBackup integration with their maintainers |
 | Reference manual: [tusamarco.github.io/percona-server-duckdb-se](https://tusamarco.github.io/percona-server-duckdb-se/) | done (2026-12-21) |
-| Storage space, backup, CI, target release; then history completion, types, security, observability, packaging, upgrades, operations guide, data layout and indexes, vector search (DWL-13 … DWL-25) | planned or proposed — [worklog index](/project_duckdb/worklog-index.md) |
+| Storage space, CI, target release; then history completion, types, security, observability, packaging, upgrades, operations guide, data layout and indexes, vector search (DWL-13 … DWL-25) | planned or proposed — [worklog index](/project_duckdb/worklog-index.md) |
 | JSON and spatial columns (loaded; the column itself, IS NULL and COUNT offloaded) | done |
 | DuckDB errors at the start of execution (out of memory, temporary disk full): the query runs on InnoDB | done |
 | Performance work against AliSQL and MariaDB: native DuckDB storage (`repository.duckdb`), correlated subqueries as LATERAL, NOT EXISTS / EXISTS inside OR as anti / semi joins, fewer casts, CHAR compared without rtrim | done (2026-11-25/26) — see [Performance](#performance) |
 | FULL scope guard (DWL-07) | done |
 | TPC-H, 22 queries (correctness check at scale factor 0.01) | **22 of 22 offloaded with identical results**, none wrong — [details](/project_duckdb/tpch/README.md); all 22 also run offloaded in HammerDB TPROC-H at scale factor 100 on a release build |
-| Tests | 86 MTR tests (one with a source and a replica), each offloaded query run with offload OFF and FORCED and the results compared; 51 unit tests |
+| Tests | 102 MTR tests (four with a source and a replica), each offloaded query run with offload OFF and FORCED and the results compared; 54 unit tests |
 
 Not yet supported (examples; such queries run on InnoDB):
 - UPPER / LOWER, CAST of strings, REGEXP, `<=>`, bit operators.
@@ -411,7 +422,7 @@ earlier measurements in [`project_duckdb/perf`](/project_duckdb/perf).
 | [Design](/project_duckdb/duckdb-secondary-engine-design.md) | Goals, architecture, decisions and risks |
 | [Reference manual](https://tusamarco.github.io/percona-server-duckdb-se/) | Installation, configuration, use, architecture piece by piece, variables, status, refusal codes, limitations ([source](/project_duckdb/manual)) |
 | [Tutorial](/project_duckdb/TUTORIAL.md) | A first session, step by step |
-| [Worklogs](/project_duckdb/worklog-index.md) | DWL-01 … DWL-08 (POC), DWL-09 … DWL-25 (beta, GA and beyond), the work item by item |
+| [Worklogs](/project_duckdb/worklog-index.md) | DWL-01 … DWL-08 (POC), DWL-09 … DWL-26 (beta, GA and beyond), the work item by item |
 | [Manual test plan](/project_duckdb/manual-test-plan.md) | Scenarios run by hand, with results |
 | [MTR suite](/storage/duckdb/mysql-test/duckdb) | Automated tests |
 | [TPC-H check](/project_duckdb/tpch/README.md) | Query-by-query status |

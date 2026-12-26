@@ -20,6 +20,8 @@ in every database as long as the plugin is loaded.
 | `duckdb_history_update(statement, force [, replicate])` | text | Sets constant values on the rows an `UPDATE` statement selects. |
 | `duckdb_history_undo(id)` | text | Undoes a request on this server, while its undo window is open. |
 | `duckdb_history_undo_purge(id)` | text | Makes a request with undo final at once. |
+| `duckdb_history_restore(table, file [, options])` | text | Adds archived rows of one table from a backup copy of the repository ([Backup and restore](../operations/backup.md#history-restore)). |
+| `duckdb_history_import(options)` | text | Adds archived rows from Parquet, CSV or JSON files ([Import and export](../operations/import-export.md#history-import)). |
 
 ```sql
 SELECT duckdb_history_count('DELETE FROM shop.orders_h WHERE created_at < ''2020-01-01''', FALSE);
@@ -166,6 +168,9 @@ SELECT duckdb_history_delete('DELETE FROM shop.orders_h WHERE created_at < ''202
   failed when its counts differ from the source's. A file it cannot read
   stops the applier: the restore must be applied everywhere, in binary log
   order.
+- **An import** (`duckdb_history_import` with `"replicate": true`) travels
+  the same way, one request per table: each server reads the batch from
+  its own `duckdb_files_path`, and a file it cannot read stops the applier.
 - Each server keeps its own undo and its own request ids. The `GTID` and
   `REQUEST_KEY` columns of `DUCKDB_HISTORY_REQUESTS` are the same on every
   server and link the records.
@@ -239,8 +244,9 @@ DuckDB reuses the space at its next checkpoint.
 
 ## The request log
 
-Every `duckdb_history_delete` and `duckdb_history_update` applied on this
-server is recorded in the lake (`lake.__mysql.history_requests`), in the
+Every history request applied on this server (`duckdb_history_delete`,
+`duckdb_history_update`, `duckdb_history_restore`, `duckdb_history_import`)
+is recorded in the lake (`lake.__mysql.history_requests`), in the
 same DuckDB transaction as the change, and shown by
 `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`:
 

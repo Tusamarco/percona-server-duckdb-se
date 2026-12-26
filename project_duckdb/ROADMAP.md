@@ -14,7 +14,7 @@ stage usable on its own.
    done            done               done           ◀ we are here         GA         beyond GA
 ```
 
-Status on 2026-12-21. "Done" refers to the `duckdb-beta` branch, where work
+Status on 2026-12-26. "Done" refers to the `duckdb-beta` branch, where work
 is integrated after its tests; since 2026-12-21 the main line `9.7-duckdb`
 is aligned with it (the proof of concept stays as the tag `duckdb-poc`).
 Each line below names the worklog (DWL) that holds the details, in
@@ -79,8 +79,13 @@ Ready for production trials: governed, measured, backed up.
   container sees them (DWL#12, 2026-12-21)
 - Storage space: the repository file managed over time, live and
   archived rows apart (DWL#13)
-- Backup, restore and replica provisioning; import of history from
-  Parquet, CSV and JSON, export to Parquet (DWL#14)
+- Done: backup, restore and provisioning (DWL#14, 2026-12-26): online
+  backup with XtraBackup, CLONE and point-in-time recovery procedures,
+  restore of one table's history from a backup, export and import of
+  tables in Parquet, CSV or JSON (live rows back through InnoDB, archived
+  rows into the history copies), a new server provisioned from an export.
+  Still to come: a replica started from an export by GTID, and the
+  mydumper and XtraBackup integrations with their maintainers
 - Runs on upstream MySQL 9.7 too, not only Percona Server (DWL#16)
 - Faster selective access: data clustered for the common filters
   (DWL#24)

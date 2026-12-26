@@ -1,6 +1,6 @@
 # DWL#14: Backup, restore and replica provisioning
 
-Affects: Percona Server 9.7 — Status: in progress (branch `duckdb-beta-dwl14`, design note agreed 2026-12-21; step 14a done 2026-12-22, 14b 2026-12-23, 14d procedure 2026-12-23; created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): 14a, 14b, 14c, 14d procedure, 14f, 14g-1 to 14g-3; 14e waits for the XtraBackup team; 14h on hold; manual test 53 step 15 not run; next: a `gtid_set` in the export manifest (branch `duckdb-beta-dwl14`, design note agreed 2026-12-21; created 2026-11-28) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -23,8 +23,16 @@ XtraBackup procedure; a replica built from a backup needs the history too
 
 Since step 14a (2026-12-22): a backup with XtraBackup while nothing
 commits, with `duckdb_backup_begin()`, and the restore recognized and
-checked at the first start (manual: Operations, Backup and restore). Next:
-the hot backup of a source (14b), CLONE (14d).
+checked at the first start (manual: Operations, Backup and restore).
+
+Since 2026-12-26 (merged into `duckdb-beta`): online backup with
+XtraBackup and the binary log segment (14b), point-in-time recovery
+(14c), a new replica with CLONE as a procedure around the two backup
+functions (14d), `duckdb_history_restore` of one table's history from a
+backup (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import`
+(14g; manual: Import and export). Next: a `gtid_set` in the export
+manifest, so a server provisioned from an export can replicate with
+`SOURCE_AUTO_POSITION = 1` (Open points).
 
 ## Requirements
 
@@ -86,8 +94,9 @@ the hot backup of a source (14b), CLONE (14d).
 - Pause point: the applier commits its batch and stops at a position;
   DuckDB checkpoints; the file is copied (or snapshotted); the applier
   resumes. The InnoDB backup must end after that position.
-- CLONE: the clone plugin copies only InnoDB; the repository file needs a
-  separate step or a clone extension (to investigate).
+- CLONE: the clone plugin calls the engines in no defined order (DuckDB
+  before InnoDB in the spike of 2026-12-23), so the 14b functions go around
+  CLONE INSTANCE and the copy is moved separately (14d).
 
 ## Low Level Design
 
@@ -119,7 +128,8 @@ Facts checked (2026-12-21):
   It does not know `repository.duckdb`. **To verify** (test, step 14a):
   whether it copies `duckdb_data/` as an unknown database directory, in
   which case the copy of a live file would be useless and must be
-  excluded.
+  excluded. (Answered: it does not copy it, see "As implemented: step
+  14a".)
 - CLONE calls every storage engine plugin that implements
   `handlerton::clone_interface` (`plugin/clone/src/clone_hton.cc`,
   `plugin_foreach` over `MYSQL_STORAGE_ENGINE_PLUGIN`); `duckdb` is one.
@@ -130,6 +140,8 @@ Facts checked (2026-12-21):
   taken today as a `RESET BINARY LOGS` (`BinlogReader::repoint`): a
   warning, positions of the old log cleared. A restore must be told
   apart from it, or a restored copy is reported (or treated) as behind.
+  (Since 2026-12-23 a binary log the copies do not follow stops the
+  applier, MTR `applier_foreign_binlog`; see "Result 14d".)
 
 #### Steps
 
@@ -452,7 +464,8 @@ bytes: header and a Previous_gtids event equal to the backup's GTID set);
   the cut marker exists, its position equals the applied position, and
   the applied position is not in the binary log (file not in the index, or
   after the end). It takes the newest binary log file that starts at the
-  cut: `binlog_starts_at()` compares Previous_gtids plus `gtid_purged`
+  cut: a helper (since 14b `binlog_gtids_before()` and `match_segment()`
+  in `duckdb_backup.cc`) compares Previous_gtids plus `gtid_purged`
   with the cut's set, as `Gtid_set`s. Then, in one DuckDB transaction under
   `apply_mutex`: the applied position becomes `<file>:0`, the marker is
   deleted, every `load_binlog_file` / `load_binlog_pos` is cleared; and the
@@ -632,15 +645,8 @@ Tests: MTR `backup_restore` (refusals, quiesced and online backup with a
 tagged purge, a segment that ends before X, a missing segment, DDL during
 the backup) and `backup_restore_debug` (X inside the segment; mysqld
 killed during the replay, resumed). By hand: manual test plan section 53
-(XtraBackup under a write load, sysbench-tpcc with history).
-
-Tests: MTR (debug build): begin, writes and a tagged purge, a simulated
-InnoDB backup point (the server's binary log cut at a GTID set by a
-restart from a saved data directory is not possible in MTR: to design,
-probably a debug point that makes `restore_position` take X from a
-variable), end, restore; short segment, missing segment, DDL refused at
-end, crash during the replay (debug point). By hand with XtraBackup under
-a write load (sysbench) with history tables, as section 53.
+(XtraBackup under a write load, sysbench-tpcc with history): steps 1-12
+run 2026-12-23, pass; step 15 (sysbench-tpcc) not run yet.
 
 ### Design note 14d: CLONE (2026-12-23, proposal)
 
@@ -872,10 +878,11 @@ Not done: an MTR test (needs two servers and a restart on the cloned
 directory, see Tests), a remote clone between two hosts, the procedure
 under sysbench-tpcc.
 
-#### To verify before relying on it
+#### To verify before relying on it (native flow, set aside after the spike)
 
 - The engine order in `hton_clone_copy` (InnoDB before us), with a test
-  that fails loudly if not (the restore error).
+  that fails loudly if not (the restore error). Answered by the spike of
+  2026-12-23: no defined order, DuckDB ran before InnoDB.
 - Whether a remote clone removes the recipient's old binary logs; the
   restore rule takes the oldest file whose starting set the segment
   reaches exactly, so an old file with another set is skipped, but we
@@ -885,7 +892,7 @@ under sysbench-tpcc.
 - Encryption of the clone connection covers our data (it goes through
   the same callbacks).
 
-#### Tests
+#### Tests (native flow, set aside after the spike)
 
 MTR has a clone suite (`mysql-test/suite/clone`): local clone of a server
 with a history table under writes, start of a second server on the
@@ -910,8 +917,14 @@ instances under the section 53 load.
   directory and reloads recover (documented). For history copies there is
   no recovery but the matching pair; a deliberate way out (for example
   accept the copy as it is, knowing it misses or repeats transactions, and
-  resync the live rows) is to decide with Marco (14b or 14c).
+  resync the live rows) is still open, to decide with Marco.
 
-- XtraBackup integration in XtraBackup itself or a plugin-side function
-  the tool calls.
-- CLONE support.
+- 14e: XtraBackup integration in XtraBackup itself (it calls the two
+  functions and copies the lake directory); waits for the XtraBackup team.
+- CLONE: done as the 14d procedure (2026-12-23); a native CLONE needs a
+  defined engine order or a call after InnoDB's copy, a server change.
+- Next step: a `gtid_set` in the `duckdb_export` manifest (the GTID set at
+  the applied position), so a server provisioned from an export can be a
+  replica with `SOURCE_AUTO_POSITION = 1`; today the manifest records only
+  the last applied GTID and the replica starts with file and position
+  (14g-3, hand test 58).

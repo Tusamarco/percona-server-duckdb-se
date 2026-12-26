@@ -79,7 +79,7 @@ To run only some tests, name them after the suite:
 ./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb guard history
 ```
 
-The suite has 91 tests. A full run takes about 55 minutes with a debug build
+The suite has 102 tests. A full run takes about 60 minutes with a debug build
 and `--parallel=2`. The suite's own `README.md`, in the same directory,
 describes the tests.
 

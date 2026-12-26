@@ -37,8 +37,10 @@ through replication. Then load the copy on the replica.
 Replicated DML, replicated DDL, large transactions, the multi-threaded
 replication applier, restarts and tagged purges all work on a replica.
 
-Not tested: a source that also runs the plugin, with copies loaded on both
-servers.
+A source that also runs the plugin, with copies on both servers, is
+covered by the MTR tests of replicated history requests, restores and
+imports (the `*_rpl` tests). A load on the source is then replicated and
+loads the copy on the replica too.
 
 ## Why loads need `sql_log_bin = 0`
 

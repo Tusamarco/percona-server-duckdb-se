@@ -1080,7 +1080,9 @@ collation and still be spelled differently in a group: it follows the
 grouped string rule (`grouped_value()`: one spelling per group, checked in
 the query, otherwise InnoDB answers; with `duckdb_grouped_spelling = ANY`,
 any spelling). Without `ONLY_FULL_GROUP_BY` MySQL
-shows some row's value: refused, `ungrouped_column:<name>`. MTR
+shows some row's value: refused, `ungrouped_column:<name>` (since
+2026-12-26 offloaded on request with `duckdb_offload_ungrouped_columns =
+ANY_VALUE`: see Follow-ups). MTR
 `offload_group_dependent` (TPC-C checks 8 and 9 as sysbench-tpcc runs
 them, dependence through a primary key and through an equality, select
 list / HAVING / ORDER BY, a `_ci` string with one and with two spellings,
@@ -1380,7 +1382,10 @@ All four agreed by Marco on 2026-12-01.
   their refused reasons, DWL#20 aggregated refusal reasons).
 - Whether `_ci` LIKE can be exact in DuckDB, or stays refused for some
   collations.
-- Follow-up done 2026-12-26 (Marco, after a WooCommerce report:
+
+## Follow-ups
+
+- Item 13, done 2026-12-26 (Marco, after a WooCommerce report:
   `GROUP BY product_id ORDER BY date_created DESC LIMIT 100`, refused
   `ungrouped_column`): `duckdb_offload_ungrouped_columns` = REFUSE
   (default) | ANY_VALUE, global, session and SET_VAR. Without

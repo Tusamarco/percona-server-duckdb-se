@@ -93,8 +93,9 @@ stages of a session that waits for the refresh; see
 
 ## DUCKDB_HISTORY_REQUESTS
 
-One row per `duckdb_history_delete` / `duckdb_history_update` applied on
-this server (see [Functions](functions.md#history-maintenance-functions)),
+One row per history request applied on this server: `duckdb_history_delete`,
+`duckdb_history_update`, `duckdb_history_restore` and
+`duckdb_history_import` (see [Functions](functions.md#history-maintenance-functions)),
 from `lake.__mysql.history_requests`, ordered by `ID`.
 
 ```sql
@@ -111,7 +112,7 @@ SELECT ID, KIND, TABLE_SCHEMA, TABLE_NAME, FORCE_LIVE, ROWS_CHANGED,
 | `TABLE_SCHEMA` | VARCHAR(64) | The schema of the table. |
 | `TABLE_NAME` | VARCHAR(64) | The table. |
 | `FORCE_LIVE` | VARCHAR(3) | `YES` when the request ran with `force` (live rows allowed). |
-| `ROWS_CHANGED` | BIGINT UNSIGNED | Rows deleted or updated. |
+| `ROWS_CHANGED` | BIGINT UNSIGNED | Rows deleted, updated, restored or imported. |
 | `LIVE_ROWS_CHANGED` | BIGINT UNSIGNED | Live rows changed with `force`: the copy became `DIVERGED`. |
 | `STATE` | VARCHAR(512) | See [Request states](#request-states). |
 | `REQUESTED_BY` | VARCHAR(288) | `user@host` of the caller. |

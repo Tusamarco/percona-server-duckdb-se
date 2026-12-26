@@ -402,9 +402,10 @@ SELECT ID, KIND, TABLE_SCHEMA, TABLE_NAME, FORCE_LIVE, ROWS_CHANGED,
   FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS ORDER BY ID;
 ```
 
-`INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS` has one row per
-`duckdb_history_delete` / `duckdb_history_update` applied on this server
-(see [History requests](../using/history-requests.md)), read from
+`INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS` has one row per history
+request applied on this server: `duckdb_history_delete`,
+`duckdb_history_update`, `duckdb_history_restore` and
+`duckdb_history_import` (see [History requests](../using/history-requests.md)), read from
 `lake.__mysql.history_requests`. Like `DUCKDB_TABLES`, it needs the
 `PROCESS` privilege.
 
@@ -412,10 +413,10 @@ SELECT ID, KIND, TABLE_SCHEMA, TABLE_NAME, FORCE_LIVE, ROWS_CHANGED,
 |---|---|
 | `ID` | The request id, this server's own. |
 | `MODE` | `local` or `replicated`. |
-| `KIND` | `DELETE` or `UPDATE`. |
+| `KIND` | `DELETE`, `UPDATE`, `RESTORE` or `IMPORT`. |
 | `TABLE_SCHEMA`, `TABLE_NAME` | The table. |
 | `FORCE_LIVE` | Whether `force` was given. |
-| `ROWS_CHANGED` | Rows changed. |
+| `ROWS_CHANGED` | Rows deleted, updated, restored or imported. |
 | `LIVE_ROWS_CHANGED` | Live rows changed with `force` (the copy became `DIVERGED`). |
 | `STATE` | `done`, `undone`, `final`, `final (purge)`, `final (DDL)`, ... |
 | `UNDO_MODE` | `table`, `skipped (session)`, `none`, `none (live rows)`. |
@@ -459,9 +460,12 @@ A="ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY)"
   "COPY (SELECT * FROM lake.shop.orders) TO '/backup/orders.parquet' (FORMAT parquet)"
 ```
 
-Export from a running server (to Parquet or CSV) and import of history from
-Parquet, CSV or JSON files are planned. Until then a copy is exported with
-mysqld stopped, as above.
+From a running server, [`duckdb_export`](import-export.md#export) writes
+the copies to Parquet, CSV or JSON files, and
+[`duckdb_history_import`](import-export.md#history-import) and
+[`duckdb_import`](import-export.md#live-import) read such files back (see
+[Import and export](import-export.md)). Reading the file directly, as
+above, is for a stopped server.
 
 What to know when reading the tables:
 

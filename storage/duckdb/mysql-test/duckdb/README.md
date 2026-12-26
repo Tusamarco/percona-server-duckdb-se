@@ -19,9 +19,8 @@ MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb
 `t/suite.opt` loads `ha_duckdb.so` from `<build>/plugin_output_directory`
 (`$MTR_BINDIR`, set by the build's `mtr` wrapper); `my.cnf` sets the binlog
 options the engine needs and a small DuckDB (512M, 2 threads). On a debug build
-the last full run (2026-12-17: 86 tests, `--parallel=2`) took about 55
-minutes of wall time (MTR: 6,328 s of test time over the two workers),
-mostly loads and DuckDB commits. On a busy machine a test can exceed MTR's
+the last full run (2026-12-26: 102 tests, `--parallel=2`) took about 60
+minutes of wall time, mostly loads and DuckDB commits. On a busy machine a test can exceed MTR's
 default 15-minute limit: add `--testcase-timeout=45`.
 
 ## Layout

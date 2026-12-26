@@ -74,8 +74,8 @@ operation.
 
 ## Replicas
 
-- Replicas are tested with a source without the plugin (see
-  [Replicas](../config/replicas.md)).
+- Replicas are tested with a source without the plugin, and with the
+  plugin on both servers (see [Replicas](../config/replicas.md)).
 - Loads, unloads and the grant of the history privilege need
   `sql_log_bin = 0` on the replica (server behavior).
 - With `super_read_only = ON`, the refresh after a replicated DDL works only
@@ -83,9 +83,10 @@ operation.
 
 ## Testing
 
-The MTR suite (`storage/duckdb/mysql-test/duckdb`, 91 tests) covers the
-features. Restarts with special options, replicas, semi-synchronous
-replication and performance are tested by hand.
+The MTR suite (`storage/duckdb/mysql-test/duckdb`, 102 tests) covers the
+features, replication from a source to a replica included (the `*_rpl`
+tests). Restarts with special options, semi-synchronous replication and
+performance are tested by hand.
 
 ## Upgrade note: CHAR values loaded with PAD_CHAR_TO_FULL_LENGTH
 

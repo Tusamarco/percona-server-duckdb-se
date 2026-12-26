@@ -6,6 +6,18 @@ Claude model.
 
 Copyright (c) 2026-present, Marco Tusa.
 
+> **Note (2026-12-26).** Since this draft the plugin has the two
+> functions the load side needs (DWL#14 14g, merged 2026-12-26):
+> `duckdb_export('{"dir", "tables", "format", "scope"}')` writes a batch
+> of files (Parquet, CSV or JSON, scope LIVE or FULL) with a
+> `manifest.json`, at one applied position, under `duckdb_files_path`;
+> `duckdb_history_import('{"dir", "tables", "mode", "archived_from",
+> "archived_to", "replicate"}')` reads such a batch and puts its archived
+> rows into the history copies. A1 (3.3) and the load (3.2) use them as
+> they are; the dump calls of 3.1 (`duckdb_dump_prepare`, `_snapshot`,
+> `_end`) and A2 are still a proposal. Manual: Import and export,
+> <https://tusamarco.github.io/percona-server-duckdb-se/operations/import-export/>.
+
 ## 1. Context
 
 DUCKDB_SE is a secondary engine plugin for Percona Server 9.7 that embeds
@@ -120,18 +132,32 @@ step 5.
 3. For each history table, myloader sends its archived rows (3.3) to
 
     ```sql
-    SELECT duckdb_history_import('db.orders', ...);
+    SELECT duckdb_history_import('{"dir": "<batch directory>", "tables": ["db.orders"]}');
     ```
 
     which adds them to the copy as archived rows, with their
-    `__archived_at`. Checks: the columns and types in the manifest equal
-    the table's (the rules of `adopt_history_from`: any difference refused
-    and reported column by column), the copy has no archived rows yet,
-    the row count and checksum match. Nothing goes through InnoDB.
+    `__archived_at`. The batch is a directory under `duckdb_files_path`
+    with a `manifest.json` and one file per table (as `duckdb_export`
+    writes it with scope FULL). Checks, before anything is written: every
+    value against its MySQL column (one value MySQL would round,
+    truncate, convert or refuse refuses the whole batch, the first 10 rows
+    per table in `SHOW WARNINGS`), a primary key and archive time twice in
+    a file, and each file's `rows` and `sha256` against the manifest. Rows
+    are matched on primary key and `__archived_at`: missing rows are
+    added, rows present with the same values left alone, rows that differ
+    reported (`"mode": "missing"`, the default) or replaced (`"mode":
+    "replace"`); `"archived_from"` / `"archived_to"` limit the archive
+    times; `duckdb_history_check_only` only counts; the request can be
+    undone within the table's `history_undo_days`. Live rows in the file
+    are counted, not imported. Nothing goes through InnoDB. Privileges:
+    `DUCKDB_HISTORY_ADMIN` and `FILE`.
 
-Replicas: archived rows imported this way are not in the binary log; a
-replica gets them by its own import (myloader run on it too) or from a
-backup of the restored source. (A replicated import is possible later.)
+Replicas: a local import is not in the binary log; a replica gets the rows
+by its own import (myloader run on it too), or the import runs with
+`"replicate": true`: each table becomes a request in the binary log, and
+every server's applier reads the same batch from its own
+`duckdb_files_path` and must find the source's counts (a server without
+the file stops its applier until the file is there).
 
 ### 3.3 Moving the rows: two ways, to choose with the maintainers
 
@@ -160,7 +186,7 @@ path for a local dump.
 
 | Side | Work |
 |---|---|
-| Plugin (DUCKDB_SE) | `duckdb_dump_prepare`, `duckdb_dump_snapshot`, `duckdb_dump_end`, the export (A1 and/or A2), `duckdb_history_import`, their checks, MTR tests; documented manual procedure without mydumper (the same calls by hand around a normal mydumper run) |
+| Plugin (DUCKDB_SE) | `duckdb_dump_prepare`, `duckdb_dump_snapshot`, `duckdb_dump_end`, the export at the snapshot (A1 builds on `duckdb_export`, A2 is new; `duckdb_history_import` exists since 2026-12-24), their checks, MTR tests; documented manual procedure without mydumper (the same calls by hand around a normal mydumper run) |
 | mydumper | `--duckdb`: the calls of 3.1 around its snapshot, fetch and store the archived rows of each history table, record them in its metadata |
 | myloader | `--duckdb`: after loading a table with a copy, `SECONDARY_LOAD`; for a history table, send the archived rows to `duckdb_history_import` |
 
@@ -199,7 +225,8 @@ DuckDB library and does what it wants with it:
 
 At load time myloader builds the same kind of file (or passes the dumped
 one), and the plugin attaches it read-only and imports it
-(`duckdb_history_import` with a file argument), with the checks of 3.2.
+(`duckdb_history_import` reads Parquet, CSV and JSON batches today; a
+DuckDB file as the batch format would be new), with the checks of 3.2.
 
 The steps around the snapshot (3.1) do not change: only the plugin can
 read the copy at exactly X. The file moves like A1 (server-side) or A2

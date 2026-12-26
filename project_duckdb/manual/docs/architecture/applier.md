@@ -148,8 +148,12 @@ the position of its last commit. Queries use it to read their own writes
     replication (AFTER_SYNC) a transaction therefore reaches DuckDB after
     the replica's acknowledgement.
 
-**At start.** When the reader starts, it takes the current end of the binary
-log as committed. At server startup this is exact: crash recovery has
+**At start.** At server startup the reader waits until the server is
+operating: `gtid_executed` is completed from the binary logs only after
+the binary log opens, and the check that the binary log is the one the
+copies follow ([Another binary log](#binary-log-retention-and-gaps)) needs
+the complete set. When the reader starts, it takes the current end of the
+binary log as committed. At server startup this is exact: crash recovery has
 committed every transaction in the binary log before. When the applier is
 started at runtime (`duckdb_enable` OFF then ON, or
 `duckdb_apply_start_position`), a transaction that is between its binary

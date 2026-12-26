@@ -114,7 +114,10 @@ The applied position is stored inside the file, in the same DuckDB
 transaction as the data, so a copy of the file and its position always
 match. After a restore, the applier resumes from that position; the binary
 logs from that position on must still exist (see
-[`binlog_expire_logs_seconds`](server.md#required-server-settings)).
+[`binlog_expire_logs_seconds`](server.md#required-server-settings)). This
+holds on the same server only: restored next to an InnoDB backup of
+another point, the applier refuses to start (see
+[Backup and restore](../operations/backup.md#file-copy)).
 
 !!! warning "History tables"
     For tables with `retain_history`, the lake holds the only copy of the
@@ -122,6 +125,7 @@ logs from that position on must still exist (see
     backup of a server with history tables
     ([Backup and restore](../operations/backup.md)).
 
-To read the copies with DuckDB itself while mysqld is stopped (for example
-to export them to Parquet), see
-[Troubleshooting](../operations/troubleshooting.md).
+To export the copies to Parquet, CSV or JSON while mysqld runs, see
+[Import and export](../operations/import-export.md); to read the file with
+DuckDB itself while mysqld is stopped, see
+[Troubleshooting](../operations/troubleshooting.md#reading-the-lake).

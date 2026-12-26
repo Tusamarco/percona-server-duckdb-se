@@ -20,6 +20,11 @@ checkpoints, but the file never shrinks. The size has not been measured
 under continuous changes (design document, "Production readiness": to
 measure). The lake size is not exposed.
 
+Measurements: the test plan `perf/DWL-13-space-test-plan.md` (tests A to
+E, every step written out), run on Marco's bench; results go to
+`perf/results-<date>-dwl13-space.txt` and are summarized under Results
+below.
+
 ## Requirements
 
 1. Measure: file size and free blocks over days of continuous updates and
@@ -66,6 +71,11 @@ open.
 ## Low Level Design
 
 To write when the work starts (design note for Marco's review first).
+
+### Results
+
+Test A run on Marco's bench (2026-12-23 to 12-26); results to be
+recorded.
 
 ## Test Plan
 
