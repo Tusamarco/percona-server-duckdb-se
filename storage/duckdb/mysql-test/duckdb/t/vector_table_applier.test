@@ -21,6 +21,21 @@
 # (VECTOR is not a supported type yet): refused with an error, nothing
 # half done.
 --source ../include/have_duckdb.inc
+# HNSW vector indexes are Percona Server's: MySQL has the VECTOR type but no
+# vector index (DWL#16), so the test does not apply there.
+--disable_query_log
+--error 0, ER_PARSE_ERROR
+CREATE TABLE vt_probe (id BIGINT UNSIGNED PRIMARY KEY, v VECTOR(4) NOT NULL, VECTOR KEY vk (v) TYPE hnsw (M = 16));
+let $no_hnsw = $mysql_errno;
+if (!$no_hnsw)
+{
+  DROP TABLE vt_probe;
+}
+--enable_query_log
+if ($no_hnsw)
+{
+  --skip Needs HNSW vector indexes (Percona Server)
+}
 CREATE TABLE vt (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(20), v VECTOR(4) NOT NULL,
   VECTOR KEY vk (v) TYPE hnsw (M = 16)) SECONDARY_ENGINE = duckdb;
 CREATE TABLE lt (id INT PRIMARY KEY, vec_id BIGINT UNSIGNED, note VARCHAR(20)) SECONDARY_ENGINE = duckdb;

@@ -113,12 +113,18 @@ plugin. No account has it until it is granted, root included (see
 ```sql
 GRANT DUCKDB_HISTORY_READER ON *.* TO 'analyst'@'%';
 SET SESSION duckdb_history_scope = FULL;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ ...;   -- per query
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ ...;   -- per query (Percona Server)
 ```
 
-Without the privilege, `SET` fails with error 1227, and the hint gives a
-warning and is ignored. The hint is the MySQL `SET_VAR` optimizer hint; see
+Without the privilege, `SET` fails with error 1227. With the hint the server
+would only warn and run the query on live rows: the plugin refuses the
+query instead, so a query never returns live rows when it asked for
+`FULL`. The hint is the MySQL `SET_VAR` optimizer hint; see
 [Optimizer hints](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html).
+It works on Percona Server only: MySQL does not let `SET_VAR` set plugin
+variables, and there the statement is refused instead of running on live
+rows; use `SET SESSION` ([SET_VAR on Percona Server and
+MySQL](queries.md#set_var-on-percona-server-and-mysql)).
 
 !!! warning "On a replica"
     The `GRANT` must run on the replica itself, with `SET sql_log_bin = 0`.

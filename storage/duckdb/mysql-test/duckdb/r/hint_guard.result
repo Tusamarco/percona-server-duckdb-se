@@ -1,0 +1,59 @@
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+SET SESSION duckdb_history_scope = LIVE;
+SELECT COUNT(*) FROM hh;
+COUNT(*)
+3
+# 1. A misspelled duckdb_ name: refused (both servers), any case
+SELECT /*+ SET_VAR(duckdb_histroy_scope = FULL) */ COUNT(*) FROM hh;
+ERROR HY000: SET_VAR names duckdb_histroy_scope, which is not a variable: the hint would be ignored and the statement would run with the session values
+# the refusal and the server's warning, and SHOW WARNINGS is not stopped
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3128	Unresolved name 'duckdb_histroy_scope' for SET_VAR hint
+Error	3877	SET_VAR names duckdb_histroy_scope, which is not a variable: the hint would be ignored and the statement would run with the session values
+PREPARE s FROM 'SELECT /*+ SET_VAR(DUCKDB_HISTROY_SCOPE = FULL) */ COUNT(*) FROM hh';
+ERROR HY000: SET_VAR names DUCKDB_HISTROY_SCOPE, which is not a variable: the hint would be ignored and the statement would run with the session values
+CREATE PROCEDURE hp() SELECT /*+ SET_VAR(duckdb_histroy_scope = FULL) */ COUNT(*) FROM hh;
+ERROR HY000: SET_VAR names duckdb_histroy_scope, which is not a variable: the hint would be ignored and the statement would run with the session values
+SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_NAME = 'hp';
+COUNT(*)
+0
+# 2. Other variables' hint warnings are the server's business
+SELECT /*+ SET_VAR(max_connections = 10) */ COUNT(*) FROM hh;
+COUNT(*)
+3
+Warnings:
+Warning	3637	Variable 'max_connections' cannot be set using SET_VAR hint.
+SELECT /*+ SET_VAR(no_such_variable = 1) */ COUNT(*) FROM hh;
+COUNT(*)
+3
+Warnings:
+Warning	3128	Unresolved name 'no_such_variable' for SET_VAR hint
+# 3. A real duckdb_ variable: applied (Percona Server) or refused (MySQL)
+# applied or refused, never ignored
+# 4. A hint the variable's check refuses: never ignored either
+CREATE USER hint_u@localhost;
+GRANT SELECT ON test.* TO hint_u@localhost;
+SET SESSION duckdb_history_scope = LIVE;
+SET SESSION duckdb_history_scope = FULL;
+ERROR 42000: Access denied; you need (at least one of) the DUCKDB_HISTORY_READER privilege(s) for this operation
+# refused: without the privilege the hint would read live rows
+# the same query without the hint reads live rows
+SELECT COUNT(*) FROM hh;
+COUNT(*)
+3
+# refused: a wrong value
+# the session value is unchanged, and SET SESSION works on both servers
+SELECT @@SESSION.duckdb_history_scope;
+@@SESSION.duckdb_history_scope
+LIVE
+SET SESSION duckdb_history_scope = FULL;
+SELECT COUNT(*) FROM hh;
+COUNT(*)
+5
+SET SESSION duckdb_history_scope = LIVE;
+SELECT COUNT(*) FROM hh;
+COUNT(*)
+3
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP USER hint_u@localhost;

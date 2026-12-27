@@ -80,10 +80,14 @@ let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.processlist WHE
 --eval SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = $h3_id
 --enable_warnings
 
---echo # a short query (SET_VAR hint) runs at once, past the waiting heavy one
+--echo # a short query (duckdb_query_lane = SHORT) runs at once, past the waiting heavy one
 --connection s1
 SET SESSION use_secondary_engine = FORCED;
-SELECT /*+ SET_VAR(duckdb_query_lane = SHORT) */ g, SUM(v) FROM ql GROUP BY g ORDER BY g;
+--let $session_var= duckdb_query_lane
+--let $session_value= SHORT
+--source ../include/session_var_set.inc
+SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g;
+--source ../include/session_var_restore.inc
 
 --echo # h1 ends: h3 takes its place in the heavy lane
 --connection default
@@ -157,10 +161,15 @@ SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
 SET GLOBAL duckdb_short_query_time = 500;
 
 --echo # duckdb_query_lane wins over the history
-SELECT /*+ SET_VAR(use_secondary_engine = FORCED) SET_VAR(duckdb_query_lane = HEAVY) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+--let $session_var= duckdb_query_lane
+--let $session_value= HEAVY
+--source ../include/session_var_set.inc
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+# the trace first: the restoring SET would replace it
 SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.lane')) AS lane,
        JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.reason')) AS reason
   FROM information_schema.OPTIMIZER_TRACE;
+--source ../include/session_var_restore.inc
 
 --echo # ON, first time seen: the InnoDB plan cost against duckdb_short_query_cost
 SET SESSION secondary_engine_cost_threshold = 0;

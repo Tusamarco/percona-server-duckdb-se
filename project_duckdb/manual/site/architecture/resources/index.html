@@ -2778,7 +2778,8 @@ place, in this order:</p>
    <a href="../../reference/variables/#duckdb_query_lane"><code>duckdb_query_lane</code></a> =
    <code>SHORT</code> or <code>HEAVY</code> decides. It is a session variable (its global value is
    the default of new sessions) and can be set for one statement with an
-   <a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>.
+   <a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>
+   on Percona Server (on MySQL with <code>SET SESSION</code>, <a href="../../using/queries/#set_var-on-percona-server-and-mysql">SET_VAR on Percona Server and MySQL</a>).
    No privilege is needed. The default, <code>AUTO</code>, goes on to the next rules.</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="cm">/*+ SET_VAR(duckdb_query_lane = SHORT) */</span><span class="w"> </span><span class="n">region</span><span class="p">,</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span>
 <span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">region</span><span class="p">;</span>

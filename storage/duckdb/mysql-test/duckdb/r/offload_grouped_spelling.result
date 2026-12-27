@@ -37,9 +37,9 @@ Got one of the listed errors
 # STRICT still offloads groups with a single spelling (Lyon)
 # SELECT c.name, COUNT(*) FROM city c JOIN visit v ON v.city_id = c.id WHERE c.id = 6 GROUP BY c.name
 SET SESSION duckdb_grouped_spelling = DEFAULT;
-# The SET_VAR hint
-# SELECT /*+ SET_VAR(duckdb_grouped_spelling = STRICT) */ CONCAT(name, '') AS n, COUNT(*) FROM city GROUP BY CONCAT(name, '') ORDER BY 2
+# STRICT for one statement (the session around it; the SET_VAR hint: hint_guard)
+# SELECT CONCAT(name, '') AS n, COUNT(*) FROM city GROUP BY CONCAT(name, '') ORDER BY 2
 SET SESSION use_secondary_engine = FORCED;
-SELECT /*+ SET_VAR(duckdb_grouped_spelling = STRICT) */ CONCAT(name, '') AS n, COUNT(*) FROM city GROUP BY CONCAT(name, '') ORDER BY 2;
+SELECT CONCAT(name, '') AS n, COUNT(*) FROM city GROUP BY CONCAT(name, '') ORDER BY 2;
 Got one of the listed errors
 DROP TABLE city, visit;

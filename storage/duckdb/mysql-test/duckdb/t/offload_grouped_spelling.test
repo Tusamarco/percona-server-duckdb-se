@@ -59,9 +59,13 @@ SET SESSION duckdb_grouped_spelling = STRICT;
 --source ../include/duckdb_compare.inc
 SET SESSION duckdb_grouped_spelling = DEFAULT;
 
---echo # The SET_VAR hint
---let $query= SELECT /*+ SET_VAR(duckdb_grouped_spelling = STRICT) */ CONCAT(name, '') AS n, COUNT(*) FROM city GROUP BY CONCAT(name, '') ORDER BY 2
+--echo # STRICT for one statement (the session around it; the SET_VAR hint: hint_guard)
+--let $query= SELECT CONCAT(name, '') AS n, COUNT(*) FROM city GROUP BY CONCAT(name, '') ORDER BY 2
+--let $session_var= duckdb_grouped_spelling
+--let $session_value= STRICT
+--source ../include/session_var_set.inc
 --source ../include/duckdb_refused.inc
+--source ../include/session_var_restore.inc
 
 DROP TABLE city, visit;
 --source ../include/cleanup.inc

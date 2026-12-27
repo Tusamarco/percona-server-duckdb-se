@@ -20,7 +20,9 @@ registered, the plugin does not load.
 
 Needed to set
 [`duckdb_history_scope`](variables.md#duckdb_history_scope) to `FULL`, at
-session or global level, or with a `SET_VAR` hint.
+session or global level, or with a `SET_VAR` hint (Percona Server; MySQL
+does not let `SET_VAR` set plugin variables, see [SET_VAR on Percona Server
+and MySQL](../using/queries.md#set_var-on-percona-server-and-mysql)).
 
 ```sql
 GRANT DUCKDB_HISTORY_READER ON *.* TO 'analyst'@'%';
@@ -29,8 +31,9 @@ SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ ...;   -- per query
 ```
 
 - Without the privilege `SET` fails with error 1227
-  (`ER_SPECIFIC_ACCESS_DENIED_ERROR`); the hint gives a warning and is
-  ignored.
+  (`ER_SPECIFIC_ACCESS_DENIED_ERROR`). The server would ignore the hint
+  with a warning and run the query on live rows; the guard refuses the
+  query instead (error 3877, "needs the DUCKDB_HISTORY_READER privilege").
 - A query that runs under FULL scope without the privilege (for example
   when the global value is FULL) is refused with
   `history_scope_full_without_privilege`.

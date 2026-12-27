@@ -16,7 +16,9 @@ also keeps the rows purged from InnoDB, marked with `__archived_at`.
 [`duckdb_history_scope`](../reference/variables.md#duckdb_history_scope)
 decides what a query sees in such a table. It exists at global and session
 level and can be set for one statement with the `SET_VAR`
-[optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html).
+[optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html)
+on Percona Server (on MySQL with `SET SESSION`: see below, "The guard's
+other duties").
 It affects only history tables; other tables behave as a classic secondary
 engine copy.
 
@@ -166,8 +168,10 @@ SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM orders_h;
 The privilege is checked twice:
 
 - when the variable is set (`SET SESSION`, `SET GLOBAL`): without it the
-  statement fails with error 1227; a `SET_VAR` hint gives a warning and is
-  ignored;
+  statement fails with error 1227. For a `SET_VAR` hint the server turns
+  that error into a warning and would run the statement on live rows; the
+  guard refuses it at its first table access (see "The guard's other
+  duties");
 - when a query is translated: a session can inherit `FULL` from the global
   value, so the generator refuses the query without the privilege
   (`history_scope_full_without_privilege`).
@@ -180,8 +184,30 @@ errant transaction. See [Replicas](../config/replicas.md) and
 
 ## The guard's other duties
 
-The same audit plugin carries three checks that are not about scope,
+The same audit plugin carries four checks that are not about scope,
 because they need the same server events:
+
+- **`SET_VAR` hints the server would ignore.** A `SET_VAR` hint on a
+  `duckdb_` variable either applies or the statement fails. MySQL never
+  lets `SET_VAR` set a plugin variable (Percona Server does): it ignores
+  the hint with warning 3637 (`ER_NOT_HINT_UPDATABLE_VARIABLE`) and runs
+  the statement with the session value, so `SET_VAR(duckdb_history_scope =
+  FULL)` would read live rows only. Both servers also ignore a misspelled
+  name (`ER_UNRESOLVED_HINT_NAME`). At the post-parse event, before the
+  statement runs, the guard looks for these warnings on a `duckdb_` name
+  among the parser's conditions of the current statement and refuses it,
+  pointing to `SET SESSION`. An error at that point also fails a `PREPARE`,
+  and a `CREATE PROCEDURE` whose body has such a hint. Only the current
+  statement's parser warnings count (the server marks them with
+  `DA_KEEP_PARSE_ERROR`): a warning kept from the previous statement for
+  `SHOW WARNINGS` does not. On Percona Server a hint that does reach the
+  variable can still be dropped when it is applied, at the start of
+  execution: the server turns the variable's check error into a warning,
+  for `duckdb_history_scope = FULL` without `DUCKDB_HISTORY_READER` or a
+  wrong value. At the statement's first table access, before anything is
+  read, the guard looks for those warnings (on a `duckdb_` variable or
+  naming the privilege) and refuses the statement too. See [SET_VAR on
+  Percona Server and MySQL](../using/queries.md#set_var-on-percona-server-and-mysql).
 
 - **Writes the binary log would not carry in full.** A copy follows the
   binary log only, so on a server with the binary log enabled a write to a

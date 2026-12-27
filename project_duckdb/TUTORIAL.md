@@ -418,6 +418,12 @@ SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ customer, SUM(amount)
 SHOW GLOBAL STATUS LIKE 'duckdb_offload_queries';
 ```
 
+A hint on a `duckdb_` variable works on Percona Server, which this
+tutorial uses. MySQL does not let `SET_VAR` set plugin variables: there
+the plugin refuses the statement (instead of letting the server ignore the
+hint), and `SET SESSION` is the way (manual, Queries, "SET_VAR on Percona
+Server and MySQL").
+
 For every new session, and after restarts (`SET PERSIST` writes
 `mysqld-auto.cnf`):
 
@@ -1140,7 +1146,7 @@ SELECT COUNT(*), MIN(read_at) FROM readings;                -- live + archived
 SELECT DATE(read_at) AS day, COUNT(*), AVG(value)
   FROM readings GROUP BY day ORDER BY day LIMIT 5;          -- history of January
 
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM readings;   -- per query
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM readings;   -- per query (Percona Server)
 SET SESSION duckdb_history_scope = LIVE;
 SHOW GLOBAL STATUS LIKE 'duckdb_apply_purge_transactions';
 SHOW GLOBAL STATUS LIKE 'duckdb_apply_archived_rows';

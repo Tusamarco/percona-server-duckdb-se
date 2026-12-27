@@ -2967,6 +2967,11 @@ committed that position in DuckDB:</p>
 <li>A connection's first offloaded query does not know the connection's
   earlier commits, so it waits for the end of the binary log at that moment
   and keeps that position until a commit of the connection moves it.</li>
+<li><a href="../../reference/functions/"><code>duckdb_import</code></a> writes its chunks through
+  an internal session, whose commits the callback does not record for the
+  caller; when the import ends (done or stopped), the caller's position
+  moves to the end of the binary log, so its next query waits for the
+  imported rows too.</li>
 <li>The wait lasts at most
   <a href="../../reference/variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a>
   (default 5000). On timeout the query is refused (<code>applier_behind</code>) and
@@ -3102,7 +3107,8 @@ than one row, 1317 for <code>KILL QUERY</code>, 3024 for <code>max_execution_tim
 DuckDB errors during execution are error 3877 with <code>DuckDB error: ...</code>.</p>
 <h2 id="results-mysql-and-duckdb-compute-differently">Results MySQL and DuckDB compute differently<a class="headerlink" href="#results-mysql-and-duckdb-compute-differently" title="Permanent link">&para;</a></h2>
 <p>Three behaviors have their own session variable, settable also with a
-<code>SET_VAR</code> <a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>.</p>
+<code>SET_VAR</code> <a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>
+on Percona Server (<a href="../../using/queries/#set_var-on-percona-server-and-mysql">SET_VAR on Percona Server and MySQL</a>).</p>
 <h3 id="decimal-results-above-38-digits">DECIMAL results above 38 digits<a class="headerlink" href="#decimal-results-above-38-digits" title="Permanent link">&para;</a></h3>
 <p>MySQL declares DECIMAL results up to 65 digits; DuckDB computes up to 38.
 The generator computes such results as <code>DECIMAL(38, scale)</code>, exact while the

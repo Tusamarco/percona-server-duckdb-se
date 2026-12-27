@@ -32,13 +32,13 @@ Got one of the listed errors
 # Exact numbers and MIN / MAX / COUNT of DOUBLE still run in DuckDB
 # SELECT g, SUM(d), AVG(d), MIN(f), MAX(r), COUNT(f) FROM fa GROUP BY g ORDER BY g
 # APPROXIMATE: they run in DuckDB (values where the order cannot matter)
-# SELECT /*+ SET_VAR(duckdb_offload_float_aggregates = APPROXIMATE) */ g, SUM(r), AVG(r) FROM fa WHERE id IN (1, 2, 6) GROUP BY g ORDER BY g
+# SELECT g, SUM(r), AVG(r) FROM fa WHERE id IN (1, 2, 6) GROUP BY g ORDER BY g
 SET SESSION duckdb_offload_float_aggregates = DEFAULT;
 # SELECT COUNT(*) FROM fa HAVING SUM(r) > 0
 # REFUSE per statement
-# SELECT /*+ SET_VAR(duckdb_offload_float_aggregates = REFUSE) */ AVG(f) FROM fa WHERE id IN (4, 5)
+# SELECT AVG(f) FROM fa WHERE id IN (4, 5)
 SET SESSION use_secondary_engine = FORCED;
-SELECT /*+ SET_VAR(duckdb_offload_float_aggregates = REFUSE) */ AVG(f) FROM fa WHERE id IN (4, 5);
+SELECT AVG(f) FROM fa WHERE id IN (4, 5);
 Got one of the listed errors
 SET SESSION duckdb_offload_float_aggregates = EXACT;
 ERROR 42000: Variable 'duckdb_offload_float_aggregates' can't be set to the value of 'EXACT'
@@ -57,7 +57,7 @@ SELECT @@duckdb_offload_wait_timeout_ms;
 5000
 SET SESSION duckdb_offload_wait_timeout_ms = 20000;
 INSERT INTO fa VALUES (7, 3, 7, 7, 7.00, 'g');
-SELECT /*+ SET_VAR(duckdb_offload_wait_timeout_ms = 30000) */ COUNT(*) FROM fa WHERE g = 3;
+SELECT COUNT(*) FROM fa WHERE g = 3;
 COUNT(*)
 1
 waited
@@ -74,7 +74,7 @@ SET SESSION use_secondary_engine = ON, secondary_engine_cost_threshold = 0;
 # SELECT /*+ SET_VAR(optimizer_switch = 'materialization=on') */ id FROM fa WHERE id IN (SELECT a FROM fb) ORDER BY id
 SET SESSION use_secondary_engine = ON;
 # refused (runs on InnoDB) with the hint
-SELECT /*+ SET_VAR(optimizer_switch = 'materialization=on') SET_VAR(duckdb_offload_float_aggregates = REFUSE) */ id, SUM(f) FROM fa WHERE id IN (SELECT a FROM fb) GROUP BY id ORDER BY id;
+SELECT /*+ SET_VAR(optimizer_switch = 'materialization=on') */ id, SUM(f) FROM fa WHERE id IN (SELECT a FROM fb) GROUP BY id ORDER BY id;
 id	SUM(f)
 1	1e16
 2	1

@@ -58,9 +58,14 @@ SET SESSION duckdb_offload_ungrouped_columns = 'FIRST';
 SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
 SET SESSION use_secondary_engine = FORCED;
 --eval $woo
---echo # the hint alone, the session at REFUSE
+--echo # ANY_VALUE for one statement, the session at REFUSE around it (the
+--echo # SET_VAR hint: hint_guard)
 SET SESSION duckdb_offload_ungrouped_columns = REFUSE;
---eval SELECT /*+ SET_VAR(duckdb_offload_ungrouped_columns = ANY_VALUE) */ product_id, created FROM lookup GROUP BY product_id ORDER BY product_id
+--let $session_var= duckdb_offload_ungrouped_columns
+--let $session_value= ANY_VALUE
+--source ../include/session_var_set.inc
+--eval SELECT product_id, created FROM lookup GROUP BY product_id ORDER BY product_id
+--source ../include/session_var_restore.inc
 SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
 
 --echo # The row with the smallest key, NULL included (product 40: id 7)

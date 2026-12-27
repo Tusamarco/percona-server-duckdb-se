@@ -29,8 +29,8 @@ GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
 --let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
 --mkdir $fdir
 SET SESSION time_zone = '+05:00';
---let $full= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id
---let $weights= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id
+--let $full= SELECT id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id
+--let $weights= SELECT id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id
 
 CREATE TABLE h (id INT PRIMARY KEY, amount DECIMAL(10,2), s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
   e ENUM('x', 'y', 'z'), st SET('a', 'b', 'c'), t TIME(3), ts TIMESTAMP(6) NULL, d DATETIME,
@@ -55,8 +55,10 @@ SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM h WHERE id IN (1, 3, 4);
 SET gtid_next = 'AUTOMATIC';
 --source ../include/wait_applier.inc
---eval $full
---eval $weights
+--let $full_query= $full
+--source ../include/full_scope.inc
+--let $full_query= $weights
+--source ../include/full_scope.inc
 --let $rbase= `SELECT COALESCE(MAX(ID), 0) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`
 SELECT duckdb_export('{"dir": "p", "tables": ["test.h"], "scope": "FULL"}') AS result;
 SELECT duckdb_export('{"dir": "c", "tables": ["test.h"], "scope": "FULL", "format": "csv"}') AS result;
@@ -74,22 +76,28 @@ SET SESSION duckdb_history_undo = OFF;
 --replace_regex /request [0-9]+/request <n>/
 SELECT duckdb_history_delete('DELETE FROM h WHERE id IN (1, 3, 4)', FALSE) AS result;
 SET SESSION duckdb_history_undo = ON;
---eval $full
+--let $full_query= $full
+--source ../include/full_scope.inc
 --replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
 SELECT duckdb_history_import('{"dir": "c"}') AS result;
---eval $full
---eval $weights
+--let $full_query= $full
+--source ../include/full_scope.inc
+--let $full_query= $weights
+--source ../include/full_scope.inc
 --echo # undo, then from JSON, then Parquet finds them present
 --let $iid= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'IMPORT'`
 --replace_regex /request [0-9]+/request <n>/
 --disable_query_log
 --eval SELECT duckdb_history_undo($iid) AS result
 --enable_query_log
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM h;
+--let $full_query= SELECT COUNT(*) FROM h
+--source ../include/full_scope.inc
 --replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
 SELECT duckdb_history_import('{"dir": "j"}') AS result;
---eval $full
---eval $weights
+--let $full_query= $full
+--source ../include/full_scope.inc
+--let $full_query= $weights
+--source ../include/full_scope.inc
 --replace_regex /request [0-9]+/request <n>/
 SELECT duckdb_history_import('{"dir": "p"}') AS result;
 
@@ -104,13 +112,15 @@ SHOW WARNINGS;
 SELECT duckdb_history_import('{"dir": "p", "mode": "replace"}') AS result;
 --replace_regex /archived at [0-9-]+ [0-9:.]+/archived at <time>/
 SHOW WARNINGS;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+--let $full_query= SELECT id, amount FROM h WHERE id = 3
+--source ../include/full_scope.inc
 --let $iid= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE KIND = 'IMPORT'`
 --replace_regex /request [0-9]+/request <n>/
 --disable_query_log
 --eval SELECT duckdb_history_undo($iid) AS result
 --enable_query_log
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+--let $full_query= SELECT id, amount FROM h WHERE id = 3
+--source ../include/full_scope.inc
 
 --echo # An archive time range: only the rows archived in it
 SET SESSION duckdb_history_undo = OFF;
@@ -133,7 +143,8 @@ EOF
 EOF
 --replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
 SELECT duckdb_history_import('{"dir": "hand"}') AS result;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, e + 0 AS en, st + 0 AS sn, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h WHERE id >= 30 ORDER BY id;
+--let $full_query= SELECT id, amount, s, e, st, e + 0 AS en, st + 0 AS sn, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h WHERE id >= 30 ORDER BY id
+--source ../include/full_scope.inc
 
 --echo # Values that cannot be imported exactly: nothing imported, reasons
 --mkdir $fdir/bad

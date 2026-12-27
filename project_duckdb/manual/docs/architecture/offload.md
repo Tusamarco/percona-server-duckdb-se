@@ -322,7 +322,8 @@ DuckDB errors during execution are error 3877 with `DuckDB error: ...`.
 ## Results MySQL and DuckDB compute differently
 
 Three behaviors have their own session variable, settable also with a
-`SET_VAR` [optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html).
+`SET_VAR` [optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html)
+on Percona Server ([SET_VAR on Percona Server and MySQL](../using/queries.md#set_var-on-percona-server-and-mysql)).
 
 ### DECIMAL results above 38 digits
 
