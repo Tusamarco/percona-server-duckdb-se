@@ -2164,6 +2164,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#provision-replica" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replicate from the exporting server
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2511,6 +2522,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#provision-replica" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replicate from the exporting server
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2601,7 +2623,8 @@ listed, read from their copies, into a new directory:</p>
 <span class="w">  </span><span class="nt">"duckdb_se_export"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"created"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-12-24T13:21:46Z"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"server_uuid"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"applied_position"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"file"</span><span class="p">:</span><span class="w"> </span><span class="s2">"binlog.000042"</span><span class="p">,</span><span class="w"> </span><span class="nt">"pos"</span><span class="p">:</span><span class="w"> </span><span class="mi">81930</span><span class="p">,</span><span class="w"> </span><span class="nt">"gtid"</span><span class="p">:</span><span class="w"> </span><span class="s2">"...:1-5310"</span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"applied_position"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"file"</span><span class="p">:</span><span class="w"> </span><span class="s2">"binlog.000042"</span><span class="p">,</span><span class="w"> </span><span class="nt">"pos"</span><span class="p">:</span><span class="w"> </span><span class="mi">81930</span><span class="p">,</span><span class="w"> </span><span class="nt">"gtid"</span><span class="p">:</span><span class="w"> </span><span class="s2">"...:5310"</span><span class="p">,</span>
+<span class="w">                       </span><span class="nt">"gtid_set"</span><span class="p">:</span><span class="w"> </span><span class="s2">"...:1-5310,...:duckdb_avoid_purge:1-12"</span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"parquet"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"scope"</span><span class="p">:</span><span class="w"> </span><span class="s2">"LIVE"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"timestamps"</span><span class="p">:</span><span class="w"> </span><span class="s2">"TIMESTAMP and __archived_at in UTC"</span><span class="p">,</span>
@@ -2612,7 +2635,12 @@ listed, read from their copies, into a new directory:</p>
 <span class="w">  </span><span class="p">]</span>
 <span class="p">}</span>
 </code></pre></div>
-<p><code>sha256</code> lets a reader check that a file is the one written. File names are
+<p><code>applied_position</code> is the point of the batch in the binary log of the
+server that exported it: <code>file</code> and <code>pos</code> as a binary log coordinate,
+<code>gtid</code> the last transaction applied to the copies, <code>gtid_set</code> every GTID
+before that point (the files hold what those transactions wrote; see
+<a href="#provision-replica">Replicate from the exporting server</a>).
+<code>sha256</code> lets a reader check that a file is the one written. File names are
 the table names, with characters other than letters, digits, <code>_</code>, <code>-</code> and
 <code>$</code> written as <code>%XX</code>.</p>
 <h3 id="values">Values<a class="headerlink" href="#values" title="Permanent link">&para;</a></h3>
@@ -2751,6 +2779,37 @@ of a FULL export, in that order:</p>
 into the copies of this server (with <code>"replicate": true</code>, of every server),
 the live rows into InnoDB and the binary log, and from there to the copies
 and the replicas.</p>
+<h3 id="provision-replica">Replicate from the exporting server<a class="headerlink" href="#provision-replica" title="Permanent link">&para;</a></h3>
+<p>After the imports, the new server can replicate from the server that
+exported the batch, from the batch's point on. With GTIDs (<code>gtid_mode = ON</code>
+on both), the manifest's <code>gtid_set</code> tells the new server what it holds:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">GLOBAL</span><span class="w"> </span><span class="n">gtid_purged</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'+&lt;applied_position.gtid_set of the manifest&gt;'</span><span class="p">;</span>
+<span class="n">CHANGE</span><span class="w"> </span><span class="n">REPLICATION</span><span class="w"> </span><span class="k">SOURCE</span><span class="w"> </span><span class="k">TO</span><span class="w"> </span><span class="n">SOURCE_HOST</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'&lt;exporting server&gt;'</span><span class="p">,</span><span class="w"> </span><span class="n">SOURCE_PORT</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3306</span><span class="p">,</span>
+<span class="w">  </span><span class="n">SOURCE_USER</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'&lt;replication user&gt;'</span><span class="p">,</span><span class="w"> </span><span class="n">SOURCE_PASSWORD</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'&lt;password&gt;'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">SOURCE_AUTO_POSITION</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<span class="k">START</span><span class="w"> </span><span class="n">REPLICA</span><span class="p">;</span>
+</code></pre></div>
+<p>Without auto position, the same point as a coordinate:
+<code>SOURCE_AUTO_POSITION = 0, SOURCE_LOG_FILE = '&lt;file&gt;', SOURCE_LOG_POS = &lt;pos&gt;</code>.</p>
+<ul>
+<li><strong>The source keeps its binary logs</strong> from that point until the replica
+  has read them: no <code>PURGE BINARY LOGS</code> past it, and a
+  <code>binlog_expire_logs_seconds</code> long enough for the copy and the imports.</li>
+<li><strong>Only the batch's tables are on the new server.</strong> A later transaction on
+  another table of the source stops replication on it, unless that table is
+  there too or filtered out (<code>CHANGE REPLICATION FILTER</code>).</li>
+<li><strong>The imports are the new server's own transactions.</strong> The <code>CREATE TABLE</code>
+  statements and the chunks of <code>duckdb_import</code> have GTIDs with the new
+  server's <code>server_uuid</code>, which the source does not have. Replication does
+  not mind, but for a failover or a GTID comparison they are errant
+  transactions. We make them known to the other servers with one empty
+  transaction per GTID on the source, which replication passes on:
+  <code>SET gtid_next = '&lt;uuid&gt;:&lt;n&gt;'; BEGIN; COMMIT;</code> for each, then
+  <code>SET gtid_next = 'AUTOMATIC'</code>.</li>
+<li><code>gtid_purged = '+...'</code> is refused when the set overlaps the new server's
+  <code>gtid_executed</code>: a new server, which never replicated from that source,
+  does not.</li>
+</ul>
 <h2 id="import-manifest">A batch written by hand<a class="headerlink" href="#import-manifest" title="Permanent link">&para;</a></h2>
 <p>A batch from another system needs only a manifest and the files, for both
 imports:</p>

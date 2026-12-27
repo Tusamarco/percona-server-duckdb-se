@@ -5559,7 +5559,8 @@ row its plan chooses. REFUSE: such queries run on InnoDB (under
 <code>duckdb_history_scope = FULL</code> they fail). ANY_VALUE: they run in DuckDB
 with the value of the row with the smallest primary key, which may not be
 InnoDB's (with ORDER BY on that column and LIMIT, the rows returned can
-differ).</p>
+differ). The same for a column beside aggregates in a query without
+GROUP BY.</p>
 <p><strong><code>duckdb_history_scope</code></strong> (session, global, <code>SET_VAR</code> hint; default LIVE).
 LIVE or FULL (section 7). FULL needs <code>DUCKDB_HISTORY_READER</code> and the active
 <code>duckdb_guard</code> plugin.</p>
@@ -6035,7 +6036,7 @@ loading).</p>
 </tr>
 <tr>
 <td><code>ungrouped_column:&lt;name&gt;</code></td>
-<td>A column neither grouped nor aggregated in a grouped query while <code>sql_mode</code> lacks <code>ONLY_FULL_GROUP_BY</code>: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. Without it, <code>duckdb_offload_ungrouped_columns = ANY_VALUE</code> (session or <code>SET_VAR</code>) runs the query in DuckDB with the value of the row with the smallest primary key, which may not be InnoDB's.</td>
+<td>A column neither grouped nor aggregated in a grouped query (or beside aggregates without GROUP BY) while <code>sql_mode</code> lacks <code>ONLY_FULL_GROUP_BY</code>: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. Without it, <code>duckdb_offload_ungrouped_columns = ANY_VALUE</code> (session or <code>SET_VAR</code>) runs the query in DuckDB with the value of the row with the smallest primary key, which may not be InnoDB's.</td>
 </tr>
 <tr>
 <td><code>column_type_in_function:&lt;name&gt;</code></td>
