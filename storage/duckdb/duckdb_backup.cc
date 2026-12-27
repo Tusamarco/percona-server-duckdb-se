@@ -882,6 +882,74 @@ bool binlog_gtids_before(const std::string &path, std::string *set,
   return false;
 }
 
+bool gtids_at_position(const BinlogPos &at, const std::string &last,
+                       std::string *set, std::string *err) {
+  set->clear();
+  if (at.empty()) return false;  // nothing applied yet
+  const std::string path = binlog_full_path(at.file);
+  std::string before;
+  if (binlog_gtids_before(path, &before, err)) return true;
+  Tsid_map map(nullptr);
+  Gtid_set gtids(&map);
+  if (gtids.add_gtid_text(before.c_str()) != RETURN_STATUS_OK) {
+    *err = "cannot read the GTID set '" + before + "'";
+    return true;
+  }
+  // The applied position is the end of the last transaction applied: every
+  // transaction that starts before it is in the copies.
+  if (at.pos > 0 &&
+      walk_events(
+          path, 0,
+          [&](const unsigned char *data, unsigned long long pos,
+              const bev::Format_description_event &fde, bool *done,
+              std::string *e) {
+            if (pos >= at.pos) {
+              *done = true;
+              return false;
+            }
+            const auto type = data[EVENT_TYPE_OFFSET];
+            if (type != bev::GTID_LOG_EVENT &&
+                type != bev::GTID_TAGGED_LOG_EVENT)
+              return false;
+            bev::Gtid_event ev(reinterpret_cast<const char *>(data), &fde);
+            if (!ev.header()->get_is_valid()) {
+              *e = "invalid GTID event in " + at.file;
+              return true;
+            }
+            const rpl_sidno sidno = map.add_tsid(ev.get_tsid());
+            if (sidno <= 0 || gtids.ensure_sidno(sidno) != RETURN_STATUS_OK) {
+              *e = "out of memory reading GTIDs";
+              return true;
+            }
+            gtids._add_gtid(sidno, ev.get_gno());
+            return false;
+          },
+          err))
+    return true;
+  if (!last.empty()) {
+    Gtid_set one(&map);
+    if (one.add_gtid_text(last.c_str()) != RETURN_STATUS_OK) {
+      *err = "cannot read the GTID '" + last + "'";
+      return true;
+    }
+    if (!one.is_subset(&gtids)) {
+      *err = "the last transaction applied, " + last +
+             ", is not before the applied position " + at.file + ":" +
+             std::to_string(at.pos) +
+             " in this server's binary log (not the binary log the copies "
+             "follow)";
+      return true;
+    }
+  }
+  char *text = nullptr;
+  gtids.to_string(&text);
+  std::string s = text != nullptr ? text : "";
+  my_free(text);
+  s.erase(std::remove(s.begin(), s.end(), '\n'), s.end());
+  *set = s;
+  return false;
+}
+
 bool match_segment(const std::string &dir, const SegmentManifest &manifest,
                    const std::string &x, const BinlogPos &from, bool *matched,
                    BinlogPos *stop, std::string *why, std::string *err) {

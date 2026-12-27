@@ -3013,7 +3013,9 @@ file per table and a <code>manifest.json</code>. Guide:
 to reach the binary log end (at most
 <a href="../variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a>),
 then reads every table in one DuckDB transaction begun while no batch
-commits. The manifest records that applied position, and per table the
+commits. The manifest records that applied position (binary log file,
+position, and <code>gtid_set</code>, the GTIDs of every transaction before it), and per
+table the
 file, scope, rows, SHA-256 and columns with their MySQL types. Rows pending
 an undoable history delete are not written. Each file is read back after
 writing: the rows it holds must be the rows written. On an error the

@@ -1,6 +1,6 @@
 # DWL#14: Backup, restore and replica provisioning
 
-Affects: Percona Server 9.7 — Status: Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): 14a, 14b, 14c, 14d procedure, 14f, 14g-1 to 14g-3; 14e waits for the XtraBackup team; 14h on hold; manual test 53 step 15 not run; next: a `gtid_set` in the export manifest (branch `duckdb-beta-dwl14`, design note agreed 2026-12-21; created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): 14a, 14b, 14c, 14d procedure, 14f, 14g-1 to 14g-3; 14e waits for the XtraBackup team; 14h on hold; manual test 53 step 15 not run; `gtid_set` in the export manifest done 2026-12-26 (branch `duckdb-beta-dwl14X`): a server provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1` (MTR `export`, `export_gtid_debug`, hand test 58g) ( design note agreed 2026-12-21; created 2026-11-28) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -30,9 +30,10 @@ XtraBackup and the binary log segment (14b), point-in-time recovery
 (14c), a new replica with CLONE as a procedure around the two backup
 functions (14d), `duckdb_history_restore` of one table's history from a
 backup (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import`
-(14g; manual: Import and export). Next: a `gtid_set` in the export
-manifest, so a server provisioned from an export can replicate with
-`SOURCE_AUTO_POSITION = 1` (Open points).
+(14g; manual: Import and export). Since 2026-12-26 the export manifest
+records `gtid_set`, the GTIDs before its applied position: a server
+provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1`
+(As implemented, gtid_set).
 
 ## Requirements
 
@@ -902,6 +903,45 @@ between two servers of one MTR run (as the `remote_*` tests do), with a
 kill during the apply. By hand: CLONE INSTANCE between two throwaway
 instances under the section 53 load.
 
+### As implemented: gtid_set in the export manifest (2026-12-26)
+
+Proposed after hand test 58 and agreed with Marco (point 1 of its
+review), on branch `duckdb-beta-dwl14X`. The manifest's
+`applied_position` gets `gtid_set`: the GTIDs of every transaction before
+the applied position, so that a server provisioned from the batch sets
+`gtid_purged` to it and replicates with `SOURCE_AUTO_POSITION = 1` (until
+now the replica started from `file` and `pos`).
+
+- `gtids_at_position()` (`duckdb_backup.cc`): `binlog_gtids_before()` of
+  the applied file (its Previous_gtids plus `gtid_purged`, as the restore
+  of 14a uses) plus the GTID events of that file that start before the
+  applied position (`walk_events()`). The last applied GTID must be in the
+  set, else the export is refused (the position is not in this binary
+  log). One line, without the newlines of `gtid_executed`.
+- `duckdb_export` computes it after the files are written, outside the
+  apply mutex: reading the applied file up to the position takes time.
+  The applier keeps the binary logs from its own position on; if it has
+  moved past the file and a PURGE removed it meanwhile, the export is
+  refused ("cannot compute the GTID set") and can be run again.
+- The export waits for the applier to reach the binary log end, so the
+  set is usually `gtid_executed`; under writes it is the set at the
+  snapshot, and the files hold exactly those transactions.
+- Errant transactions: the new server's own `CREATE TABLE` and import
+  chunks have its `server_uuid`; documented with the cure (one empty
+  transaction per GTID on the source).
+
+Tests: MTR `export` (after a FLUSH BINARY LOGS, with the applier idle the
+set equals `gtid_executed`, tagged GTIDs included), `export_gtid_debug`
+(DEBUG_SYNC `duckdb_export_before_snapshot` plus `duckdb_hold_committer`:
+a transaction committed after the wait and held before its DuckDB commit
+is neither in the file nor in the set, which equals `gtid_executed` before
+it; the next export holds every GTID). Hand test 58g (2026-12-26): a FULL
+export under a write load, history and live import on a new server, then
+`gtid_purged = '+<set>'` and auto position: replication without errors,
+both servers equal row for row, and after 49 empty transactions on the
+source for the new server's GTIDs the same `gtid_executed` on both.
+Manual: Import and export, "Replicate from the exporting server".
+
 ## Test Plan
 
 - Backup during write load and offloaded queries, restore on another
@@ -923,8 +963,5 @@ instances under the section 53 load.
   functions and copies the lake directory); waits for the XtraBackup team.
 - CLONE: done as the 14d procedure (2026-12-23); a native CLONE needs a
   defined engine order or a call after InnoDB's copy, a server change.
-- Next step: a `gtid_set` in the `duckdb_export` manifest (the GTID set at
-  the applied position), so a server provisioned from an export can be a
-  replica with `SOURCE_AUTO_POSITION = 1`; today the manifest records only
-  the last applied GTID and the replica starts with file and position
-  (14g-3, hand test 58).
+- Done 2026-12-26: `gtid_set` in the `duckdb_export` manifest (As
+  implemented, gtid_set).

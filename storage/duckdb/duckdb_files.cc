@@ -41,11 +41,13 @@
 #include "sql/auth/auth_common.h"  // check_table_access
 #include "sql/auth/sql_security_ctx.h"
 #include "sql/binlog.h"  // mysql_bin_log
+#include "sql/debug_sync.h"  // DEBUG_SYNC (MTR)
 #include "sql/derror.h"  // ER_THD
 #include "sql/mysqld.h"  // opt_bin_log, server_uuid
 #include "sql/sql_class.h"
 #include "sql/table.h"  // Table_ref
 #include "storage/duckdb/duckdb_applier.h"  // read_applied_position
+#include "storage/duckdb/duckdb_backup.h"   // gtids_at_position
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_live_import.h"
 #include "storage/duckdb/duckdb_log.h"
@@ -535,6 +537,9 @@ bool run_export(THD *thd, const std::string &spec, std::string *text,
     }
   } dir_guard{dir, keep_dir};
 
+  // MTR: a transaction can commit after the wait above and before the
+  // snapshot; the export is then at a position before the binary log end.
+  DEBUG_SYNC(thd, "duckdb_export_before_snapshot");
   std::string applied_file, applied_gtid;
   unsigned long long applied_pos = 0;
   bool began = false;
@@ -673,6 +678,15 @@ bool run_export(THD *thd, const std::string &spec, std::string *text,
   for (ExportTable &t : tables)
     if (file_sha256((dir / t.file).string(), &t.sha256, err)) return true;
 
+  // The GTIDs in the files: a server provisioned from them sets gtid_purged
+  // to this set and replicates from this server with SOURCE_AUTO_POSITION.
+  std::string gtid_set;
+  if (gtids_at_position(BinlogPos{applied_file, applied_pos}, applied_gtid,
+                        &gtid_set, err)) {
+    *err = "cannot compute the GTID set of the applied position: " + *err;
+    return true;
+  }
+
   // The manifest: what the directory holds, for an import or another tool.
   char when[32];
   const std::time_t now = std::time(nullptr);
@@ -687,6 +701,8 @@ bool run_export(THD *thd, const std::string &spec, std::string *text,
                   json_string(applied_file) +
                   ", \"pos\": " + std::to_string(applied_pos) +
                   ", \"gtid\": " + json_string(applied_gtid) +
+                  ",\n                       \"gtid_set\": " +
+                  json_string(gtid_set) +
                   "},\n  \"format\": " + json_string(format) +
                   ",\n  \"scope\": " + json_string(scope) + ",\n";
   if (format == "csv")

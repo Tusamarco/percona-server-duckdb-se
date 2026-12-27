@@ -1396,3 +1396,14 @@ All four agreed by Marco on 2026-12-01.
   by a value from another row; a `_ci` string of a derived table (no key)
   stays refused. Precedent: `duckdb_offload_float_aggregates`. MTR
   `offload_ungrouped`.
+- Bug fixed 2026-12-27 (Marco, a second WooCommerce report: SUMs without
+  GROUP BY beside `COALESCE(coupons_count, 0)`, a column of a LEFT JOIN
+  derived table): a block with aggregates and no GROUP BY is one group,
+  but the rule above ran only after an explicit GROUP BY, so the column
+  reached DuckDB's binder ("must appear in the GROUP BY clause"), with
+  DuckDB's text as the refusal. The block is now treated as grouped
+  (`Query_block::is_implicitly_grouped()`): refused `ungrouped_column`, or
+  offloaded with ANY_VALUE. With it, a column of a derived table (no key)
+  shows `first()`, the first row DuckDB meets, NULL included: `any_value()`
+  skips NULLs, a value MySQL could not show when the rows met first hold
+  NULL (a LEFT JOIN without a match). MTR `offload_ungrouped`.

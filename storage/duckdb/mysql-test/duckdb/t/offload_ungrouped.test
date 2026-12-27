@@ -18,7 +18,9 @@
 # of a row of the group MySQL chooses. REFUSE (default): InnoDB answers.
 # ANY_VALUE: DuckDB shows the row with the smallest primary key of the
 # column's table, for the value and its sort weight alike (a _ci string is
-# sorted by the value it shows).
+# sorted by the value it shows). The same for an implicitly grouped block
+# (aggregates without GROUP BY); a derived table, which has no key, shows the
+# first row DuckDB meets, NULL included.
 --source ../include/have_duckdb.inc
 CREATE TABLE stats (order_id INT PRIMARY KEY, status VARCHAR(20)) SECONDARY_ENGINE = duckdb;
 CREATE TABLE lookup (id INT PRIMARY KEY, order_id INT, product_id INT, qty INT,
@@ -81,12 +83,35 @@ SET SESSION use_secondary_engine = ON;
 --let $query= SELECT d.id, d.qty FROM (SELECT id, qty FROM lookup UNION ALL SELECT id, qty FROM lookup) d GROUP BY d.id ORDER BY d.id
 --source ../include/duckdb_compare.inc
 
+--echo # Implicit grouping (aggregates without GROUP BY: one group), the same
+--echo # rules (WooCommerce, 2026-12-27: COALESCE(coupons_count, 0) beside SUMs
+--echo # reached DuckDB's binder)
+--let $woo2= SELECT SUM(CASE WHEN stats.status = 'wc-completed' THEN 1 ELSE 0 END) AS completed, COALESCE(SUM(c.qty), 0) AS qty, COALESCE(c.products, 0) AS products FROM stats LEFT JOIN (SELECT order_id, SUM(qty) AS qty, COUNT(DISTINCT product_id) AS products FROM lookup WHERE order_id <> 4 GROUP BY order_id) c ON c.order_id = stats.order_id WHERE stats.status NOT IN ('wc-pending')
+SET SESSION duckdb_offload_ungrouped_columns = REFUSE;
+--let $query= $woo2
+--source ../include/duckdb_refused.inc
+SELECT VARIABLE_VALUE AS reason FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_last_refusal';
+SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
+SET SESSION use_secondary_engine = FORCED;
+--echo # the row with the smallest key, NULL included (id 7)
+SELECT COUNT(*), SUM(qty), created, revenue FROM lookup;
+SELECT COUNT(*), SUM(qty), created, revenue FROM lookup WHERE id >= 7;
+--echo # no rows: one row, the column NULL
+SELECT COUNT(*), created FROM lookup WHERE id > 100;
+--echo # a derived table: the value of the first row DuckDB meets, NULL included
+--echo # (order 4 has no match): offloaded, the value not fixed
+--replace_column 3 P
+--eval $woo2
+SET SESSION use_secondary_engine = ON;
+
 --echo # With ONLY_FULL_GROUP_BY the variable changes nothing: MySQL refuses
 --echo # the column itself
 SET SESSION sql_mode = @old_mode;
 SET SESSION use_secondary_engine = FORCED;
 --error ER_WRONG_FIELD_WITH_GROUP
 SELECT product_id, created FROM lookup GROUP BY product_id;
+--error ER_MIX_OF_GROUP_FUNC_AND_FIELDS
+SELECT COUNT(*), created FROM lookup;
 
 SET SESSION use_secondary_engine = DEFAULT;
 SET SESSION duckdb_offload_ungrouped_columns = DEFAULT;

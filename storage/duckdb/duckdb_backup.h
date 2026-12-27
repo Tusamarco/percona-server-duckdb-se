@@ -109,6 +109,16 @@ bool binlog_gtids_before(const std::string &path, std::string *set,
                          std::string *err);
 
 /**
+  The GTIDs executed up to the position `at` of this server's binary log:
+  binlog_gtids_before() of its file plus the GTIDs of the transactions that
+  start before `at` in it. One line, without the newlines of gtid_executed.
+  When `last` is not empty it must be in the set (the position belongs to
+  this binary log), else an error.
+*/
+bool gtids_at_position(const BinlogPos &at, const std::string &last,
+                       std::string *set, std::string *err);
+
+/**
   Whether the segment reaches the set `x` exactly. We scan its GTIDs from its
   first file's start: *stop is the first transaction whose GTID is not in x
   (or the segment's end), and the segment matches when its first file's

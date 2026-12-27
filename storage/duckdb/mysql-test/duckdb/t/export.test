@@ -39,6 +39,9 @@ INSERT INTO h VALUES
   (3, 3.25, NULL, NULL, '00:00:01.000', '2026-06-01 05:00:00', '2020-01-01 00:00:00', '[1, "x"]', 0x41),
   (4, 4.00, 'Four', 'x', '100:00:00.000', '2026-01-01 05:00:00', NULL, NULL, NULL);
 ALTER TABLE h SECONDARY_LOAD;
+--echo # a new binary log: its Previous_gtids and the transactions before the
+--echo # applied position both go into the manifest's gtid_set
+FLUSH BINARY LOGS;
 CREATE TABLE c (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb;
 INSERT INTO c VALUES (1, 'a'), (2, NULL);
 ALTER TABLE c SECONDARY_LOAD;
@@ -55,8 +58,22 @@ SELECT duckdb_history_delete('DELETE FROM h WHERE id = 4', FALSE) AS result;
 SELECT duckdb_export('{"dir": "e1", "tables": ["test.h", "c"], "format": "json"}') AS result;
 --cat_file $fdir/e1/test.h.json
 --cat_file $fdir/e1/test.c.json
---replace_regex /"created": "[^"]*"/"created": "T"/ /"server_uuid": "[^"]*"/"server_uuid": "U"/ /"file": "binlog[^"]*", "pos": [0-9]+, "gtid": "[^"]*"/"file": "F", "pos": P, "gtid": "G"/ /"sha256": "[0-9a-f]{64}"/"sha256": "S"/
+--replace_regex /"created": "[^"]*"/"created": "T"/ /"server_uuid": "[^"]*"/"server_uuid": "U"/ /"file": "binlog[^"]*", "pos": [0-9]+, "gtid": "[^"]*"/"file": "F", "pos": P, "gtid": "G"/ /"sha256": "[0-9a-f]{64}"/"sha256": "S"/ /"gtid_set": "[^"]*"/"gtid_set": "X"/
 --cat_file $fdir/e1/manifest.json
+--echo # gtid_set: every GTID up to the applied position; the applier is idle,
+--echo # so it is gtid_executed
+--let GTID_NOW= `SELECT REPLACE(@@GLOBAL.gtid_executed, '\n', '')`
+--let MANIFEST= $fdir/e1/manifest.json
+--perl
+open(my $f, '<', $ENV{MANIFEST}) or die "cannot open $ENV{MANIFEST}";
+local $/;
+my $m = <$f>;
+close $f;
+my ($set) = $m =~ /"gtid_set": "([^"]*)"/ or die "no gtid_set in the manifest";
+print $set eq $ENV{GTID_NOW} && $set ne ''
+  ? "gtid_set equals gtid_executed\n"
+  : "gtid_set '$set' differs from gtid_executed '$ENV{GTID_NOW}'\n";
+EOF
 
 --echo # FULL, CSV: the archived row with its __archived_at
 SELECT duckdb_export('{"dir": "e2", "tables": ["test.h"], "format": "csv", "scope": "full"}') AS result;
@@ -65,7 +82,7 @@ SELECT duckdb_export('{"dir": "e2", "tables": ["test.h"], "format": "csv", "scop
 
 --echo # Parquet (the default), nested directory
 SELECT duckdb_export('{"dir": "2026/e3", "tables": ["test.h", "test.c"], "scope": "FULL"}') AS result;
---replace_regex /"created": "[^"]*"/"created": "T"/ /"server_uuid": "[^"]*"/"server_uuid": "U"/ /"file": "binlog[^"]*", "pos": [0-9]+, "gtid": "[^"]*"/"file": "F", "pos": P, "gtid": "G"/ /"sha256": "[0-9a-f]{64}"/"sha256": "S"/
+--replace_regex /"created": "[^"]*"/"created": "T"/ /"server_uuid": "[^"]*"/"server_uuid": "U"/ /"file": "binlog[^"]*", "pos": [0-9]+, "gtid": "[^"]*"/"file": "F", "pos": P, "gtid": "G"/ /"sha256": "[0-9a-f]{64}"/"sha256": "S"/ /"gtid_set": "[^"]*"/"gtid_set": "X"/
 --cat_file $fdir/2026/e3/manifest.json
 
 --echo # Refused
