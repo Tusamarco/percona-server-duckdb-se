@@ -32,6 +32,7 @@
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_registry.h"
+#include "storage/duckdb/duckdb_offload.h"  // note_writes_by_other_session
 #include "storage/duckdb/duckdb_session.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_ident, quote_literal
 
@@ -279,6 +280,13 @@ bool run_live_import(THD *thd, const std::string &json, std::string *text,
   unsigned sql_errno = 0;
   if (session.open(thd->security_context(), setup, err, &sql_errno))
     return true;
+  // The chunks commit in `session`, not in the caller's connection: when we
+  // return (done or stopped after some chunks), the caller's next offloaded
+  // query must wait for them too (duckdb_offload_wait_applied).
+  struct NoteWrites {
+    THD *thd;
+    ~NoteWrites() { note_writes_by_other_session(thd); }
+  } note_writes{thd};
 
   const std::string by = std::string(thd->security_context()->priv_user().str) +
                          "@" + thd->security_context()->priv_host().str;

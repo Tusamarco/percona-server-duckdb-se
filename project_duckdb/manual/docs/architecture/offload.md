@@ -196,6 +196,11 @@ committed that position in DuckDB:
 - A connection's first offloaded query does not know the connection's
   earlier commits, so it waits for the end of the binary log at that moment
   and keeps that position until a commit of the connection moves it.
+- [`duckdb_import`](../reference/functions.md) writes its chunks through
+  an internal session, whose commits the callback does not record for the
+  caller; when the import ends (done or stopped), the caller's position
+  moves to the end of the binary log, so its next query waits for the
+  imported rows too.
 - The wait lasts at most
   [`duckdb_offload_wait_timeout_ms`](../reference/variables.md#duckdb_offload_wait_timeout_ms)
   (default 5000). On timeout the query is refused (`applier_behind`) and

@@ -1,0 +1,57 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# Read your own writes after duckdb_import (DWL#16 bug fix, 2026-12-27): the
+# import commits its chunks in an internal session, so the caller's
+# connection recorded no commit of them; a session that had already sent a
+# query to DuckDB kept its own last commit as the position to wait for, and
+# its next DuckDB query could run before the applier brought the imported
+# rows (seen under load in live_import: a FULL count missing rows). With the
+# applier held (debug point duckdb_hold_committer) the query must wait for
+# the import, and see every row once the applier goes on.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+CREATE TABLE k (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO k VALUES (1, 'a'), (2, 'b'), (3, 'c');
+ALTER TABLE k SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+SELECT duckdb_export('{"dir": "k", "tables": ["test.k"]}') AS result;
+DELETE FROM k;
+--source ../include/wait_applier.inc
+
+--connect (con1, localhost, root,,test)
+--echo # con1 sends a query to DuckDB: its position is now its last commit
+SET SESSION use_secondary_engine = FORCED;
+SELECT COUNT(*) FROM k;
+--connection default
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+--connection con1
+--echo # the import's chunks reach InnoDB; the applier holds them
+SELECT duckdb_import('{"dir": "k", "tables": ["test.k"]}') AS result;
+--echo # con1's next DuckDB query waits for them (before the fix: 0 rows at once)
+--send SELECT COUNT(*) FROM k
+--connection default
+--let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.events_stages_current WHERE EVENT_NAME = 'stage/duckdb/waiting for applier'
+--source include/wait_condition.inc
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--connection con1
+--reap
+--disconnect con1
+--connection default
+DROP TABLE k;
+--force-rmdir $fdir
