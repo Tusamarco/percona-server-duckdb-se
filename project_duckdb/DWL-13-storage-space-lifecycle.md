@@ -1,6 +1,6 @@
 # DWL#13: Storage space lifecycle
 
-Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl13` (created 2026-11-28; test A recorded 2026-12-27) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl13` (created 2026-11-28; tests A and B recorded 2026-12-27) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -18,8 +18,9 @@ Since 2026-11-25 the copies are in one native DuckDB file
 (`repository.duckdb`). DuckDB reuses the space of deleted rows after
 checkpoints, but the file never shrinks. Measured under continuous
 changes by test A (2026-12-22 to 12-25, Results): with plain deletes the
-file stays the same size once the data is level. The lake size is not
-exposed.
+file stays the same size once the data is level, with 40.5% of it free
+at the end; test B (2026-12-27): an unload frees blocks and a load reuses
+them. The lake size is not exposed.
 
 Measurements: the test plan `perf/DWL-13-space-test-plan.md` (tests A to
 E, every step written out), run on Marco's bench; results go to
@@ -89,18 +90,33 @@ sysbench-tpcc, 10 tables scale 2, 64 threads, untagged purges, 3 days.
 - WAL: mean 153 MB, at most 258.7 MiB (above 256 MiB in 63 samples: the
   checkpoint follows the commit that crosses `duckdb_checkpoint_threshold`).
 - `duckdb_check` at the end: 520 identical, PASSED.
-- Missing: the free blocks. The snapshots' DuckDB CLI part printed nothing
-  (most likely the CLI could not read the file, owned by `mysql`, and its
-  error was not captured). The plan was fixed on 2026-12-27: `$DUCK` runs
-  the CLI as the file's owner, stderr goes into the snapshot, a check in
-  section 0 before a test, and a line in the file when the snapshot got no
-  numbers; the sampler refuses to start without `TEST` (test A wrote
-  `sizes-.csv`).
+- Free space at the end: 4949 of 12218 blocks, 1.30 GB, **40.5% of the
+  file**, measured by test B's first snapshot (no rows applied in
+  between). A's own snapshots missed it: their DuckDB CLI part printed
+  nothing (most likely the CLI could not read the file, owned by `mysql`,
+  and its error was not captured). The plan was fixed on 2026-12-27:
+  `$DUCK` runs the CLI as the file's owner, stderr goes into the snapshot,
+  a check in section 0 before a test, and a line in the file when the
+  snapshot got no numbers; the sampler refuses to start without `TEST`
+  (test A wrote `sizes-.csv`).
 
-So far: compaction is not needed to stop growth under updates and plain
-deletes. Whether it is needed to give space back after the data shrinks
-(an unload, a large history delete) is for tests B, D and E, run with the
-fixed snapshot.
+**Test B** (2026-12-27, same bench and build, on A's data, no load):
+`SECONDARY_UNLOAD` and `SECONDARY_LOAD` of `tpcc.order_line1` (609k rows),
+twice.
+
+- The file stayed at 3,202,887,680 bytes in all five snapshots. Used
+  blocks 7269, 7246 after the unload, 7265 after the load, 7253, 7266:
+  an unload frees the copy's blocks inside the file and a load reuses
+  them; two cycles did not grow the file.
+- `duckdb_check_copy` at the end: identical.
+- Limit: the copy is about 23 blocks (6 MiB) against 4949 free blocks; a
+  copy larger than the free space was not tried.
+
+So far: compaction is not needed to stop growth under updates, plain
+deletes, unloads and loads: freed blocks are reused. The file never gives
+space back, and after A 40.5% of it is free: giving that back is what
+compaction is for (test E). Tests C and D (history, history deletes) are
+next.
 
 ## Test Plan
 
