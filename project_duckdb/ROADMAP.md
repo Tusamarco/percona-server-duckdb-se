@@ -83,9 +83,9 @@ Ready for production trials: governed, measured, backed up.
   backup with XtraBackup, CLONE and point-in-time recovery procedures,
   restore of one table's history from a backup, export and import of
   tables in Parquet, CSV or JSON (live rows back through InnoDB, archived
-  rows into the history copies), a new server provisioned from an export.
-  Still to come: a replica started from an export by GTID, and the
-  mydumper and XtraBackup integrations with their maintainers
+  rows into the history copies), a new server provisioned from an export
+  and made a replica with GTID auto position. Still to come: the mydumper
+  and XtraBackup integrations with their maintainers
 - Runs on upstream MySQL 9.7 too, not only Percona Server (DWL#16)
 - Faster selective access: data clustered for the common filters
   (DWL#24)

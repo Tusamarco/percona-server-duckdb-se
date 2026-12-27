@@ -12,6 +12,9 @@ INSERT INTO h VALUES
 (3, 3.25, NULL, NULL, '00:00:01.000', '2026-06-01 05:00:00', '2020-01-01 00:00:00', '[1, "x"]', 0x41),
 (4, 4.00, 'Four', 'x', '100:00:00.000', '2026-01-01 05:00:00', NULL, NULL, NULL);
 ALTER TABLE h SECONDARY_LOAD;
+# a new binary log: its Previous_gtids and the transactions before the
+# applied position both go into the manifest's gtid_set
+FLUSH BINARY LOGS;
 CREATE TABLE c (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb;
 INSERT INTO c VALUES (1, 'a'), (2, NULL);
 ALTER TABLE c SECONDARY_LOAD;
@@ -35,7 +38,8 @@ exported 2 table(s), 4 rows (json, scope LIVE) to e1: manifest.json
   "duckdb_se_export": 1,
   "created": "T",
   "server_uuid": "U",
-  "applied_position": {"file": "F", "pos": P, "gtid": "G"},
+  "applied_position": {"file": "F", "pos": P, "gtid": "G",
+                       "gtid_set": "X"},
   "format": "json",
   "scope": "LIVE",
   "timestamps": "TIMESTAMP and __archived_at in UTC",
@@ -46,6 +50,9 @@ exported 2 table(s), 4 rows (json, scope LIVE) to e1: manifest.json
      "columns": [{"name": "id", "mysql_type": "int"}, {"name": "v", "mysql_type": "varchar(10)"}]}
   ]
 }
+# gtid_set: every GTID up to the applied position; the applier is idle,
+# so it is gtid_executed
+gtid_set equals gtid_executed
 # FULL, CSV: the archived row with its __archived_at
 SELECT duckdb_export('{"dir": "e2", "tables": ["test.h"], "format": "csv", "scope": "full"}') AS result;
 result
@@ -62,7 +69,8 @@ exported 2 table(s), 5 rows (parquet, scope FULL) to 2026/e3: manifest.json
   "duckdb_se_export": 1,
   "created": "T",
   "server_uuid": "U",
-  "applied_position": {"file": "F", "pos": P, "gtid": "G"},
+  "applied_position": {"file": "F", "pos": P, "gtid": "G",
+                       "gtid_set": "X"},
   "format": "parquet",
   "scope": "FULL",
   "timestamps": "TIMESTAMP and __archived_at in UTC",

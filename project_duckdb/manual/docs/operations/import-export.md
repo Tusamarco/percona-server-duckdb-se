@@ -66,7 +66,8 @@ SELECT duckdb_export('{"dir": "2026-12-24", "tables": ["shop.orders", "shop.cust
   "duckdb_se_export": 1,
   "created": "2026-12-24T13:21:46Z",
   "server_uuid": "...",
-  "applied_position": {"file": "binlog.000042", "pos": 81930, "gtid": "...:1-5310"},
+  "applied_position": {"file": "binlog.000042", "pos": 81930, "gtid": "...:5310",
+                       "gtid_set": "...:1-5310,...:duckdb_avoid_purge:1-12"},
   "format": "parquet",
   "scope": "LIVE",
   "timestamps": "TIMESTAMP and __archived_at in UTC",
@@ -78,6 +79,11 @@ SELECT duckdb_export('{"dir": "2026-12-24", "tables": ["shop.orders", "shop.cust
 }
 ```
 
+`applied_position` is the point of the batch in the binary log of the
+server that exported it: `file` and `pos` as a binary log coordinate,
+`gtid` the last transaction applied to the copies, `gtid_set` every GTID
+before that point (the files hold what those transactions wrote; see
+[Replicate from the exporting server](#provision-replica)).
 `sha256` lets a reader check that a file is the one written. File names are
 the table names, with characters other than letters, digits, `_`, `-` and
 `$` written as `%XX`.
@@ -212,6 +218,41 @@ The two imports write to different places: the archived rows go straight
 into the copies of this server (with `"replicate": true`, of every server),
 the live rows into InnoDB and the binary log, and from there to the copies
 and the replicas.
+
+### Replicate from the exporting server {#provision-replica}
+
+After the imports, the new server can replicate from the server that
+exported the batch, from the batch's point on. With GTIDs (`gtid_mode = ON`
+on both), the manifest's `gtid_set` tells the new server what it holds:
+
+```sql
+SET GLOBAL gtid_purged = '+<applied_position.gtid_set of the manifest>';
+CHANGE REPLICATION SOURCE TO SOURCE_HOST = '<exporting server>', SOURCE_PORT = 3306,
+  SOURCE_USER = '<replication user>', SOURCE_PASSWORD = '<password>',
+  SOURCE_AUTO_POSITION = 1;
+START REPLICA;
+```
+
+Without auto position, the same point as a coordinate:
+`SOURCE_AUTO_POSITION = 0, SOURCE_LOG_FILE = '<file>', SOURCE_LOG_POS = <pos>`.
+
+- **The source keeps its binary logs** from that point until the replica
+  has read them: no `PURGE BINARY LOGS` past it, and a
+  `binlog_expire_logs_seconds` long enough for the copy and the imports.
+- **Only the batch's tables are on the new server.** A later transaction on
+  another table of the source stops replication on it, unless that table is
+  there too or filtered out (`CHANGE REPLICATION FILTER`).
+- **The imports are the new server's own transactions.** The `CREATE TABLE`
+  statements and the chunks of `duckdb_import` have GTIDs with the new
+  server's `server_uuid`, which the source does not have. Replication does
+  not mind, but for a failover or a GTID comparison they are errant
+  transactions. We make them known to the other servers with one empty
+  transaction per GTID on the source, which replication passes on:
+  `SET gtid_next = '<uuid>:<n>'; BEGIN; COMMIT;` for each, then
+  `SET gtid_next = 'AUTOMATIC'`.
+- `gtid_purged = '+...'` is refused when the set overlaps the new server's
+  `gtid_executed`: a new server, which never replicated from that source,
+  does not.
 
 ## A batch written by hand {#import-manifest}
 

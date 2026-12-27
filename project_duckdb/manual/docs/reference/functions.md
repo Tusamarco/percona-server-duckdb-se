@@ -202,7 +202,9 @@ All tables are read at one point: the function waits for the binlog applier
 to reach the binary log end (at most
 [`duckdb_offload_wait_timeout_ms`](variables.md#duckdb_offload_wait_timeout_ms)),
 then reads every table in one DuckDB transaction begun while no batch
-commits. The manifest records that applied position, and per table the
+commits. The manifest records that applied position (binary log file,
+position, and `gtid_set`, the GTIDs of every transaction before it), and per
+table the
 file, scope, rows, SHA-256 and columns with their MySQL types. Rows pending
 an undoable history delete are not written. Each file is read back after
 writing: the rows it holds must be the rows written. On an error the

@@ -143,7 +143,7 @@ The function-by-function version of both paths is in the
 | Apply throughput and refresh after DDL (DWL-11): committer thread beside the reader, growing batches, rebuilds on a refresh worker, column changes in place, lag and rows applied per table, binary logs kept from PURGE | done (merged 2026-12-17) |
 | Storage: one native DuckDB file (`repository.duckdb`); DuckLake and CRoaring removed 2026-12-17. A DuckLake lake from before 2026-11-25 that was never migrated refuses the start and names the tag `duckdb-ducklake-migration`, which migrates it | done |
 | Resource governance ([DWL-12](/project_duckdb/DWL-12-resource-governance.md)): short and heavy query lanes, out of memory refused with a reason and retried by the applier, checkpoint threshold 256 MiB, batch byte cap 1 GiB, CPUs counted from the affinity and the cgroup quota | done (merged 2026-12-21) |
-| Backup, restore and provisioning ([DWL-14](/project_duckdb/DWL-14-backup-restore-provisioning.md)): XtraBackup quiesced and online, CLONE and point-in-time recovery procedures, restore of one table's history (local or replicated, with undo), export and import of batches in Parquet, CSV or JSON | done (merged 2026-12-26); next: a replica started from an export by GTID; mydumper and XtraBackup integration with their maintainers |
+| Backup, restore and provisioning ([DWL-14](/project_duckdb/DWL-14-backup-restore-provisioning.md)): XtraBackup quiesced and online, CLONE and point-in-time recovery procedures, restore of one table's history (local or replicated, with undo), export and import of batches in Parquet, CSV or JSON | done (merged 2026-12-26); a replica started from an export with GTID auto position (2026-12-26); next: mydumper and XtraBackup integration with their maintainers |
 | Reference manual: [tusamarco.github.io/percona-server-duckdb-se](https://tusamarco.github.io/percona-server-duckdb-se/) | done (2026-12-21) |
 | Storage space, CI, target release; then history completion, types, security, observability, packaging, upgrades, operations guide, data layout and indexes, vector search (DWL-13 … DWL-25) | planned or proposed — [worklog index](/project_duckdb/worklog-index.md) |
 | JSON and spatial columns (loaded; the column itself, IS NULL and COUNT offloaded) | done |
@@ -151,7 +151,7 @@ The function-by-function version of both paths is in the
 | Performance work against AliSQL and MariaDB: native DuckDB storage (`repository.duckdb`), correlated subqueries as LATERAL, NOT EXISTS / EXISTS inside OR as anti / semi joins, fewer casts, CHAR compared without rtrim | done (2026-11-25/26) — see [Performance](#performance) |
 | FULL scope guard (DWL-07) | done |
 | TPC-H, 22 queries (correctness check at scale factor 0.01) | **22 of 22 offloaded with identical results**, none wrong — [details](/project_duckdb/tpch/README.md); all 22 also run offloaded in HammerDB TPROC-H at scale factor 100 on a release build |
-| Tests | 102 MTR tests (four with a source and a replica), each offloaded query run with offload OFF and FORCED and the results compared; 54 unit tests |
+| Tests | 103 MTR tests (four with a source and a replica), each offloaded query run with offload OFF and FORCED and the results compared; 54 unit tests |
 
 Not yet supported (examples; such queries run on InnoDB):
 - UPPER / LOWER, CAST of strings, REGEXP, `<=>`, bit operators.
