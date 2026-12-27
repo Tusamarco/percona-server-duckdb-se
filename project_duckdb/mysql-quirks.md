@@ -288,8 +288,9 @@ GROUP BY columns. DuckDB refuses both. What we do: with the mode,
 `any_value(col)` (the value is the same in the whole group); without it,
 InnoDB by default. With `duckdb_offload_ungrouped_columns = ANY_VALUE`
 (2026-12-26, on request) DuckDB answers with the value of the group's row
-with the smallest primary key, which may not be the row MySQL's plan
-picks. Found by the sysbench-tpcc check (TPC-C checks 8 and 9). MTR
+with the smallest primary key (a derived table: the first row DuckDB
+meets, NULL included), which may not be the row MySQL's plan picks. A
+query with aggregates and no GROUP BY is one group: the same rules. Found by the sysbench-tpcc check (TPC-C checks 8 and 9). MTR
 `offload_group_dependent`, `offload_ungrouped`.
 
 ### A scalar subquery with several rows

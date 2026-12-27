@@ -533,7 +533,7 @@ Also try a query in DuckDB when MySQL's plan reads a loaded table of at least th
 | Default Value | `REFUSE` |
 | Valid Values | `REFUSE`, `ANY_VALUE` |
 
-A column shown or sorted after GROUP BY without being grouped or aggregated, when `sql_mode` has no `ONLY_FULL_GROUP_BY`: MySQL takes the value of a row of the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest primary key of the column's table (its sort order too), which may not be InnoDB's: with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB's.
+A column shown or sorted after GROUP BY, or beside aggregates without GROUP BY (one group), without being grouped or aggregated, when `sql_mode` has no `ONLY_FULL_GROUP_BY`: MySQL takes the value of a row of the group its plan chooses. REFUSE runs such queries on InnoDB (under FULL scope they fail); ANY_VALUE runs them in DuckDB with the value of the row with the smallest primary key of the column's table (its sort order too; a column of a derived table, which has no key: the first row DuckDB meets, NULL included), which may not be InnoDB's: with ORDER BY on that column and LIMIT, the rows returned can differ from InnoDB's.
 
 ### `duckdb_offload_wait_applied` {#duckdb_offload_wait_applied}
 

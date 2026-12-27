@@ -78,12 +78,44 @@ SET SESSION use_secondary_engine = FORCED;
 SELECT d.product_id, d.note FROM (SELECT product_id, note FROM lookup WHERE id < 7 UNION ALL SELECT product_id, note FROM lookup WHERE id < 7) d GROUP BY d.product_id ORDER BY d.note;
 Got one of the listed errors
 # SELECT d.id, d.qty FROM (SELECT id, qty FROM lookup UNION ALL SELECT id, qty FROM lookup) d GROUP BY d.id ORDER BY d.id
+# Implicit grouping (aggregates without GROUP BY: one group), the same
+# rules (WooCommerce, 2026-12-27: COALESCE(coupons_count, 0) beside SUMs
+# reached DuckDB's binder)
+SET SESSION duckdb_offload_ungrouped_columns = REFUSE;
+# SELECT SUM(CASE WHEN stats.status = 'wc-completed' THEN 1 ELSE 0 END) AS completed, COALESCE(SUM(c.qty), 0) AS qty, COALESCE(c.products, 0) AS products FROM stats LEFT JOIN (SELECT order_id, SUM(qty) AS qty, COUNT(DISTINCT product_id) AS products FROM lookup WHERE order_id <> 4 GROUP BY order_id) c ON c.order_id = stats.order_id WHERE stats.status NOT IN ('wc-pending')
+SET SESSION use_secondary_engine = FORCED;
+SELECT SUM(CASE WHEN stats.status = 'wc-completed' THEN 1 ELSE 0 END) AS completed, COALESCE(SUM(c.qty), 0) AS qty, COALESCE(c.products, 0) AS products FROM stats LEFT JOIN (SELECT order_id, SUM(qty) AS qty, COUNT(DISTINCT product_id) AS products FROM lookup WHERE order_id <> 4 GROUP BY order_id) c ON c.order_id = stats.order_id WHERE stats.status NOT IN ('wc-pending');
+Got one of the listed errors
+SELECT VARIABLE_VALUE AS reason FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_last_refusal';
+reason
+ungrouped_column:products
+SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
+SET SESSION use_secondary_engine = FORCED;
+# the row with the smallest key, NULL included (id 7)
+SELECT COUNT(*), SUM(qty), created, revenue FROM lookup;
+COUNT(*)	SUM(qty)	created	revenue
+8	22	2025-03-01 10:00:00	5.00
+SELECT COUNT(*), SUM(qty), created, revenue FROM lookup WHERE id >= 7;
+COUNT(*)	SUM(qty)	created	revenue
+2	3	NULL	NULL
+# no rows: one row, the column NULL
+SELECT COUNT(*), created FROM lookup WHERE id > 100;
+COUNT(*)	created
+0	NULL
+# a derived table: the value of the first row DuckDB meets, NULL included
+# (order 4 has no match): offloaded, the value not fixed
+SELECT SUM(CASE WHEN stats.status = 'wc-completed' THEN 1 ELSE 0 END) AS completed, COALESCE(SUM(c.qty), 0) AS qty, COALESCE(c.products, 0) AS products FROM stats LEFT JOIN (SELECT order_id, SUM(qty) AS qty, COUNT(DISTINCT product_id) AS products FROM lookup WHERE order_id <> 4 GROUP BY order_id) c ON c.order_id = stats.order_id WHERE stats.status NOT IN ('wc-pending');
+completed	qty	products
+2	16	P
+SET SESSION use_secondary_engine = ON;
 # With ONLY_FULL_GROUP_BY the variable changes nothing: MySQL refuses
 # the column itself
 SET SESSION sql_mode = @old_mode;
 SET SESSION use_secondary_engine = FORCED;
 SELECT product_id, created FROM lookup GROUP BY product_id;
 ERROR 42000: Expression #2 of SELECT list is not in GROUP BY clause and contains nonaggregated column 'test.lookup.created' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by
+SELECT COUNT(*), created FROM lookup;
+ERROR 42000: In aggregated query without GROUP BY, expression #2 of SELECT list contains nonaggregated column 'test.lookup.created'; this is incompatible with sql_mode=only_full_group_by
 SET SESSION use_secondary_engine = DEFAULT;
 SET SESSION duckdb_offload_ungrouped_columns = DEFAULT;
 DROP TABLE stats, lookup;

@@ -1684,7 +1684,8 @@ row its plan chooses. REFUSE: such queries run on InnoDB (under
 `duckdb_history_scope = FULL` they fail). ANY_VALUE: they run in DuckDB
 with the value of the row with the smallest primary key, which may not be
 InnoDB's (with ORDER BY on that column and LIMIT, the rows returned can
-differ).
+differ). The same for a column beside aggregates in a query without
+GROUP BY.
 
 **`duckdb_history_scope`** (session, global, `SET_VAR` hint; default LIVE).
 LIVE or FULL (section 7). FULL needs `DUCKDB_HISTORY_READER` and the active
@@ -1904,7 +1905,7 @@ Common reasons:
 | `collation:<column> (...)` | An operation on a string whose collation DuckDB cannot reproduce exactly (e.g. LIKE on `_ci`). |
 | `grouped_string_value_in_join` | With `duckdb_grouped_spelling = STRICT`: a grouped `_ci` or PAD SPACE string shown in a join, or a grouped string expression (`GROUP BY CONCAT(name, '')`, also on one table), where a group of the result holds values equal under the collation but stored differently (`'a'` and `'a '`, `'A'` and `'a'`, `'Köln'` and `'Koln'`): InnoDB shows the first one it meets, which depends on its plan. Groups with one stored value are offloaded (checked in the query, 2026-11-22; expressions under `_ci` since DWL-09 2b). The name is kept for compatibility. |
 | `arithmetic_on_unsigned` | Unsigned arithmetic that could leave 0..2^64-1 (MySQL error 1690). |
-| `ungrouped_column:<name>` | A column neither grouped nor aggregated in a grouped query while `sql_mode` lacks `ONLY_FULL_GROUP_BY`: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. Without it, `duckdb_offload_ungrouped_columns = ANY_VALUE` (session or `SET_VAR`) runs the query in DuckDB with the value of the row with the smallest primary key, which may not be InnoDB's. |
+| `ungrouped_column:<name>` | A column neither grouped nor aggregated in a grouped query (or beside aggregates without GROUP BY) while `sql_mode` lacks `ONLY_FULL_GROUP_BY`: MySQL shows some row's value. With the mode (the default) such a column is dependent on the GROUP BY columns and runs in DuckDB. Without it, `duckdb_offload_ungrouped_columns = ANY_VALUE` (session or `SET_VAR`) runs the query in DuckDB with the value of the row with the smallest primary key, which may not be InnoDB's. |
 | `column_type_in_function:<name>` | A TIME, ENUM, SET, YEAR or BIT column inside a function the plugin does not translate for that type. |
 | `applier_behind` | The copy is not yet current for this connection's last commit (5 s wait expired). |
 | `not_loaded:<table>` | That table has no copy. |

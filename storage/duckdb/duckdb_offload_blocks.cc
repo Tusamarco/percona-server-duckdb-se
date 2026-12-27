@@ -445,7 +445,9 @@ bool Generator::expr(Item *item, std::string *out) {
       // = ANY_VALUE (2026-12-26): the row with the smallest primary key of
       // the column's table, NULL included (arg_min_null), for the value and
       // its sort weight alike (ungrouped_weight()), so a result is never
-      // sorted by a value it does not show.
+      // sorted by a value it does not show; a derived table has no key: the
+      // first row DuckDB meets (first()). post_group also holds for a block
+      // with aggregates and no GROUP BY (2026-12-27).
       if (m_block->post_group && m_block->agg_depth == 0 &&
           m_block->grouped.count(f->field) == 0) {
         if ((m_thd->variables.sql_mode & MODE_ONLY_FULL_GROUP_BY) == 0) {
@@ -460,7 +462,10 @@ bool Generator::expr(Item *item, std::string *out) {
           if (is_string(item) && str_mode(item) != StrMode::RAW)
             return refuse(std::string("ungrouped_column:") + f->field_name +
                           " (no key to choose the row)");
-          *out = "any_value(" + col + ")";
+          // The value of the first row DuckDB meets, NULL included (any_value
+          // skips NULLs: a value MySQL could not show when the rows met
+          // first hold NULL, as a LEFT JOIN without a match).
+          *out = "first(" + col + ")";
           return false;
         }
         if (is_string(item) && str_mode(item) != StrMode::RAW)
@@ -1620,7 +1625,11 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
       group = "GROUPING SETS (" + all + ")";
     }
   }
-  m_block->post_group = !group.empty();
+  // An implicitly grouped block (aggregates, no GROUP BY) is one group: a
+  // column outside the aggregates follows the same rules as after GROUP BY
+  // (found with WooCommerce, 2026-12-27: COALESCE(coupons_count, 0) beside
+  // SUM()s reached DuckDB's binder instead of the ungrouped_column rule).
+  m_block->post_group = !group.empty() || qb->is_implicitly_grouped();
 
   // Select list: the top block casts each value to the type we read back; a
   // derived table keeps DuckDB types and names its columns.
