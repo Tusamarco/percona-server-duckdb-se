@@ -27,6 +27,9 @@
     mysql_locate(haystack VARCHAR, needle VARCHAR, start BIGINT,
       collation INTEGER) -> BIGINT: MySQL's LOCATE / INSTR / POSITION under
       the collation (its strstr), from the start position.
+    mysql_charset_length(s VARCHAR, collation INTEGER) -> BIGINT: the
+      length in bytes of s in the collation's character set, NULL when a
+      character has no conversion there (history import, DWL#14 14g-2).
     mysql_local_time(ts TIMESTAMP, zone UBIGINT) -> TIMESTAMP: the UTC
       value ts in a MySQL time zone, as a local DATETIME, through the
       zone's own Time_zone::gmt_sec_to_TIME() (MySQL's zone tables, its

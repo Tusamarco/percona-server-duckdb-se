@@ -1,0 +1,100 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# The applier never resumes in a binary log that is not the one the copies
+# follow (found by DWL#14 14d, 2026-12-23: after a CLONE the recipient's lake
+# kept its applied position binlog.000001:1337, the new binlog.000001 had 181
+# bytes, and the reader started there without an error; a longer file would
+# have been read from the middle of unrelated events).
+# 1. The last applied GTID is not in gtid_executed (binary logs and GTIDs
+#    reset, the new binlog.000001 longer than the applied position): error.
+# 2. The GTIDs are known again (gtid_purged set back) but the applied
+#    position is after the end of its file, and later files exist: error.
+# Then FIRST and a reload bring the copy back.
+--source ../include/have_duckdb.inc
+--disable_query_log
+CALL mtr.add_suppression("binlog reader: the last transaction applied to the DuckDB copies");
+CALL mtr.add_suppression("binlog reader: the applied position .* is after the end of binlog");
+CALL mtr.add_suppression("binlog applier repointed to");
+CALL mtr.add_suppression("binlog applier: the binary logs were reset after the applied position");
+CALL mtr.add_suppression("binlog applier: .* the binary log is not the one the copies followed");
+CALL mtr.add_suppression("binlog reader: the applied position .* is after the end of the binary log");
+# The checks below need the copy applied in binlog.000001: after another
+# test on the same server the applied position is in a later file, and a
+# reset then stops the reader with the other refusal (applied position after
+# the end of the binary log). We start from a reset binary log, as on a
+# fresh server.
+RESET BINARY LOGS AND GTIDS;
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_enable = ON;
+SET GLOBAL duckdb_apply_start_position = 'FIRST';
+--source ../include/wait_applier.inc
+--enable_query_log
+CREATE TABLE fb (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+CREATE TABLE pad (id INT AUTO_INCREMENT PRIMARY KEY, s TEXT);
+INSERT INTO fb VALUES (1, 1), (2, 2);
+ALTER TABLE fb SECONDARY_LOAD;
+INSERT INTO fb VALUES (3, 3);
+--source ../include/wait_applier.inc
+--let $applied_file= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_file', Value, 1)
+--let $applied_pos= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_applied_position', Value, 1)
+--let $gtids= `SELECT @@GLOBAL.gtid_executed`
+--echo # applied in $applied_file
+
+--echo # 1. Binary logs and GTIDs reset; the new binlog.000001 grows past the
+--echo #    applied position with other transactions (few and large, so their
+--echo #    GTIDs stay below the last applied one)
+SET GLOBAL duckdb_enable = OFF;
+RESET BINARY LOGS AND GTIDS;
+--disable_query_log
+let $end= query_get_value(SHOW BINARY LOG STATUS, Position, 1);
+while ($end <= $applied_pos)
+{
+  INSERT INTO pad (s) VALUES (REPEAT('x', 3000));
+  let $end= query_get_value(SHOW BINARY LOG STATUS, Position, 1);
+}
+--enable_query_log
+SET GLOBAL duckdb_enable = ON;
+--let $wait_condition= SELECT VARIABLE_VALUE LIKE 'error:%is not in this server%s gtid_executed%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+
+--echo # 2. The same GTIDs again, but the applied position is after the end of
+--echo #    its file (binlog.000002 exists)
+SET GLOBAL duckdb_enable = OFF;
+RESET BINARY LOGS AND GTIDS;
+--disable_query_log
+--eval SET GLOBAL gtid_purged = '$gtids'
+--enable_query_log
+FLUSH BINARY LOGS;
+SET GLOBAL duckdb_enable = ON;
+--let $wait_condition= SELECT VARIABLE_VALUE LIKE 'error:%is after the end of binlog.000001%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE LIKE 'error:%' AS applier_stopped FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+
+--echo # FIRST and a reload bring the copy back
+SET GLOBAL duckdb_apply_start_position = 'FIRST';
+ALTER TABLE fb SECONDARY_UNLOAD;
+ALTER TABLE fb SECONDARY_LOAD;
+INSERT INTO fb VALUES (4, 4);
+UPDATE fb SET v = 20 WHERE id = 2;
+--source ../include/wait_applier.inc
+--let $query= SELECT id, v FROM fb ORDER BY id
+--source ../include/duckdb_compare.inc
+
+DROP TABLE fb, pad;
+--source ../include/cleanup.inc

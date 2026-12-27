@@ -56,7 +56,8 @@ extern const char kRequestsTable[];
 
 /** A replicated request, as the binlog applier decodes it. */
 struct ReplicatedRequest {
-  std::string key;  // the source's request key
+  std::string key;   // the source's request key
+  std::string kind;  // DELETE, UPDATE or RESTORE (DWL#14 14f)
   bool update{false};
   std::string db, tbl;
   bool force{false};

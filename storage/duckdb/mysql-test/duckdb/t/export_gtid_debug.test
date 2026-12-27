@@ -1,0 +1,88 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+# DWL#14: the manifest of duckdb_export records gtid_set, the GTIDs of every
+# transaction before the applied position, so that a server provisioned from
+# the batch can set gtid_purged to it and replicate with
+# SOURCE_AUTO_POSITION. With a batch held before its DuckDB commit (debug
+# point duckdb_hold_committer) the export is at the position before it: the
+# set is gtid_executed as it was before that transaction, in the middle of
+# a binary log whose Previous_gtids is not empty.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+# The directory is created by the test, after the server started.
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+CREATE TABLE g (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO g VALUES (1, 1);
+ALTER TABLE g SECONDARY_LOAD;
+FLUSH BINARY LOGS;
+INSERT INTO g VALUES (2, 2);
+--source ../include/wait_applier.inc
+--let GTID_BEFORE= `SELECT REPLACE(@@GLOBAL.gtid_executed, '\n', '')`
+
+--echo # The export waits for the applier, then stops before its snapshot;
+--echo # meanwhile a transaction commits and is held before its DuckDB commit
+--connect (con1, localhost, root,,test)
+SET DEBUG_SYNC = 'duckdb_export_before_snapshot SIGNAL at_snapshot WAIT_FOR go';
+--send SELECT duckdb_export('{"dir": "e1", "tables": ["test.g"], "format": "json"}') AS result
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR at_snapshot';
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO g VALUES (3, 3);
+--let $wait_condition= SELECT VARIABLE_VALUE = 'committing' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL go';
+--connection con1
+--reap
+--disconnect con1
+--connection default
+SET DEBUG_SYNC = 'RESET';
+--echo # row 3 is not in the file, its GTID not in gtid_set
+--cat_file $fdir/e1/test.g.json
+--let GTID_NOW= `SELECT REPLACE(@@GLOBAL.gtid_executed, '\n', '')`
+--let MANIFEST= $fdir/e1/manifest.json
+--perl
+open(my $f, '<', $ENV{MANIFEST}) or die "cannot open $ENV{MANIFEST}";
+local $/;
+my $m = <$f>;
+close $f;
+my ($set) = $m =~ /"gtid_set": "([^"]*)"/ or die "no gtid_set in the manifest";
+print "gtid_set ", ($set eq $ENV{GTID_BEFORE} ? "equals" : "differs from"),
+  " gtid_executed before the held transaction\n";
+print "gtid_set ", ($set eq $ENV{GTID_NOW} ? "equals" : "differs from"),
+  " gtid_executed now\n";
+EOF
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source ../include/wait_applier.inc
+
+--echo # Applied: the next export holds every GTID
+SELECT duckdb_export('{"dir": "e2", "tables": ["test.g"], "format": "json"}') AS result;
+--cat_file $fdir/e2/test.g.json
+--let GTID_NOW= `SELECT REPLACE(@@GLOBAL.gtid_executed, '\n', '')`
+--let MANIFEST= $fdir/e2/manifest.json
+--perl
+open(my $f, '<', $ENV{MANIFEST}) or die "cannot open $ENV{MANIFEST}";
+local $/;
+my $m = <$f>;
+close $f;
+my ($set) = $m =~ /"gtid_set": "([^"]*)"/ or die "no gtid_set in the manifest";
+print "gtid_set ", ($set eq $ENV{GTID_NOW} ? "equals" : "differs from"),
+  " gtid_executed now\n";
+EOF
+
+DROP TABLE g;
+--force-rmdir $fdir
+--source ../include/cleanup.inc

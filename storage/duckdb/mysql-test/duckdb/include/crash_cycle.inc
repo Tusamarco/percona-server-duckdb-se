@@ -38,6 +38,7 @@
 --let $crash_ok= `SELECT '$crash_after_file' > '$crash_before_file' OR ('$crash_after_file' = '$crash_before_file' AND $crash_after_pos >= $crash_before_pos)`
 if (!$crash_ok)
 {
-  --die The applied position went backwards: $crash_before_file:$crash_before_pos to $crash_after_file:$crash_after_pos
+  --echo The applied position went backwards: $crash_before_file:$crash_before_pos to $crash_after_file:$crash_after_pos
+  --die The applied position went backwards (positions above)
 }
 --echo # restarted; the applied position did not go backwards

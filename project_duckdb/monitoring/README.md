@@ -22,7 +22,7 @@
    |---|---|
    | `duckdb_apply_lag_seconds` | age of the oldest transaction committed in MySQL and not yet in DuckDB (its `immediate_commit_timestamp`); 0 when everything is applied |
    | `duckdb_apply_lag_bytes` | binary log between the applied position and the end of the binary log, across files |
-   | `duckdb_apply_reader_state_code` | 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing a copy, 5 error, 6 stopped, 7 waiting for DuckDB memory (a batch commit is retried, DWL-12) |
+   | `duckdb_apply_reader_state_code` | 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing a copy, 5 error, 6 stopped, 7 waiting for DuckDB memory (a batch commit is retried, DWL-12), 8 restoring backup (the applier replays a restored backup's binary log segment, DWL-14) |
    | `duckdb_memory_used_bytes` / `duckdb_temp_spill_bytes` | DuckDB memory and temporary storage (`duckdb_memory()`, sampled about every 5 s by the applier thread) |
    | `duckdb_wal_bytes` | Size of DuckDB's WAL, read from the file at each scrape; drops to 0 at each checkpoint (since 2026-12-19) |
    | `duckdb_apply_time_read_us`, `_write_us`, `_commit_us`, `_refresh_us` | where the applier's time goes since it started (DWL-11, 2026-12-13): reading and decoding the binary log, writing batches in DuckDB, the applied position and COMMIT, refreshes after DDL; `rate(...) / 1e6` is the share of each second, `rate(time_write_us) / rate(batches)` the time per batch. (`duckdb_apply_last_batch` is text, `transactions,rows,ms`: the exporter skips it.) |

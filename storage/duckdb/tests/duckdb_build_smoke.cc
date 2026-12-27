@@ -18,8 +18,9 @@
 
   We check that the libraries built by cmake/duckdb.cmake link into a program
   compiled with the server's C++ standard and work: static extension
-  registration, ATTACH of a DuckLake catalog with a local data path, the
-  Appender on a DuckLake table, an archive-mark UPDATE and a read back.
+  registration, ATTACH of a native DuckDB file (repository.duckdb, as the
+  plugin's lake), the Appender on a table in it, an archive-mark UPDATE and
+  a read back.
   We use only the DuckDB C API, as the plugin will.
 */
 
@@ -36,7 +37,6 @@ int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
 int32_t duckdb_extension_parquet_describe(duckdb_extension_descriptor *);
 int32_t duckdb_extension_json_describe(duckdb_extension_descriptor *);
 int32_t duckdb_extension_icu_describe(duckdb_extension_descriptor *);
-int32_t duckdb_extension_ducklake_describe(duckdb_extension_descriptor *);
 }
 
 namespace {
@@ -74,18 +74,17 @@ int main(int argc, char **argv) {
       argc > 1 ? fs::path(argv[1]) : fs::current_path() / "duckdb_build_smoke";
   constexpr int64_t kRows = 100000;
 
-  // We start from an empty lake. DuckLake does not create the parent
-  // directory, so we create it, as the plugin will at startup.
+  // We start from an empty lake directory, created as the plugin does at
+  // startup.
   std::error_code ec;
   fs::remove_all(lake, ec);
-  fs::create_directories(lake / "data", ec);
+  fs::create_directories(lake, ec);
   if (ec) return fail("create directories", ec.message().c_str());
 
   for (auto describe : {duckdb_extension_core_functions_describe,
                         duckdb_extension_parquet_describe,
                         duckdb_extension_json_describe,
-                        duckdb_extension_icu_describe,
-                        duckdb_extension_ducklake_describe}) {
+                        duckdb_extension_icu_describe}) {
     if (duckdb_register_static_extension(describe) != 0)
       return fail("register static extension", nullptr);
   }
@@ -110,11 +109,7 @@ int main(int argc, char **argv) {
   const std::string lake_str = lake.string();
   std::string version;
   bool ok =
-      query_value(con,
-                  "ATTACH 'ducklake:" + lake_str +
-                      "/catalog.ducklake' AS lake "
-                      "(DATA_PATH '" +
-                      lake_str + "/data/')",
+      query_value(con, "ATTACH '" + lake_str + "/repository.duckdb' AS lake",
                   nullptr) &&
       query_value(con, "CREATE SCHEMA lake.test", nullptr) &&
       query_value(con,
@@ -123,7 +118,7 @@ int main(int argc, char **argv) {
                   nullptr);
   if (!ok) return 1;
 
-  // We append through the Appender directly into the DuckLake table.
+  // We append through the Appender directly into the lake table.
   duckdb_appender app;
   if (duckdb_appender_create_ext(con, "lake", "test", "orders", &app) ==
       DuckDBError)

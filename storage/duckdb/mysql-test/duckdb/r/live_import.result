@@ -1,0 +1,274 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'import of .* stopped: ");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+SET SESSION time_zone = '+05:00';
+CREATE TABLE h (id INT PRIMARY KEY, amount DECIMAL(10,2), s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+e ENUM('x', 'y', 'z'), st SET('a', 'b', 'c'), t TIME(3), ts TIMESTAMP(6) NULL, d DATETIME(2), dt DATE,
+j JSON, b VARBINARY(8), bn BINARY(3), ch CHAR(5), y YEAR, bt BIT(4), f FLOAT, db DOUBLE,
+u BIGINT UNSIGNED, l1 VARCHAR(5) CHARACTER SET latin1, tx TEXT, g INT AS (id * 2) STORED)
+SECONDARY_ENGINE = duckdb;
+INSERT INTO h (id, amount, s, e, st, t, ts, d, dt, j, b, bn, ch, y, bt, f, db, u, l1, tx) VALUES
+(0, -1.50, 'One', 'x', 'c,a', '-838:59:59.000', '2026-12-24 15:00:00.123456', '2026-12-24 10:00:00.25',
+'0999-01-02', '{"b": 1, "a": [1, 2.50]}', 0x07FF5C27, 0x070102, 'ab', 2024, b'1010', 1.1, 0.1,
+18446744073709551615, 'café', 'x''y\\z'),
+(2, 2.00, '', 'y', '', '12:34:56.500', NULL, NULL, NULL, NULL, '', NULL, '', 0, b'0', -2.5, -2.5e-30, 0, '', ''),
+(3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+(4, 99999999.99, 'Four 日本', 'z', 'a,b,c', '838:59:59.000', '2038-01-19 03:14:07.999999',
+'9999-12-31 23:59:59.99', '1000-01-01', '"just a string"', 0x41, 0x414243, 'abcde', 1901, b'1111',
+3.4e38, 1.7976931348623157e308, 1, 'XYZ', REPEAT('t', 300));
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE orig LIKE h;
+ALTER TABLE orig SECONDARY_ENGINE = NULL;
+INSERT INTO orig (id, amount, s, e, st, t, ts, d, dt, j, b, bn, ch, y, bt, f, db, u, l1, tx)
+SELECT id, amount, s, e, st, t, ts, d, dt, j, b, bn, ch, y, bt, f, db, u, l1, tx FROM h;
+SELECT duckdb_export('{"dir": "p", "tables": ["test.h"]}') AS result;
+result
+exported 1 table(s), 4 rows (parquet, scope LIVE) to p: manifest.json
+SELECT duckdb_export('{"dir": "c", "tables": ["test.h"], "format": "csv"}') AS result;
+result
+exported 1 table(s), 4 rows (csv, scope LIVE) to c: manifest.json
+SELECT duckdb_export('{"dir": "j", "tables": ["test.h"], "format": "json"}') AS result;
+result
+exported 1 table(s), 4 rows (json, scope LIVE) to j: manifest.json
+# Each format, into the emptied table: every value back
+DELETE FROM h;
+SELECT duckdb_import('{"dir": "p"}') AS result;
+result
+test.h: 4 live rows inserted
+Warnings:
+Note	3877	test.h: column g is generated: InnoDB computes it, the file's values are not used
+SHOW WARNINGS;
+Level	Code	Message
+Note	3877	test.h: column g is generated: InnoDB computes it, the file's values are not used
+SELECT (SELECT COUNT(*) FROM h) AS rows_h, COUNT(*) AS same_as_saved FROM h JOIN orig ON h.id <=> orig.id AND h.amount <=> orig.amount AND CAST(h.s AS BINARY) <=> CAST(orig.s AS BINARY) AND h.e <=> orig.e AND h.st <=> orig.st AND h.t <=> orig.t AND h.ts <=> orig.ts AND h.d <=> orig.d AND h.dt <=> orig.dt AND h.j <=> orig.j AND h.b <=> orig.b AND h.bn <=> orig.bn AND CAST(h.ch AS BINARY) <=> CAST(orig.ch AS BINARY) AND h.y <=> orig.y AND h.bt <=> orig.bt AND h.f <=> orig.f AND h.db <=> orig.db AND h.u <=> orig.u AND CAST(h.l1 AS BINARY) <=> CAST(orig.l1 AS BINARY) AND CAST(h.tx AS BINARY) <=> CAST(orig.tx AS BINARY) AND h.g <=> orig.g;
+rows_h	same_as_saved
+4	4
+DELETE FROM h;
+SELECT duckdb_import('{"dir": "c"}') AS result;
+result
+test.h: 4 live rows inserted
+Warnings:
+Note	3877	test.h: column g is generated: InnoDB computes it, the file's values are not used
+SELECT (SELECT COUNT(*) FROM h) AS rows_h, COUNT(*) AS same_as_saved FROM h JOIN orig ON h.id <=> orig.id AND h.amount <=> orig.amount AND CAST(h.s AS BINARY) <=> CAST(orig.s AS BINARY) AND h.e <=> orig.e AND h.st <=> orig.st AND h.t <=> orig.t AND h.ts <=> orig.ts AND h.d <=> orig.d AND h.dt <=> orig.dt AND h.j <=> orig.j AND h.b <=> orig.b AND h.bn <=> orig.bn AND CAST(h.ch AS BINARY) <=> CAST(orig.ch AS BINARY) AND h.y <=> orig.y AND h.bt <=> orig.bt AND h.f <=> orig.f AND h.db <=> orig.db AND h.u <=> orig.u AND CAST(h.l1 AS BINARY) <=> CAST(orig.l1 AS BINARY) AND CAST(h.tx AS BINARY) <=> CAST(orig.tx AS BINARY) AND h.g <=> orig.g;
+rows_h	same_as_saved
+4	4
+DELETE FROM h;
+SELECT duckdb_import('{"dir": "j"}') AS result;
+result
+test.h: 4 live rows inserted
+Warnings:
+Note	3877	test.h: column g is generated: InnoDB computes it, the file's values are not used
+SELECT (SELECT COUNT(*) FROM h) AS rows_h, COUNT(*) AS same_as_saved FROM h JOIN orig ON h.id <=> orig.id AND h.amount <=> orig.amount AND CAST(h.s AS BINARY) <=> CAST(orig.s AS BINARY) AND h.e <=> orig.e AND h.st <=> orig.st AND h.t <=> orig.t AND h.ts <=> orig.ts AND h.d <=> orig.d AND h.dt <=> orig.dt AND h.j <=> orig.j AND h.b <=> orig.b AND h.bn <=> orig.bn AND CAST(h.ch AS BINARY) <=> CAST(orig.ch AS BINARY) AND h.y <=> orig.y AND h.bt <=> orig.bt AND h.f <=> orig.f AND h.db <=> orig.db AND h.u <=> orig.u AND CAST(h.l1 AS BINARY) <=> CAST(orig.l1 AS BINARY) AND CAST(h.tx AS BINARY) <=> CAST(orig.tx AS BINARY) AND h.g <=> orig.g;
+rows_h	same_as_saved
+4	4
+SELECT id, amount, s, e, st, t, ts, d, dt, j, HEX(b), HEX(bn), ch, y, bt + 0 AS bt, f, db, u, l1, LENGTH(tx), g
+FROM h ORDER BY id;
+id	amount	s	e	st	t	ts	d	dt	j	HEX(b)	HEX(bn)	ch	y	bt	f	db	u	l1	LENGTH(tx)	g
+0	-1.50	One	x	a,c	-838:59:59.000	2026-12-24 15:00:00.123456	2026-12-24 10:00:00.25	0999-01-02	{"a": [1, 2.5], "b": 1}	07FF5C27	070102	ab	2024	10	1.1	0.1	18446744073709551615	café	5	0
+2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL		NULL		0000	0	-2.5	-2.5e-30	0		0	4
+3	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	6
+4	99999999.99	Four 日本	z	a,b,c	838:59:59.000	2038-01-19 03:14:07.999999	9999-12-31 23:59:59.99	1000-01-01	"just a string"	41	414243	abcde	1901	15	3.4e38	1.7976931348623157e308	1	XYZ	300	8
+SELECT duckdb_check_copy('test.h') AS result;
+result
+test.h: identical, 4 rows in InnoDB and in the copy at POS
+# Modes: insert stops at a key that exists (nothing imported), missing
+# skips it, replace gives the file's values
+SELECT duckdb_import('{"dir": "j"}') AS result;
+ERROR HY000: duckdb_import UDF failed; test.h: 0 of 4 live rows imported; the next chunk failed, nothing of it written: Duplicate entry '0' for key 'h.PRIMARY' (error 1062); nothing imported
+UPDATE h SET amount = 0 WHERE id = 4;
+DELETE FROM h WHERE id = 2;
+SELECT duckdb_import('{"dir": "j", "mode": "missing"}') AS result;
+result
+test.h: 1 live rows inserted, 3 already there (key exists)
+Warnings:
+Note	3877	test.h: column g is generated: InnoDB computes it, the file's values are not used
+SELECT id, amount FROM h WHERE id IN (2, 4) ORDER BY id;
+id	amount
+2	2.00
+4	0.00
+SELECT duckdb_import('{"dir": "j", "mode": "replace"}') AS result;
+result
+test.h: 4 live rows written (new or replaced)
+Warnings:
+Note	3877	test.h: column g is generated: InnoDB computes it, the file's values are not used
+SELECT (SELECT COUNT(*) FROM h) AS rows_h, COUNT(*) AS same_as_saved FROM h JOIN orig ON h.id <=> orig.id AND h.amount <=> orig.amount AND CAST(h.s AS BINARY) <=> CAST(orig.s AS BINARY) AND h.e <=> orig.e AND h.st <=> orig.st AND h.t <=> orig.t AND h.ts <=> orig.ts AND h.d <=> orig.d AND h.dt <=> orig.dt AND h.j <=> orig.j AND h.b <=> orig.b AND h.bn <=> orig.bn AND CAST(h.ch AS BINARY) <=> CAST(orig.ch AS BINARY) AND h.y <=> orig.y AND h.bt <=> orig.bt AND h.f <=> orig.f AND h.db <=> orig.db AND h.u <=> orig.u AND CAST(h.l1 AS BINARY) <=> CAST(orig.l1 AS BINARY) AND CAST(h.tx AS BINARY) <=> CAST(orig.tx AS BINARY) AND h.g <=> orig.g;
+rows_h	same_as_saved
+4	4
+SELECT duckdb_check_copy('test.h') AS result;
+result
+test.h: identical, 4 rows in InnoDB and in the copy at POS
+# Chunks: a failure in the middle, then the resume; the archived row
+# of a FULL export is counted, not imported
+CREATE TABLE k (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO k WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 10)
+SELECT n, CONCAT('v', n) FROM s;
+ALTER TABLE k SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM k WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+SELECT duckdb_export('{"dir": "k", "tables": ["test.k"], "scope": "FULL"}') AS result;
+result
+exported 1 table(s), 10 rows (parquet, scope FULL) to k: manifest.json
+DELETE FROM k;
+INSERT INTO k VALUES (6, 'v6');
+SELECT duckdb_import('{"dir": "k", "chunk_rows": 2}') AS result;
+ERROR HY000: duckdb_import UDF failed; test.k: 4 of 9 live rows imported; the next chunk failed, nothing of it written: Duplicate entry '6' for key 'k.PRIMARY' (error 1062). To resume: SELECT duckdb_import('{"dir": "k", "tables": ["test.k"], "skip": {"test.k": 4}, "chunk_rows": 2}')
+SELECT id FROM k ORDER BY id;
+id
+2
+3
+4
+5
+6
+DELETE FROM k WHERE id = 6;
+SELECT duckdb_import('{"dir": "k", "tables": ["test.k"], "skip": {"test.k": 4}, "chunk_rows": 2}') AS result;
+result
+test.k: 5 live rows inserted, 4 skipped ("skip"), 1 archived rows in the file not imported (duckdb_history_import)
+SELECT COUNT(*), SUM(id) FROM k;
+COUNT(*)	SUM(id)
+9	54
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*), SUM(id) FROM k;
+COUNT(*)	SUM(id)
+10	55
+SELECT duckdb_check_copy('test.k') AS result;
+result
+test.k: identical, 9 rows in InnoDB and in the copy (1 archived rows not compared) at POS
+# A batch written by hand: a table with a copy and one without, in
+# manifest order; AUTO_INCREMENT 0 kept; the trigger fires
+CREATE TABLE nc (id INT AUTO_INCREMENT PRIMARY KEY, v INT);
+CREATE TABLE nc_log (n INT);
+CREATE TRIGGER nc_ai AFTER INSERT ON nc FOR EACH ROW INSERT INTO nc_log VALUES (NEW.id);
+CREATE TABLE p2 (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+ALTER TABLE p2 SECONDARY_LOAD;
+SELECT duckdb_import('{"dir": "m"}') AS result;
+result
+test.p2: 2 live rows inserted; test.nc: 3 live rows inserted
+SELECT * FROM nc ORDER BY id;
+id	v
+0	0
+5	5
+7	NULL
+SELECT * FROM nc_log ORDER BY n;
+n
+0
+5
+7
+SELECT duckdb_check_copy('test.p2') AS result;
+result
+test.p2: identical, 2 rows in InnoDB and in the copy at POS
+# Foreign keys: the child first fails at its first chunk (nothing
+# imported); with foreign_key_checks = 0 it is imported
+CREATE TABLE fp (id INT PRIMARY KEY);
+CREATE TABLE fc (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES fp (id));
+SELECT duckdb_import('{"dir": "fk"}') AS result;
+ERROR HY000: duckdb_import UDF failed; test.fc: 0 of 1 live rows imported; the next chunk failed, nothing of it written: Cannot add or update a child row: a foreign key constraint fails (`test`.`fc`, CONSTRAINT `fc_ibfk_1` FOREIGN KEY (`p`) REFERENCES `fp` (`id`)) (error 1452); nothing imported
+SET SESSION foreign_key_checks = 0;
+SELECT duckdb_import('{"dir": "fk"}') AS result;
+result
+test.fc: 1 live rows inserted; test.fp: 1 live rows inserted
+SET SESSION foreign_key_checks = 1;
+SELECT * FROM fc;
+id	p
+1	1
+# Values refused before anything is written
+SELECT duckdb_import('{"dir": "bad"}') AS result;
+ERROR HY000: duckdb_import UDF failed; 2 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.k, id = 101: v: longer than varchar(10) holds
+Warning	3877	test.k, id = 102: more than once in the file
+Error	3200	duckdb_import UDF failed; 2 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+SELECT COUNT(*) FROM k WHERE id >= 100;
+COUNT(*)
+0
+# the empty ENUM value (strict mode cannot write it)
+CREATE TABLE en (id INT PRIMARY KEY, e ENUM('x', 'y'));
+SELECT duckdb_import('{"dir": "en"}') AS result;
+ERROR HY000: duckdb_import UDF failed; 1 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.en, id = 1: e: not a value of enum('x','y') (the empty value is refused in strict mode)
+Error	3200	duckdb_import UDF failed; 1 row(s) of the batch cannot be imported exactly (see SHOW WARNINGS, the first ones per table); nothing imported
+# columns: one missing, one extra
+SELECT duckdb_import('{"dir": "col"}') AS result;
+ERROR HY000: duckdb_import UDF failed; the columns of col/k.json are not the columns of test.k (see SHOW WARNINGS)
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3877	test.k: column w is in the file, not in the table
+Warning	3877	test.k: column v is in the table, not in the file
+Error	3200	duckdb_import UDF failed; the columns of col/k.json are not the columns of test.k (see SHOW WARNINGS)
+# Refused
+SELECT duckdb_import('{"dir": "k", "skip": {"test.k": 99}}');
+ERROR HY000: duckdb_import UDF failed; "skip" for test.k is 99, the file has 9 live rows
+SELECT duckdb_import('{"dir": "k", "skip": {"test.x": 1}}');
+ERROR HY000: duckdb_import UDF failed; "skip" names test.x, which is not a table of this import
+SELECT duckdb_import('{"dir": "k", "skip": {"test.k": -1}}');
+ERROR HY000: duckdb_import UDF failed; "skip" gives each table a number of rows: 'test.k'
+SELECT duckdb_import('{"dir": "k", "chunk_rows": 0}');
+ERROR HY000: duckdb_import UDF failed; chunk_rows is a number of rows from 1 to 1000000
+SELECT duckdb_import('{"dir": "k", "mode": "all"}');
+ERROR HY000: duckdb_import UDF failed; mode is "insert" (the default), "missing" or "replace"
+SELECT duckdb_import('{"dir": "k", "archived_to": "2000-01-01"}');
+ERROR HY000: duckdb_import UDF failed; unknown key "archived_to" (dir, tables, mode, skip, chunk_rows)
+SELECT duckdb_import('{"dir": "nosuch"}');
+ERROR HY000: duckdb_import UDF failed; nosuch/manifest.json is not a file: a batch directory holds a manifest.json (duckdb_export writes one)
+SELECT duckdb_import();
+ERROR HY000: Can't initialize function 'duckdb_import'; duckdb_import('{"dir": ...}'): one constant argument
+BEGIN;
+SELECT duckdb_import('{"dir": "k"}');
+ERROR HY000: duckdb_import UDF failed; not accepted inside a transaction
+ROLLBACK;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+SELECT duckdb_import('{"dir": "k"}');
+ERROR HY000: duckdb_import UDF failed; gtid_next must be AUTOMATIC: each chunk is a transaction with its own GTID
+SET gtid_next = 'AUTOMATIC';
+# sql_log_bin = 0: a table with a copy refused, one without imported
+# (no new GTID: the rows are not in the binary log)
+DELETE FROM k;
+DELETE FROM fc;
+DELETE FROM fp;
+SET SESSION sql_log_bin = 0;
+SELECT duckdb_import('{"dir": "k"}');
+ERROR HY000: duckdb_import UDF failed; sql_log_bin = 0: the rows of test.k would not be written to the binary log, and its DuckDB copy follows the binary log (it would silently differ from InnoDB); nothing imported
+SELECT duckdb_import('{"dir": "fk", "tables": ["test.fp"]}') AS result;
+result
+test.fp: 1 live rows inserted
+SET SESSION sql_log_bin = 1;
+SELECT * FROM fp;
+id
+1
+include/assert.inc [sql_log_bin = 0: no transaction of the import in the binary log]
+SET GLOBAL super_read_only = ON;
+SELECT duckdb_import('{"dir": "k"}');
+ERROR HY000: duckdb_import UDF failed; test.k: 0 of 9 live rows imported; the next chunk failed, nothing of it written: The MySQL server is running with the --super-read-only option so it cannot execute this statement (error 1290); nothing imported
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+# Privileges: FILE, INSERT; UPDATE too for missing and replace
+# (in a schema of its own: MTR lets every user write test)
+CREATE DATABASE imdb;
+CREATE TABLE imdb.t (id INT PRIMARY KEY);
+CREATE USER imp@localhost;
+GRANT SELECT ON imdb.* TO imp@localhost;
+SELECT duckdb_import('{"dir": "pr"}');
+ERROR HY000: duckdb_import UDF failed; the FILE privilege is required
+GRANT FILE ON *.* TO imp@localhost;
+SELECT duckdb_import('{"dir": "pr"}');
+ERROR HY000: duckdb_import UDF failed; INSERT privilege on imdb.t is required
+GRANT INSERT ON imdb.t TO imp@localhost;
+SELECT duckdb_import('{"dir": "pr"}') AS result;
+result
+imdb.t: 1 live rows inserted
+SELECT duckdb_import('{"dir": "pr", "mode": "missing"}');
+ERROR HY000: duckdb_import UDF failed; INSERT and UPDATE privilege on imdb.t is required
+SELECT * FROM imdb.t;
+id
+1
+# cleanup
+SET SESSION time_zone = DEFAULT;
+DROP USER imp@localhost;
+DROP DATABASE imdb;
+DROP TABLE h, orig, k, nc, nc_log, p2, fc, fp, en;
+Warnings:
+Warning	3877	DuckDB copy of test.k kept and marked stale: it holds archived rows
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

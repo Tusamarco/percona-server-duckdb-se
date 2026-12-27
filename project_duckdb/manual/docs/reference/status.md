@@ -8,8 +8,8 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 
 | Name | Variable Type | Variable Scope |
 |---|---|---|
-| [`duckdb_applied_file`](#duckdb_applied_file) | Integer | Global |
-| [`duckdb_applied_gtid`](#duckdb_applied_gtid) | Integer | Global |
+| [`duckdb_applied_file`](#duckdb_applied_file) | String | Global |
+| [`duckdb_applied_gtid`](#duckdb_applied_gtid) | String | Global |
 | [`duckdb_applied_position`](#duckdb_applied_position) | Integer | Global |
 | [`duckdb_apply_archived_rows`](#duckdb_apply_archived_rows) | Integer | Global |
 | [`duckdb_apply_batch_memory_max`](#duckdb_apply_batch_memory_max) | Integer | Global |
@@ -45,6 +45,7 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_apply_time_wait_commit_us`](#duckdb_apply_time_wait_commit_us) | Integer | Global |
 | [`duckdb_apply_time_write_us`](#duckdb_apply_time_write_us) | Integer | Global |
 | [`duckdb_apply_transactions_read`](#duckdb_apply_transactions_read) | Integer | Global |
+| [`duckdb_backup_state`](#duckdb_backup_state) | Integer | Global |
 | [`duckdb_enabled`](#duckdb_enabled) | Boolean | Global |
 | [`duckdb_executor_queue_length`](#duckdb_executor_queue_length) | Integer | Global |
 | [`duckdb_executor_queue_wait_us`](#duckdb_executor_queue_wait_us) | Integer | Global |
@@ -65,7 +66,7 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_memory_used_bytes`](#duckdb_memory_used_bytes) | Integer | Global |
 | [`duckdb_offload_decimal_reruns`](#duckdb_offload_decimal_reruns) | Integer | Global |
 | [`duckdb_offload_explained`](#duckdb_offload_explained) | Integer | Global |
-| [`duckdb_offload_last_refusal`](#duckdb_offload_last_refusal) | Integer | Global |
+| [`duckdb_offload_last_refusal`](#duckdb_offload_last_refusal) | String | Global |
 | [`duckdb_offload_out_of_memory`](#duckdb_offload_out_of_memory) | Integer | Global |
 | [`duckdb_offload_queries`](#duckdb_offload_queries) | Integer | Global |
 | [`duckdb_offload_refused`](#duckdb_offload_refused) | Integer | Global |
@@ -91,13 +92,13 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 
 ### `duckdb_applied_file` {#duckdb_applied_file}
 
-Type: Integer. Scope: Global.
+Type: String. Scope: Global.
 
 Binary log file of the applied position: DuckDB contains every change up to this file and `duckdb_applied_position`. Stored in DuckDB in the same transaction as the data, so it is exact after a crash.
 
 ### `duckdb_applied_gtid` {#duckdb_applied_gtid}
 
-Type: Integer. Scope: Global.
+Type: String. Scope: Global.
 
 GTID of the last transaction committed in DuckDB.
 
@@ -243,7 +244,7 @@ Applier state ([Troubleshooting](../operations/troubleshooting.md)).
 
 Type: Integer. Scope: Global.
 
-The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory.
+The applier state as a number: 0 idle, 1 reading, 2 waiting to commit, 3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory, 8 restoring a backup (replaying its binary log segment).
 
 ### `duckdb_apply_refresh_queue` {#duckdb_apply_refresh_queue}
 
@@ -310,6 +311,12 @@ Time spent writing batches in DuckDB (deletes, archive marks, appends), in micro
 Type: Integer. Scope: Global.
 
 Transactions read that change loaded tables.
+
+### `duckdb_backup_state` {#duckdb_backup_state}
+
+Type: Integer. Scope: Global.
+
+An online backup begun with `duckdb_backup_begin` and not ended yet: `begun <time> into <directory>, binary logs held from <file>`; empty when none is pending ([Backup and restore](../operations/backup.md#xtrabackup)).
 
 ### `duckdb_enabled` {#duckdb_enabled}
 
@@ -433,7 +440,7 @@ EXPLAIN of statements that would run in DuckDB.
 
 ### `duckdb_offload_last_refusal` {#duckdb_offload_last_refusal}
 
-Type: Integer. Scope: Global.
+Type: String. Scope: Global.
 
 Reason of the last refusal, as a reason code and its explanation (see [Refusal reasons](refusals.md)).
 

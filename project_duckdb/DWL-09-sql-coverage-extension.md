@@ -1080,7 +1080,9 @@ collation and still be spelled differently in a group: it follows the
 grouped string rule (`grouped_value()`: one spelling per group, checked in
 the query, otherwise InnoDB answers; with `duckdb_grouped_spelling = ANY`,
 any spelling). Without `ONLY_FULL_GROUP_BY` MySQL
-shows some row's value: refused, `ungrouped_column:<name>`. MTR
+shows some row's value: refused, `ungrouped_column:<name>` (since
+2026-12-26 offloaded on request with `duckdb_offload_ungrouped_columns =
+ANY_VALUE`: see Follow-ups). MTR
 `offload_group_dependent` (TPC-C checks 8 and 9 as sysbench-tpcc runs
 them, dependence through a primary key and through an equality, select
 list / HAVING / ORDER BY, a `_ci` string with one and with two spellings,
@@ -1380,3 +1382,28 @@ All four agreed by Marco on 2026-12-01.
   their refused reasons, DWL#20 aggregated refusal reasons).
 - Whether `_ci` LIKE can be exact in DuckDB, or stays refused for some
   collations.
+
+## Follow-ups
+
+- Item 13, done 2026-12-26 (Marco, after a WooCommerce report:
+  `GROUP BY product_id ORDER BY date_created DESC LIMIT 100`, refused
+  `ungrouped_column`): `duckdb_offload_ungrouped_columns` = REFUSE
+  (default) | ANY_VALUE, global, session and SET_VAR. Without
+  `ONLY_FULL_GROUP_BY` MySQL shows the value of a row its plan chooses,
+  which we cannot reproduce; ANY_VALUE shows the row with the smallest
+  primary key of the column's table (`arg_min_null`, NULL included), for
+  the value and its sort weight alike, so a `_ci` string is never sorted
+  by a value from another row; a `_ci` string of a derived table (no key)
+  stays refused. Precedent: `duckdb_offload_float_aggregates`. MTR
+  `offload_ungrouped`.
+- Bug fixed 2026-12-27 (Marco, a second WooCommerce report: SUMs without
+  GROUP BY beside `COALESCE(coupons_count, 0)`, a column of a LEFT JOIN
+  derived table): a block with aggregates and no GROUP BY is one group,
+  but the rule above ran only after an explicit GROUP BY, so the column
+  reached DuckDB's binder ("must appear in the GROUP BY clause"), with
+  DuckDB's text as the refusal. The block is now treated as grouped
+  (`Query_block::is_implicitly_grouped()`): refused `ungrouped_column`, or
+  offloaded with ANY_VALUE. With it, a column of a derived table (no key)
+  shows `first()`, the first row DuckDB meets, NULL included: `any_value()`
+  skips NULLs, a value MySQL could not show when the rows met first hold
+  NULL (a LEFT JOIN without a match). MTR `offload_ungrouped`.

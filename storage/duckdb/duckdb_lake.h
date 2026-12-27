@@ -28,6 +28,10 @@ class THD;
 
 namespace duckdb_se {
 
+/** The message of a loadable function's error, with DuckDB's text for a
+    task interrupted by KILL ("INTERRUPT Error: Interrupted!") written as
+    "interrupted"; the rest of the message (a resume call) is kept. */
+std::string udf_error_text(const std::string &err);
 /** Runs one statement on a DuckDB connection. Call only on an executor thread. */
 bool run_sql(duckdb_connection con, const std::string &sql, std::string *err);
 /** Runs a query and returns its first value as text. Executor thread only. */
@@ -54,6 +58,12 @@ struct LakeSettings {
   /** duckdb_tmp_path: where DuckDB spills (empty: <data_path>/tmp; a
       relative path against the datadir). */
   const char *tmp_path;
+  /** duckdb_restore_path: where backups are read from by
+      duckdb_history_restore (DWL#14 14f); empty: none. */
+  const char *restore_path;
+  /** duckdb_files_path: where the import and export functions read and
+      write files (DWL#14 14g); empty: none. */
+  const char *files_path;
 };
 
 /**
@@ -123,6 +133,10 @@ class Lake {
   bool is_open() const { return m_db != nullptr; }
   /** Resolved lake directory, empty when closed. */
   const std::string &path() const { return m_path; }
+  /** Resolved duckdb_restore_path, empty when unset or closed. */
+  const std::string &restore_path() const { return m_restore_path; }
+  /** Resolved duckdb_files_path, empty when unset or closed. */
+  const std::string &files_path() const { return m_files_path; }
 
   /**
     Resolves and checks the lake directory, creates what is missing, starts the
@@ -167,6 +181,8 @@ class Lake {
   /** Internal connection for setup and settings; operations get their own. */
   duckdb_connection m_admin{nullptr};
   std::string m_path;
+  std::string m_restore_path;
+  std::string m_files_path;
   /** The WAL file while the lake is open, for wal_bytes(). */
   std::mutex m_wal_mutex;
   std::string m_wal_path;

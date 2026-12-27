@@ -6,6 +6,10 @@ duckdb_applied_file:
     transaction as the data, so it is exact after a crash.'
 duckdb_applied_gtid:
   description: GTID of the last transaction committed in DuckDB.
+duckdb_backup_state:
+  description: 'An online backup begun with `duckdb_backup_begin` and not ended
+    yet: `begun <time> into <directory>, binary logs held from <file>`; empty
+    when none is pending ([Backup and restore](../operations/backup.md#xtrabackup)).'
 duckdb_applied_position:
   description: 'Offset in `duckdb_applied_file` of the applied position: the end
     of the last transaction committed in DuckDB.'
@@ -78,7 +82,8 @@ duckdb_apply_reader_state:
   description: Applier state ([Troubleshooting](../operations/troubleshooting.md)).
 duckdb_apply_reader_state_code:
   description: 'The applier state as a number: 0 idle, 1 reading, 2 waiting to commit,
-    3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory.'
+    3 committing, 4 refreshing, 5 error, 6 stopped, 7 waiting for DuckDB memory,
+    8 restoring a backup (replaying its binary log segment).'
 duckdb_apply_refresh_queue:
   description: Refreshes after DDL queued or running on the applier's refresh worker.
 duckdb_apply_row_events_read:

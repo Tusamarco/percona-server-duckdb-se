@@ -1,0 +1,200 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'replicated history import .* not applied here");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog reader stopped: replicated history request .* history import of test.h");
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+CREATE TABLE h (id INT PRIMARY KEY, v INT, j JSON)
+SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h VALUES (1, 1, '{"b": 1, "a": 2.50}'), (2, 2, NULL), (3, 3, '[1]'),
+(4, 4, NULL), (5, 5, NULL), (6, 6, NULL);
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE h2 (id INT PRIMARY KEY, v INT)
+SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO h2 VALUES (1, 10), (2, 20), (3, 30);
+ALTER TABLE h2 SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id <= 4;
+SET gtid_next = 'AUTOMATIC';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h2 WHERE id <= 2;
+SET gtid_next = 'AUTOMATIC';
+include/rpl/sync_to_replica.inc
+# The batch, exported on the source; each server reads it from its mount
+SELECT duckdb_export('{"dir": "e1", "tables": ["test.h", "test.h2"], "scope": "FULL"}') AS result;
+result
+exported 2 table(s), 9 rows (parquet, scope FULL) to e1: manifest.json
+# After the export: the archived rows deleted everywhere, no undo
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id <= 4', FALSE, TRUE) AS result;
+result
+request <n>: 4 rows deleted (replicated); undo skipped (session: duckdb_history_undo = OFF)
+SELECT duckdb_history_delete('DELETE FROM h2 WHERE id <= 2', FALSE, TRUE) AS result;
+result
+request <n>: 2 rows deleted (replicated); undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+5	5	NULL
+6	6	NULL
+include/rpl/sync_to_replica.inc
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+5	5	NULL
+6	6	NULL
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h2 ORDER BY id;
+id	v
+3	30
+# Refused before anything is written
+SET SESSION sql_log_bin = 0;
+SELECT duckdb_history_import('{"dir": "e1", "replicate": true}') AS result;
+ERROR HY000: duckdb_history_import UDF failed; replicated mode with sql_log_bin = 0: the request would not reach the other servers
+SET SESSION sql_log_bin = 1;
+# check only counts here, nothing to replicate
+SET SESSION duckdb_history_check_only = ON;
+SELECT duckdb_history_import('{"dir": "e1", "replicate": true}') AS result;
+result
+check only: test.h: 4 archived rows would be imported, 0 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB); test.h2: 2 archived rows would be imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB)
+SET SESSION duckdb_history_check_only = OFF;
+# The replicated import: both servers get the rows of both tables back
+SELECT duckdb_history_import('{"dir": "e1", "replicate": true}') AS result;
+result
+test.h: request <n>, 4 archived rows imported, 0 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>); test.h2: request <n>, 2 archived rows imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>) (replicated)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+1	1	{"a": 2.5, "b": 1}
+2	2	NULL
+3	3	[1]
+4	4	NULL
+5	5	NULL
+6	6	NULL
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h2 ORDER BY id;
+id	v
+1	10
+2	20
+3	30
+include/rpl/sync_to_replica.inc
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+1	1	{"a": 2.5, "b": 1}
+2	2	NULL
+3	3	[1]
+4	4	NULL
+5	5	NULL
+6	6	NULL
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h2 ORDER BY id;
+id	v
+1	10
+2	20
+3	30
+n	MODE	KIND	TABLE_NAME	ROWS_CHANGED	STATE	UNDO_MODE	has_gtid	has_key
+1	replicated	DELETE	h	4	done	skipped (session)	1	1
+2	replicated	DELETE	h2	2	done	skipped (session)	1	1
+3	replicated	IMPORT	h	4	done	table	1	1
+4	replicated	IMPORT	h2	2	done	table	1	1
+# Undo on the replica changes the replica only
+result
+request <n> undone: 4 imported rows removed, 0 replaced rows given their values back
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+5	5	NULL
+6	6	NULL
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+1	1	{"a": 2.5, "b": 1}
+2	2	NULL
+3	3	[1]
+4	4	NULL
+5	5	NULL
+6	6	NULL
+# The same import of h again: nothing to do on the source; the replica,
+# whose history now differs, records it as failed and goes on
+SELECT duckdb_history_import('{"dir": "e1", "tables": ["test.h"], "replicate": true}') AS result;
+result
+test.h: request <n>, 0 archived rows imported, 4 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB) (replicated)
+include/rpl/sync_to_replica.inc
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+5	5	NULL
+6	6	NULL
+SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS ORDER BY ID DESC LIMIT 1;
+STATE
+failed: the file's rows compare differently here (4 to import, 0 present, 0 different, 0 pending a delete) than on the source (0 to import, 4 present, 0 different, 0 pending a delete): this copy's history is not the source's, nothing imported
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+VARIABLE_VALUE
+idle
+# a local import on the replica repairs it
+SELECT duckdb_history_import('{"dir": "e1", "tables": ["test.h"]}') AS result;
+result
+test.h: request <n>, 4 archived rows imported, 0 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+1	1	{"a": 2.5, "b": 1}
+2	2	NULL
+3	3	[1]
+4	4	NULL
+5	5	NULL
+6	6	NULL
+# The file missing on the replica: its applier stops
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM h WHERE id = 3', FALSE, TRUE) AS result;
+result
+request <n>: 1 rows deleted (replicated); undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+SELECT duckdb_history_import('{"dir": "e1", "tables": ["test.h"], "replicate": true}') AS result;
+result
+test.h: request <n>, 1 archived rows imported, 3 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>) (replicated)
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+1	1	{"a": 2.5, "b": 1}
+2	2	NULL
+3	3	[1]
+4	4	NULL
+5	5	NULL
+6	6	NULL
+include/rpl/sync_to_replica.inc
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_reader_state';
+VARIABLE_VALUE
+error: replicated history request KEY: history import of test.h: VARDIR/tmp/duckdb_files_2/e1/test.h.parquet is not a file on this server; every server reads the batch at the same path under its duckdb_files_path: put it there, then SET GLOBAL duckdb_enable = OFF and ON to resume the applier
+# row 3 is still deleted here
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+1	1	{"a": 2.5, "b": 1}
+2	2	NULL
+4	4	NULL
+5	5	NULL
+6	6	NULL
+# the file back, the applier restarted: the import is applied
+SET GLOBAL duckdb_enable = OFF;
+SET GLOBAL duckdb_enable = ON;
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+id	v	j
+1	1	{"a": 2.5, "b": 1}
+2	2	NULL
+3	3	[1]
+4	4	NULL
+5	5	NULL
+6	6	NULL
+SELECT STATE FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS ORDER BY ID DESC LIMIT 1;
+STATE
+done
+# cleanup
+DROP TABLE h, h2;
+Warnings:
+Warning	3877	DuckDB copy of test.h kept and marked stale: it holds archived rows
+Warning	3877	DuckDB copy of test.h2 kept and marked stale: it holds archived rows
+DROP DATABASE __duckdb;
+include/rpl/sync_to_replica.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+copies
+0
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;
+include/rpl/deinit.inc

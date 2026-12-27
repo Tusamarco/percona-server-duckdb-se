@@ -1,0 +1,32 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+CREATE TABLE g (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO g VALUES (1, 1);
+ALTER TABLE g SECONDARY_LOAD;
+FLUSH BINARY LOGS;
+INSERT INTO g VALUES (2, 2);
+# The export waits for the applier, then stops before its snapshot;
+# meanwhile a transaction commits and is held before its DuckDB commit
+SET DEBUG_SYNC = 'duckdb_export_before_snapshot SIGNAL at_snapshot WAIT_FOR go';
+SELECT duckdb_export('{"dir": "e1", "tables": ["test.g"], "format": "json"}') AS result;
+SET DEBUG_SYNC = 'now WAIT_FOR at_snapshot';
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO g VALUES (3, 3);
+SET DEBUG_SYNC = 'now SIGNAL go';
+result
+exported 1 table(s), 2 rows (json, scope LIVE) to e1: manifest.json
+SET DEBUG_SYNC = 'RESET';
+# row 3 is not in the file, its GTID not in gtid_set
+{"id":1,"v":1}
+{"id":2,"v":2}
+gtid_set equals gtid_executed before the held transaction
+gtid_set differs from gtid_executed now
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+# Applied: the next export holds every GTID
+SELECT duckdb_export('{"dir": "e2", "tables": ["test.g"], "format": "json"}') AS result;
+result
+exported 1 table(s), 3 rows (json, scope LIVE) to e2: manifest.json
+{"id":1,"v":1}
+{"id":2,"v":2}
+{"id":3,"v":3}
+gtid_set equals gtid_executed now
+DROP TABLE g;

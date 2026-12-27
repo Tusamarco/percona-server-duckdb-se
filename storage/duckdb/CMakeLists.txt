@@ -33,11 +33,15 @@ MYSQL_ADD_PLUGIN(duckdb
   duckdb_applier.cc
   duckdb_binlog_reader.cc
   duckdb_changes.cc
+  duckdb_backup.cc
   duckdb_check.cc
   duckdb_collation.cc
   duckdb_cpus.cc
   duckdb_ddl.cc
   duckdb_executor.cc
+  duckdb_files.cc
+  duckdb_history_import.cc
+  duckdb_live_import.cc
   duckdb_guard.cc
   duckdb_history_requests.cc
   duckdb_i_s.cc

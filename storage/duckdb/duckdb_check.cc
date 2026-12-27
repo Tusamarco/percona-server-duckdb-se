@@ -170,7 +170,7 @@ char *check_main(UDF_INIT *initid, UDF_ARGS *args, char * /*result*/,
       err = "internal error";
     }
     if (st->failed && !thd->is_error())
-      my_error(ER_UDF_ERROR, MYF(0), kName, err.c_str());
+      my_error(ER_UDF_ERROR, MYF(0), kName, udf_error_text(err).c_str());
   }
   if (st->failed) {
     *error = 1;

@@ -16,6 +16,8 @@
 #ifndef STORAGE_DUCKDB_DUCKDB_JSON_H_
 #define STORAGE_DUCKDB_DUCKDB_JSON_H_
 
+#include <string>
+
 class THD;
 
 namespace duckdb_se {
@@ -30,6 +32,16 @@ void set_json_thd(THD *thd);
 /** Gives the row decoder the server's binary JSON -> text conversion
     (plugin init). */
 void install_json_decoder();
+
+/**
+  JSON text as MySQL stores and prints it (parsed, stored in the binary
+  format, printed as Field_json::val_str does): the text the copy holds
+  for a JSON value (DWL#14 14g-2, imported values). Needs a server session
+  on the thread (current_thd, or the applier's). true with *err when the
+  text is not valid JSON.
+*/
+bool json_text_to_mysql_text(const std::string &in, std::string *out,
+                             std::string *err);
 
 }  // namespace duckdb_se
 

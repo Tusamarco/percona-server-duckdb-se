@@ -655,6 +655,8 @@ bool compare_history_structure(
 
 }  // namespace
 
+std::string gtid_executed_set() { return executed_gtid_set(); }
+
 void request_refresh(const std::string &db, const std::string &table,
                      const ColumnRenames &renames, const RefreshFrom &from,
                      const ColumnOps &ops, bool in_place_only) {
@@ -1369,6 +1371,11 @@ InPlace change_in_place(THD *thd, const TABLE &table, const std::string &db,
 }
 
 }  // namespace
+
+std::string copy_column_signature(const Field &f,
+                                  const std::string &duck_type) {
+  return column_signature(f, duck_type);
+}
 
 bool load_table_into_lake(THD *thd, const TABLE &table) {
   const auto start = std::chrono::steady_clock::now();

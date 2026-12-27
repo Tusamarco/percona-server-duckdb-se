@@ -240,9 +240,23 @@ bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
   // the group (ONLY_FULL_GROUP_BY): its weight is the same in every row of
   // the group, which DuckDB wants as any_value() (found with DWL#9 7b,
   // 2026-12-09: `GROUP BY id` then `v = 'X'` on a _ci column).
+  // Without ONLY_FULL_GROUP_BY (duckdb_offload_ungrouped_columns =
+  // ANY_VALUE) the weights differ in the group: the weight of the row whose
+  // value is shown (field() in duckdb_offload_blocks.cc).
   if (owner == m_block && m_block->post_group && m_block->agg_depth == 0 &&
-      m_block->grouped.count(f->field) == 0)
-    *out = "any_value(" + *out + ")";
+      m_block->grouped.count(f->field) == 0) {
+    if ((m_thd->variables.sql_mode & MODE_ONLY_FULL_GROUP_BY) == 0) {
+      // The weight may be asked for without the value (ORDER BY only).
+      if (ungrouped_columns(m_thd) == UngroupedColumns::REFUSE)
+        return refuse(std::string("ungrouped_column:") + f->field_name);
+      if (ti.pk.empty())
+        return refuse(std::string("ungrouped_column:") + f->field_name +
+                      " (no key to choose the row)");
+      *out = "arg_min_null(" + *out + ", " + ti.pk + ")";
+    } else {
+      *out = "any_value(" + *out + ")";
+    }
+  }
   return false;
 }
 

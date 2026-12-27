@@ -63,11 +63,19 @@ operation.
   one refresh at a time, and the table is answered by InnoDB until it is
   done. Column changes that keep the other columns as they are change the
   copy in place instead (see [DDL](../using/ddl.md)).
+- XtraBackup does not back up the copy by itself: an online backup runs
+  `duckdb_backup_begin` before XtraBackup and `duckdb_backup_end` after it,
+  with no DDL on tables with a copy meanwhile (XtraBackup's default
+  `--lock-ddl=ON`). `CLONE INSTANCE` does not copy it either: the same
+  functions go around the CLONE and the copy is moved to the recipient by
+  hand. XtraBackup or CLONE handling the copy by themselves and a logical
+  backup of history tables are not available yet (see
+  [Backup and restore](backup.md)).
 
 ## Replicas
 
-- Replicas are tested with a source without the plugin (see
-  [Replicas](../config/replicas.md)).
+- Replicas are tested with a source without the plugin, and with the
+  plugin on both servers (see [Replicas](../config/replicas.md)).
 - Loads, unloads and the grant of the history privilege need
   `sql_log_bin = 0` on the replica (server behavior).
 - With `super_read_only = ON`, the refresh after a replicated DDL works only
@@ -75,9 +83,10 @@ operation.
 
 ## Testing
 
-The MTR suite (`storage/duckdb/mysql-test/duckdb`, 91 tests) covers the
-features. Restarts with special options, replicas, semi-synchronous
-replication and performance are tested by hand.
+The MTR suite (`storage/duckdb/mysql-test/duckdb`, 103 tests) covers the
+features, replication from a source to a replica included (the `*_rpl`
+tests). Restarts with special options, semi-synchronous replication and
+performance are tested by hand.
 
 ## Upgrade note: CHAR values loaded with PAD_CHAR_TO_FULL_LENGTH
 

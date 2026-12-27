@@ -26,6 +26,7 @@ fork of DuckDB.
 | Learn how each part works | [Architecture](architecture/index.md) |
 | Look up a variable, a status variable, a function | [Reference](reference/variables.md) |
 | Watch it and solve problems | [Monitoring](operations/monitoring.md), [Troubleshooting](operations/troubleshooting.md) |
+| Back up, restore, import and export | [Backup and restore](operations/backup.md), [Import and export](operations/import-export.md) |
 
 ## The idea in one picture
 

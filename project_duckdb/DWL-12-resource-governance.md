@@ -417,6 +417,21 @@ earlier runs, the cost only for a first run.
    reference manual (`manual/`, replacing HOWTO) is merged with this
    worklog.
 
+9. **Fixed after the merge (2026-12-26): MTR `apply_large_out_of_memory`.**
+   It failed once, 2026-12-25, in the full suite with `--parallel=2`
+   before the DWL#14 merge: the data was right (20001 rows on InnoDB and on
+   the copy), but `duckdb_apply_pieces` grew by less than 20 for a
+   20,000-row transaction applied in pieces of 1000 rows. It did not fail
+   in 7 runs the same day, and the server log of the failing run was lost,
+   so the test now prints the applier counters and its log lines for the
+   transaction when the check fails. The next full suite (2026-12-26)
+   printed them: a test bug. The pass that commits writes 19 pieces (a
+   piece closes at the first rows event past 1000 rows), and the failed
+   pass adds the pieces it wrote before DuckDB ran out of memory: none
+   when that happens at the very first piece, as under the load of a
+   parallel worker (17 -> 36). The test now checks at least 10 pieces (the
+   transaction went in pieces), not 20.
+
 ## Test Plan
 
 - TPC-H at 8 and 16 streams (`tpch_spill_check.sh`, HammerDB): short query

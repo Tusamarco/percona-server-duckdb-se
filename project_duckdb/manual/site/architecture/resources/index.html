@@ -1,0 +1,3153 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../guard/">
+      
+      
+        <link rel="next" href="../history-requests/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Resource governance - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#resource-governance" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Resource governance
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/variables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../operations/backup/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/comparison/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/sql-support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../applier/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../offload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-two-mandatory-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The two mandatory limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#query-slots-and-lanes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query slots and lanes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Query slots and lanes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-the-lane-of-a-statement-is-chosen" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How the lane of a statement is chosen
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-shape-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The shape history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#waiting-for-a-place" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Waiting for a place
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#out-of-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Out of memory
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Out of memory">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-applier" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The applier
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cpus-available" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CPUs available
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="CPUs available">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-thread-count-above-the-cpus-available" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A thread count above the CPUs available
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#checkpoints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checkpoints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#batch-memory-cap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batch memory cap
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sizing-mysqlds-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sizing mysqld's memory
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/refusals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison with other implementations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-two-mandatory-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The two mandatory limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#query-slots-and-lanes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query slots and lanes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Query slots and lanes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-the-lane-of-a-statement-is-chosen" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How the lane of a statement is chosen
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-shape-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The shape history
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#waiting-for-a-place" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Waiting for a place
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#out-of-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Out of memory
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Out of memory">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-applier" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The applier
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cpus-available" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CPUs available
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="CPUs available">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-thread-count-above-the-cpus-available" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A thread count above the CPUs available
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#checkpoints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checkpoints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#batch-memory-cap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batch memory cap
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sizing-mysqlds-memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sizing mysqld's memory
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="resource-governance">Resource governance<a class="headerlink" href="#resource-governance" title="Permanent link">&para;</a></h1>
+<p>DuckDB runs inside mysqld, next to InnoDB and the connection threads. This
+page describes how the plugin bounds what DuckDB may take: memory, threads,
+the number of offloaded queries that compute at the same time, and the
+memory of the binlog applier's batches. It also describes what happens when
+DuckDB runs out of memory, how the plugin counts the CPUs it may use, and
+how DuckDB checkpoints its write-ahead log. The steps to configure these
+settings are in <a href="../../config/resources/">Resources (memory, CPUs, checkpoints)</a>.</p>
+<h2 id="the-two-mandatory-limits">The two mandatory limits<a class="headerlink" href="#the-two-mandatory-limits" title="Permanent link">&para;</a></h2>
+<p><a href="../../reference/variables/#duckdb_memory_limit"><code>duckdb_memory_limit</code></a> and
+<a href="../../reference/variables/#duckdb_threads"><code>duckdb_threads</code></a> have no
+default on purpose. If one of them is missing, the plugin writes
+<code>duckdb_memory_limit is not set; ... Plugin not loaded.</code> (or the same for
+<code>duckdb_threads</code>) to the error log and the server starts without the
+plugin. The plugin cannot guess how much of the machine the analytical work
+may take away from InnoDB: we must say it.</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>What it bounds</th>
+<th>Range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>duckdb_memory_limit</code></td>
+<td>DuckDB's <code>memory_limit</code>: the buffer manager's limit for the whole embedded database (cached table blocks, operator state of every query, changes not yet checkpointed, the applier's commits)</td>
+<td>at least 256 MiB</td>
+</tr>
+<tr>
+<td><code>duckdb_threads</code></td>
+<td>DuckDB's <code>threads</code>: the worker threads every query uses</td>
+<td>1 to the <a href="#cpus-available">CPUs available</a></td>
+</tr>
+</tbody>
+</table>
+<p>Both are global and dynamic. A new value is applied to DuckDB in the
+variable's check callback (<code>SET memory_limit</code>, <code>SET threads</code>), so a value
+DuckDB refuses is an error of the <code>SET GLOBAL</code> statement and the old value
+stays. While the lake is closed (<code>duckdb_enable = OFF</code>) the value is used
+at the next open. Both map to DuckDB settings described in the
+<a href="https://duckdb.org/docs/stable/configuration/overview.html">DuckDB configuration reference</a>.</p>
+<p>DuckDB has one memory limit for the whole database and no limit per query
+or per connection, so the plugin cannot enforce an exact memory limit per
+query. What uses memory in a query is operator state inside DuckDB (the
+build side of hash joins, aggregates, sorts). Most of it spills to the
+temporary directory (<a href="../../reference/variables/#duckdb_tmp_path"><code>duckdb_tmp_path</code></a>,
+by default <code>tmp/</code> under the lake directory) above the limit; what cannot
+spill ends in an <a href="#out-of-memory">out of memory</a> error. The plugin bounds
+memory indirectly instead: through the number of queries that compute at
+once (<a href="#query-slots-and-lanes">query slots</a>) and the size of the applier's
+batches (<a href="#batch-memory-cap">batch memory cap</a>).</p>
+<p>Results stream to the client chunk by chunk. A whole result is held in
+memory only when the plugin must catch an error before the first row is
+sent: the check of grouped values spelled differently
+(<code>duckdb_grouped_spelling</code>), the check of unsigned subtraction, and DECIMAL
+results above 38 digits with <code>duckdb_decimal_overflow</code> set to <code>FALLBACK</code> or
+<code>ROUND</code>.</p>
+<h2 id="query-slots-and-lanes">Query slots and lanes<a class="headerlink" href="#query-slots-and-lanes" title="Permanent link">&para;</a></h2>
+<p>Many memory-heavy queries running together exceed <code>duckdb_memory_limit</code>,
+spill, and then all of them slow down. The plugin therefore admits only
+<a href="../../reference/variables/#duckdb_max_concurrent_queries"><code>duckdb_max_concurrent_queries</code></a>
+offloaded statements into DuckDB at the same time. The default, 0, means
+max(2, CPUs available / 4). A statement holds its place from just before
+DuckDB starts computing until the statement ends, sending rows included.
+EXPLAIN takes no place.</p>
+<p>So that short queries do not wait behind heavy ones, the places are split
+into two lanes:</p>
+<ul>
+<li><a href="../../reference/variables/#duckdb_short_queries_reserved"><code>duckdb_short_queries_reserved</code></a>
+  places (default 1) are kept for short queries. The value used is at least
+  1 and at most <code>duckdb_max_concurrent_queries - 1</code>; with a limit of 1
+  there are no lanes.</li>
+<li>Heavy queries run in the other places: at most
+  <code>duckdb_max_concurrent_queries - duckdb_short_queries_reserved</code> at once.</li>
+<li>Short queries run in any free place, so a short query never waits only
+  because heavy queries are running.</li>
+</ul>
+<p>With <code>duckdb_max_concurrent_queries = 4</code> and the default reservation, at
+most 3 heavy queries run at once, and a fourth place is always open to a
+short query.</p>
+<p>The lane decides only who may start. Every running query uses all of
+DuckDB's threads (<code>duckdb_threads</code>), so fewer heavy queries at once does not
+mean less CPU for each of them. Measured on TPC-H SF10 with 16 concurrent
+streams, keeping 1 place for short queries kept their times close to their
+times alone and made the total run 7% longer; keeping half the places
+doubled the total time, because the reserved places stayed idle while heavy
+queries waited. Hence the default of 1.</p>
+<pre class="mermaid"><code>flowchart LR
+    Q[Offloaded statement] --&gt; L{Lane?}
+    L --&gt;|short| S{Any place free?}
+    L --&gt;|heavy| H{Heavy places free&lt;br/&gt;and any place free?}
+    S --&gt;|yes| R[Runs in DuckDB]
+    H --&gt;|yes| R
+    S --&gt;|no| W1[Waits: short lane]
+    H --&gt;|no| W2[Waits: heavy lane]
+    W1 --&gt; S
+    W2 --&gt; H
+    R --&gt; E[Statement ends:&lt;br/&gt;place freed, time recorded]</code></pre>
+<h3 id="how-the-lane-of-a-statement-is-chosen">How the lane of a statement is chosen<a class="headerlink" href="#how-the-lane-of-a-statement-is-chosen" title="Permanent link">&para;</a></h3>
+<p>The plugin chooses the lane once per statement, just before it asks for a
+place, in this order:</p>
+<ol>
+<li>
+<p><strong>The hint or the session.</strong>
+   <a href="../../reference/variables/#duckdb_query_lane"><code>duckdb_query_lane</code></a> =
+   <code>SHORT</code> or <code>HEAVY</code> decides. It is a session variable (its global value is
+   the default of new sessions) and can be set for one statement with an
+   <a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>.
+   No privilege is needed. The default, <code>AUTO</code>, goes on to the next rules.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="cm">/*+ SET_VAR(duckdb_query_lane = SHORT) */</span><span class="w"> </span><span class="n">region</span><span class="p">,</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span>
+<span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">region</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p><strong>Earlier runs of the same shape.</strong> If the statement's shape ran in
+   DuckDB before, it is short when the average time of those runs is below
+   <a href="../../reference/variables/#duckdb_short_query_time"><code>duckdb_short_query_time</code></a>
+   (default 500 ms), heavy otherwise. The shape is MySQL's statement digest
+   (values replaced by <code>?</code>, so <code>BETWEEN 200 AND 4000</code> and <code>BETWEEN 100 AND
+   3000</code> are the same shape) combined with the current database.
+   Identifiers count as written. The time recorded is how long the statement
+   held its place, from admission to the end of the statement; each new run
+   counts for 30% of the average, so one unusual run moves the average, not
+   the lane at once. A statement with no digest (digest disabled, or longer
+   than <code>max_digest_length</code>) has no shape. Prepared statements have one.</p>
+</li>
+<li><strong>The InnoDB cost, for a first run.</strong> With <code>use_secondary_engine = ON</code>,
+   MySQL plans the statement for InnoDB first. The plugin keeps the cost of
+   that plan, and a statement seen for the first time is short when that
+   cost is below
+   <a href="../../reference/variables/#duckdb_short_query_cost"><code>duckdb_short_query_cost</code></a>.
+   The default, 0, does not use the cost: the cost grows with the data
+   (TPC-H short queries cost about 3 million at SF10 and about 30 million at
+   SF100), so no value fits every server. Choose it from the costs of known
+   short and heavy queries (<code>Last_query_cost</code> after the query ran with
+   <code>use_secondary_engine = OFF</code>).</li>
+<li><strong>Otherwise heavy.</strong> With <code>use_secondary_engine = FORCED</code>, and in FULL
+   scope, MySQL makes no InnoDB plan, so a first run has no cost and goes to
+   the heavy lane. Its next runs have a recorded time.</li>
+</ol>
+<p>The cost MySQL gives the plan it makes for DuckDB is not used: MySQL costs
+the DuckDB tables as if they had no indexes, and the numbers bear no
+relation to the time. DuckDB's own row estimates were measured as an
+alternative and rejected: they predicted the time worse than the InnoDB
+cost and need a second DuckDB planning per query.</p>
+<p>On a busy server queries run slower, so a statement close to the limit (a
+400 ms query with the 500 ms default) can move to the heavy lane while the
+load lasts. This is the safe direction: a heavy query in the short lane
+would slow every short query, a short query in the heavy lane slows only
+itself. When it matters, raise <code>duckdb_short_query_time</code> or set
+<code>duckdb_query_lane = SHORT</code> for that statement.</p>
+<h3 id="the-shape-history">The shape history<a class="headerlink" href="#the-shape-history" title="Permanent link">&para;</a></h3>
+<p>The average times are kept in memory, in a least recently used list bounded
+by <a href="../../reference/variables/#duckdb_lane_history_size"><code>duckdb_lane_history_size</code></a>
+bytes (default 1 MiB). The plugin counts what the list and its hash index
+allocate: about 121 bytes per shape were measured, so 1 MiB holds about
+8,600 shapes (malloc's own overhead comes on top). When the history is full
+the least recently used shapes are dropped; lowering the variable drops
+them at once. With 0 nothing is kept and the lane comes only from rule 1 and
+rule 3. The history is per shape, not per text, and is never invalidated by
+writes: a run time stays a good guide when rows change.</p>
+<p>To turn the lanes off, <code>SET GLOBAL duckdb_query_lane = SHORT</code>: every new
+session then takes any free place.</p>
+<p>The optimizer trace shows the decision of each statement in a
+<code>duckdb_lane</code> object: <code>lane</code>, <code>reason</code>, and when known <code>innodb_cost</code> and
+<code>average_ms</code>. See <a href="../observability/#optimizer-trace">Observability</a>.</p>
+<h3 id="waiting-for-a-place">Waiting for a place<a class="headerlink" href="#waiting-for-a-place" title="Permanent link">&para;</a></h3>
+<p>A statement that cannot start waits, visibly:</p>
+<ul>
+<li><code>SHOW PROCESSLIST</code> shows <code>Waiting to run in DuckDB: heavy lane, N of M
+  heavy queries running (duckdb_max_concurrent_queries L, R kept for short
+  queries)</code> or <code>Waiting to run in DuckDB: short lane, N of L queries running
+  (duckdb_max_concurrent_queries)</code>.</li>
+<li>The Performance Schema stage is <code>stage/duckdb/waiting to run in DuckDB
+  (heavy lane)</code> or <code>stage/duckdb/waiting to run in DuckDB (short lane)</code>.</li>
+</ul>
+<p><code>KILL QUERY</code> and <code>max_execution_time</code> end the wait with the usual error.
+This also holds with <code>use_secondary_engine = ON</code>: a statement killed while
+waiting ends there and never goes on to InnoDB.</p>
+<p>The counters are status variables:
+<a href="../../reference/status/#duckdb_queries_running"><code>duckdb_queries_running</code></a>
+with <code>_short</code> and <code>_heavy</code>,
+<a href="../../reference/status/#duckdb_queries_short"><code>duckdb_queries_short</code></a> and
+<a href="../../reference/status/#duckdb_queries_heavy"><code>duckdb_queries_heavy</code></a>
+(statements admitted per lane),
+<a href="../../reference/status/#duckdb_query_waits"><code>duckdb_query_waits</code></a> and
+<a href="../../reference/status/#duckdb_query_wait_us"><code>duckdb_query_wait_us</code></a>
+with <code>_short</code> and <code>_heavy</code>, and the history counters
+<a href="../../reference/status/#duckdb_lane_history_hits"><code>duckdb_lane_history_hits</code></a>,
+<code>_misses</code>, <code>_entries</code> and <code>_bytes</code>. Many waits with little spill
+(<code>duckdb_temp_spill_bytes</code>) suggest raising <code>duckdb_max_concurrent_queries</code>;
+short queries that wait suggest raising <code>duckdb_short_queries_reserved</code>.</p>
+<p>The place in DuckDB is separate from the executor thread a query uses to
+call DuckDB (see <a href="../executor/">Executor pool and sessions</a>): an admitted
+query holds one executor thread while DuckDB computes its first rows.</p>
+<h2 id="out-of-memory">Out of memory<a class="headerlink" href="#out-of-memory" title="Permanent link">&para;</a></h2>
+<p>Operators that cannot spill, or not entirely, make DuckDB fail when the
+memory limit is reached. Measured cases include <code>COUNT(DISTINCT ...)</code> per
+group, <code>GROUP_CONCAT</code>, and window functions; plain <code>GROUP BY</code> and sorts
+spill. The plugin recognizes DuckDB's out-of-memory errors, also when DuckDB
+wraps them in another error (at COMMIT it reports them as a transaction
+error), and handles queries and the applier differently.</p>
+<h3 id="queries">Queries<a class="headerlink" href="#queries" title="Permanent link">&para;</a></h3>
+<p>A query that runs out of memory gets its own refusal reason, <code>out_of_memory</code>,
+followed by DuckDB's first line:</p>
+<div class="highlight"><pre><span></span><code>out_of_memory: DuckDB ran out of memory (duckdb_memory_limit = 1024 MB):
+raise it, or run fewer heavy queries at once (duckdb_max_concurrent_queries,
+duckdb_short_queries_reserved). &lt;DuckDB's message&gt;
+</code></pre></div>
+<ul>
+<li>DuckDB runs the heavy parts of a query (joins, aggregates, sorts) before
+  the first rows, during MySQL's optimization. An error there is a refusal
+  like any other: with <code>use_secondary_engine = ON</code> InnoDB answers the query;
+  with <code>FORCED</code>, and in FULL scope, the statement fails with the reason.</li>
+<li>After rows were sent to the client, the statement ends with the same text
+  as an error.</li>
+<li>Each case counts in
+  <a href="../../reference/status/#duckdb_offload_out_of_memory"><code>duckdb_offload_out_of_memory</code></a>.
+  Other DuckDB errors keep the reason <code>duckdb_execution: &lt;DuckDB error&gt;</code> (a
+  full temporary disk, for example).</li>
+</ul>
+<h3 id="the-applier">The applier<a class="headerlink" href="#the-applier" title="Permanent link">&para;</a></h3>
+<p>The applier shares <code>duckdb_memory_limit</code> with the queries. When heavy
+queries hold the memory and a batch commit fails for lack of it, the batch
+is not at fault: DuckDB rolled the transaction back and the batch is
+unchanged. The applier therefore does not stop. It waits and commits the
+same batch again after 1, 2, 4, 8 and 16 seconds, then every 30 seconds,
+until it fits. Meanwhile:</p>
+<ul>
+<li><a href="../../reference/status/#duckdb_apply_reader_state"><code>duckdb_apply_reader_state</code></a>
+  is <code>waiting for DuckDB memory (retry N in S s): &lt;DuckDB error&gt;</code> and
+  <a href="../../reference/status/#duckdb_apply_reader_state_code"><code>duckdb_apply_reader_state_code</code></a>
+  is 7;</li>
+<li>each retry writes a warning to the error log and counts in
+  <a href="../../reference/status/#duckdb_apply_out_of_memory_retries"><code>duckdb_apply_out_of_memory_retries</code></a>;</li>
+<li>the copies fall behind (<code>DUCKDB_TABLES.APPLY_LAG_SECONDS</code>).</li>
+</ul>
+<p>Nothing is lost or applied twice: the data and the applied position commit
+in the same DuckDB transaction. <code>duckdb_enable = OFF</code> and shutdown end the
+wait, and at the next start the applier reads the batch again from the
+applied position.</p>
+<p>A source transaction larger than a batch is written in pieces inside one
+DuckDB transaction, which DuckDB holds in memory until it commits. If that
+transaction does not fit, DuckDB rolls it all back and the applier reads the
+whole transaction again from its start after the same waits, with the state
+<code>waiting for DuckDB memory (retry N in S s): large transaction &lt;gtid&gt;:
+&lt;DuckDB error&gt;</code>. A transaction that can never fit keeps the applier waiting
+until <code>duckdb_memory_limit</code> is raised (the next retry then succeeds) or the
+queries take less memory. Any other commit error still stops the applier in
+<code>error:</code> state. A refresh of a copy after DDL runs on the refresh worker and
+is not retried this way: a refresh that fails leaves the copy <code>STALE</code>, with
+the reason in the error log (see <a href="../ddl-refresh/">DDL refresh</a>).</p>
+<p>Retries that keep growing call for a larger <code>duckdb_memory_limit</code> or a lower
+<code>duckdb_max_concurrent_queries</code>.</p>
+<h2 id="cpus-available">CPUs available<a class="headerlink" href="#cpus-available" title="Permanent link">&para;</a></h2>
+<p>The plugin counts the CPUs it may use once, at plugin initialization:</p>
+<ul>
+<li>the <strong>CPU affinity</strong>, the server's own count (<code>my_num_vcpus()</code>, as InnoDB
+  uses it): cpusets, <code>taskset</code>, <code>docker --cpuset-cpus</code>, the Kubernetes
+  static CPU manager;</li>
+<li>the <strong>cgroup CPU quota</strong>, rounded up (1.5 CPUs count as 2): cgroup v2
+  <code>cpu.max</code> or v1 <code>cpu.cfs_quota_us</code> / <code>cpu.cfs_period_us</code>, the smallest
+  quota of the server's cgroup and its parents (a quota can be set on a
+  Kubernetes pod), as set by <code>docker --cpus</code>, Kubernetes CPU limits or
+  systemd <code>CPUQuota</code>.</li>
+</ul>
+<p>The CPUs available are the smaller of the two. The server's count reads
+only the affinity, so in a container limited with <code>--cpus=4</code> on a 64-CPU
+host the plugin sizes itself for 4 CPUs where the server's count says 64.
+The quota applies whatever the server's <code>container_aware</code> setting says:
+DuckDB reads the quota for its own defaults too, and the count only sizes
+the plugin's defaults and limits. A quota changed while the server runs is
+seen at the next start.</p>
+<p>The count is used for:</p>
+<table>
+<thead>
+<tr>
+<th>Use</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Upper limit of <code>duckdb_threads</code> and <code>duckdb_executor_threads</code></td>
+<td>the CPUs available</td>
+</tr>
+<tr>
+<td><code>duckdb_executor_threads = 0</code> (default)</td>
+<td>one executor thread per CPU available</td>
+</tr>
+<tr>
+<td><code>duckdb_max_concurrent_queries = 0</code> (default)</td>
+<td>max(2, CPUs available / 4)</td>
+</tr>
+</tbody>
+</table>
+<p>The error log shows the result at startup, for example:</p>
+<div class="highlight"><pre><span></span><code>4 CPUs available (CPU affinity 64, cgroup CPU quota 4): 4 executor threads, 2 offloaded queries at once
+</code></pre></div>
+<h3 id="a-thread-count-above-the-cpus-available">A thread count above the CPUs available<a class="headerlink" href="#a-thread-count-above-the-cpus-available" title="Permanent link">&para;</a></h3>
+<p>A <code>duckdb_threads</code> or <code>duckdb_executor_threads</code> above the CPUs available in
+the configuration file is lowered at startup, not refused. This typically
+happens after a move to a smaller machine, or into a container with
+<code>--cpus</code>, with the old configuration file. Refusing would start the server
+without the plugin: no offloaded queries, and copies no longer kept current
+from the binary log. The value in use then no longer matches the
+configuration file (<code>SELECT @@GLOBAL.duckdb_threads</code> shows the lowered
+value), and the error log says so in five warnings per variable that start
+with <code>&lt;variable&gt; LOWERED</code>:</p>
+<div class="highlight"><pre><span></span><code>[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED from 8 to 3 at startup: the value in use does not match the configured value.'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: configured 8 (configuration file or command line), in use now 3 (SELECT @@GLOBAL.duckdb_threads shows 3).'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: why: only 3 CPUs are available to this server (CPU affinity 8 CPUs, cgroup CPU quota 3 CPUs). ...'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: why not an error: refusing would start the server without the DuckDB plugin (...). SET GLOBAL duckdb_threads above 3 is still refused.'
+[Warning] ... Plugin duckdb reported: 'duckdb_threads LOWERED: to remove this warning, set duckdb_threads to at most 3 in the configuration file, or give the server more CPUs (...).'
+</code></pre></div>
+<p>More threads than CPUs would not make the work faster: the extra threads
+wait for a CPU, and under a cgroup quota the kernel pauses the whole server
+each time the quota is used up. <code>SET GLOBAL</code> with a value above the CPUs
+available is still refused with error 1231 (<code>ER_WRONG_VALUE_FOR_VAR</code>): there
+the mistake is seen at once.</p>
+<h2 id="checkpoints">Checkpoints<a class="headerlink" href="#checkpoints" title="Permanent link">&para;</a></h2>
+<p>DuckDB writes every commit to its write-ahead log, <code>repository.duckdb.wal</code>.
+When the WAL has grown past
+<a href="../../reference/variables/#duckdb_checkpoint_threshold"><code>duckdb_checkpoint_threshold</code></a>,
+the next commit that changes data checkpoints: it writes the changed data
+into <code>repository.duckdb</code> (compressing it) and empties the WAL. The variable
+is DuckDB's <code>checkpoint_threshold</code>, global and dynamic, from 1 MiB to
+64 GiB; the plugin sets it when the lake opens and in the variable's check
+callback.</p>
+<p>DuckDB has no background writer like InnoDB's page cleaners:</p>
+<ul>
+<li>the checkpoint runs inside the commit that triggers it, usually an applier
+  batch, which waits for it;</li>
+<li>a checkpoint holds DuckDB's checkpoint lock exclusively, and every write
+  transaction takes it shared at its first write, so no write runs during a
+  checkpoint;</li>
+<li>DuckDB decides from the WAL size before the commit's own writes, so a
+  large batch takes the WAL past the threshold and the next commit, even a
+  small one, pays the checkpoint;</li>
+<li>a commit that changes data does not checkpoint while another DuckDB
+  transaction is open (a long query, a load); a later commit in a quiet
+  moment does.</li>
+</ul>
+<p>A checkpoint costs seconds almost whatever the WAL size. Measured on
+sysbench-tpcc catch-ups: 2 to 10 s each with a 16 MiB WAL, about 6 s with
+300 MB, 19.6 s with 990 MB. With DuckDB's own default of 16 MiB the applier
+checkpointed about 12 times in a two-minute catch-up; with 256 MiB twice,
+and the commit time per transaction nearly halved; with 1 GiB once, but
+that checkpoint stopped the applier for 19.6 s. The plugin's default is
+therefore 256 MiB.</p>
+<p>A larger threshold costs:</p>
+<ul>
+<li><strong>memory</strong>: DuckDB keeps the changes not yet checkpointed in memory,
+  inside <code>duckdb_memory_limit</code> (about 460 MB in use at 256 MiB against about
+  190 MB at 16 MiB). Keep the threshold at most about an eighth of
+  <code>duckdb_memory_limit</code>: with the minimum limit of 256 MiB, lower it to
+  32 MiB;</li>
+<li><strong>restart after a crash</strong>: DuckDB replays the WAL when the lake opens, at
+  about 60 MB/s measured, so a full 256 MiB WAL adds a few seconds;</li>
+<li><strong>clean shutdown</strong>: DuckDB checkpoints when it closes;</li>
+<li><strong>disk</strong>: the WAL grows to about the threshold plus one batch.</li>
+</ul>
+<p><a href="../../reference/status/#duckdb_wal_bytes"><code>duckdb_wal_bytes</code></a> shows the WAL
+size now, read from the file at each <code>SHOW STATUS</code>: it rises to about the
+threshold and drops to 0 at each checkpoint. A WAL far above the threshold
+means checkpoints are being skipped while other DuckDB transactions stay
+open.</p>
+<h2 id="batch-memory-cap">Batch memory cap<a class="headerlink" href="#batch-memory-cap" title="Permanent link">&para;</a></h2>
+<p>The applier's limits <a href="../../reference/variables/#duckdb_apply_batch_max_trx"><code>duckdb_apply_batch_max_trx</code></a>
+and <a href="../../reference/variables/#duckdb_apply_batch_max_rows"><code>duckdb_apply_batch_max_rows</code></a>
+count transactions and rows, not bytes, and they grow up to 16 times while
+the applier is behind. 100,000 rows of a few columns are a few MB; 100,000
+rows with large TEXT or JSON values can be gigabytes.
+<a href="../../reference/variables/#duckdb_apply_batch_max_bytes"><code>duckdb_apply_batch_max_bytes</code></a>
+(global, dynamic, 0 to 64 GiB, default 1 GiB, 0 for no cap) bounds the
+memory of a batch whatever the rows:</p>
+<ul>
+<li>the reader adds an estimate of each change to the batch as it decodes it;</li>
+<li>the estimate does not shrink when changes to the same primary key
+  collapse into one, so when it reaches the cap the reader counts the batch
+  exactly, and acts only when the exact size is close to the cap;</li>
+<li>before a transaction would take the batch past the cap, the batch is
+  handed to the committer, while the reader goes on reading;</li>
+<li>a single transaction larger than the cap is written in pieces of about
+  that size, as one larger than <code>duckdb_apply_batch_max_rows</code>. The pieces
+  stay in one DuckDB transaction, so the cap bounds the applier's own
+  memory, not what DuckDB holds until that transaction commits (see
+  <a href="#the-applier">the applier out of memory</a>).</li>
+</ul>
+<p>Unlike the transaction and row limits, the cap does not grow while the
+applier is behind. On a tpcc catch-up the batches grew to about 950 MB
+without a cap, so the default of 1 GiB never closed one there and costs
+nothing; it still bounds batches of wide rows.
+<a href="../../reference/status/#duckdb_apply_batch_memory_max"><code>duckdb_apply_batch_memory_max</code></a>
+shows the largest batch so far and
+<a href="../../reference/status/#duckdb_apply_batches_closed_by_bytes"><code>duckdb_apply_batches_closed_by_bytes</code></a>
+how many batches and pieces the cap closed. See
+<a href="../applier/">Binlog applier</a> for the batching itself.</p>
+<h2 id="sizing-mysqlds-memory">Sizing mysqld's memory<a class="headerlink" href="#sizing-mysqlds-memory" title="Permanent link">&para;</a></h2>
+<p>The reader fills the next batch while the committer commits the previous
+one, so two batches can be in memory at once. Plan the memory of mysqld as
+about:</p>
+<div class="highlight"><pre><span></span><code>InnoDB buffer pool + duckdb_memory_limit + 2 x duckdb_apply_batch_max_bytes
+</code></pre></div>
+<p>plus the server's usual per-connection memory. <code>duckdb_memory_limit</code>
+already covers the changes not yet checkpointed (see
+<a href="#checkpoints">Checkpoints</a>) and the operator state of the offloaded
+queries. Lower the batch cap when mysqld's memory is tight and the rows are
+wide.</p>
+<p>The monitoring signals for all of this (memory in use against the limit,
+spill, WAL size against the threshold, the largest batch against the cap,
+running and waiting queries per lane) are on the PMM dashboard described in
+<a href="../observability/#the-pmm-dashboard">Observability</a>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

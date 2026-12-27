@@ -25,6 +25,7 @@
 
 class THD;
 struct TABLE;
+class Field;
 
 namespace duckdb_se {
 
@@ -56,6 +57,9 @@ bool took_in_place(const std::string &db, const std::string &table);
 bool rebuild_needed(const std::string &db, const std::string &table);
 /** Drops a request the load did not consume (the load failed early). */
 void cancel_refresh(const std::string &db, const std::string &table);
+
+/** The server's gtid_executed, as SELECT @@GLOBAL.gtid_executed prints it. */
+std::string gtid_executed_set();
 
 /** The consistency check (DWL#10 step 10c): duckdb_check_copy() asks for
     one, then runs SECONDARY_LOAD of the table in an internal session; the
@@ -98,6 +102,11 @@ bool mark_refresh_pending_in_lake(Lake::Connection &con, const std::string &db,
                                   const ColumnRenames &renames,
                                   const RefreshFrom &from, std::string *err,
                                   bool refreshing = false);
+
+/** A column's signature as the registry's column_defs records it (its
+    DuckDB type, MySQL type, nullability, collation, generated expression):
+    two equal signatures, the same values (DWL#11 11d; DWL#14 14g-2). */
+std::string copy_column_signature(const Field &f, const std::string &duck_type);
 
 /** duckdb_history_check_only and duckdb_unload_history_confirm of the
     session (ha_duckdb.cc, DWL#3 step 3b). */

@@ -20,7 +20,7 @@ of this file by number. Where each section is now:
 | 1. Build (requirements, steps, MTR suite) | [Building](https://tusamarco.github.io/percona-server-duckdb-se/install/building/) |
 | 2. Server configuration (my.cnf, checks) | [Server configuration](https://tusamarco.github.io/percona-server-duckdb-se/config/server/), [Resources](https://tusamarco.github.io/percona-server-duckdb-se/config/resources/) |
 | 2. Replicas | [Replicas](https://tusamarco.github.io/percona-server-duckdb-se/config/replicas/) |
-| 2. Move and back up the lake | [The lake](https://tusamarco.github.io/percona-server-duckdb-se/config/lake/) |
+| 2. Move and back up the lake | [The lake](https://tusamarco.github.io/percona-server-duckdb-se/config/lake/), [Backup and restore](https://tusamarco.github.io/percona-server-duckdb-se/operations/backup/) |
 | 2. Upgrade from a DuckLake lake | [Upgrading](https://tusamarco.github.io/percona-server-duckdb-se/install/upgrading/) |
 | 2. Turn it off and on at runtime | [Server configuration](https://tusamarco.github.io/percona-server-duckdb-se/config/server/#turn-it-off-and-on-at-runtime) |
 | 3. Create tables, data types and collations | [Tables with a DuckDB copy](https://tusamarco.github.io/percona-server-duckdb-se/using/tables/) |

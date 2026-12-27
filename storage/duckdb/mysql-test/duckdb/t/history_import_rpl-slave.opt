@@ -1,0 +1,1 @@
+--loose-duckdb_files_path=$MYSQLTEST_VARDIR/tmp/duckdb_files_2

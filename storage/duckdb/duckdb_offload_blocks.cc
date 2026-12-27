@@ -440,11 +440,34 @@ bool Generator::expr(Item *item, std::string *out) {
       // A _ci or PAD SPACE string may still be spelled differently in a
       // group (dependent through an equality under the collation): the
       // grouped string rule (grouped_value()). Without ONLY_FULL_GROUP_BY
-      // MySQL shows the first row's value: refused (DWL#9, 2026-12-02).
+      // MySQL shows the value of the row of the group its plan meets first:
+      // refused (DWL#9, 2026-12-02), unless duckdb_offload_ungrouped_columns
+      // = ANY_VALUE (2026-12-26): the row with the smallest primary key of
+      // the column's table, NULL included (arg_min_null), for the value and
+      // its sort weight alike (ungrouped_weight()), so a result is never
+      // sorted by a value it does not show; a derived table has no key: the
+      // first row DuckDB meets (first()). post_group also holds for a block
+      // with aggregates and no GROUP BY (2026-12-27).
       if (m_block->post_group && m_block->agg_depth == 0 &&
           m_block->grouped.count(f->field) == 0) {
-        if ((m_thd->variables.sql_mode & MODE_ONLY_FULL_GROUP_BY) == 0)
-          return refuse(std::string("ungrouped_column:") + f->field_name);
+        if ((m_thd->variables.sql_mode & MODE_ONLY_FULL_GROUP_BY) == 0) {
+          if (ungrouped_columns(m_thd) == UngroupedColumns::REFUSE)
+            return refuse(std::string("ungrouped_column:") + f->field_name);
+          if (!ti.pk.empty()) {
+            *out = "arg_min_null(" + col + ", " + ti.pk + ")";
+            return false;
+          }
+          // No key to choose the row (a derived table): a string's value
+          // and weight could come from different rows.
+          if (is_string(item) && str_mode(item) != StrMode::RAW)
+            return refuse(std::string("ungrouped_column:") + f->field_name +
+                          " (no key to choose the row)");
+          // The value of the first row DuckDB meets, NULL included (any_value
+          // skips NULLs: a value MySQL could not show when the rows met
+          // first hold NULL, as a LEFT JOIN without a match).
+          *out = "first(" + col + ")";
+          return false;
+        }
         if (is_string(item) && str_mode(item) != StrMode::RAW)
           return grouped_value(f->field, ti, col, out);
         *out = "any_value(" + col + ")";
@@ -1602,7 +1625,11 @@ bool Generator::block_sql(Query_block *qb, const std::vector<std::string> *names
       group = "GROUPING SETS (" + all + ")";
     }
   }
-  m_block->post_group = !group.empty();
+  // An implicitly grouped block (aggregates, no GROUP BY) is one group: a
+  // column outside the aggregates follows the same rules as after GROUP BY
+  // (found with WooCommerce, 2026-12-27: COALESCE(coupons_count, 0) beside
+  // SUM()s reached DuckDB's binder instead of the ungrouped_column rule).
+  m_block->post_group = !group.empty() || qb->is_implicitly_grouped();
 
   // Select list: the top block casts each value to the type we read back; a
   // derived table keeps DuckDB types and names its columns.

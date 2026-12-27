@@ -1,0 +1,3250 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="DuckDB secondary engine for Percona Server for MySQL">
+      
+      
+        <meta name="author" content="Marco Tusa">
+      
+      
+      
+        <link rel="prev" href="../ddl-refresh/">
+      
+      
+        <link rel="next" href="../collations/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Query offload - DUCKDB_SE Reference Manual</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#query-offload" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-header__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            DUCKDB_SE Reference Manual
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Query offload
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../install/building/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Installation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../config/server/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../using/tables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Using DUCKDB_SE
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/variables/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../operations/backup/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operations
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../about/comparison/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  About
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="DUCKDB_SE Reference Manual" class="md-nav__button md-logo" aria-label="DUCKDB_SE Reference Manual" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    DUCKDB_SE Reference Manual
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Tusamarco/percona-server-duckdb-se" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Tusamarco/percona-server-duckdb-se
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorial/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/building/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/replicas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replicas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resources (memory, CPUs, checkpoints)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/lake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The lake on disk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Using DUCKDB_SE
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Using DUCKDB_SE
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tables with a DuckDB copy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/load-unload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Load, unload and drop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/detach-reattach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detach and reattach
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/queries/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queries in DuckDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/sql-support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL support
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EXPLAIN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History, purge and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../using/ddl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../executor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Executor pool and sessions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../applier/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Binlog applier
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ddl-refresh/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DDL refresh
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Query offload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-secondary-engine-framework" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The secondary engine framework
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-hooks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The hooks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-the-client-to-duckdb-and-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From the client to DuckDB and back
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#translation-the-allow-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Translation: the allow list
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#freshness-a-session-reads-its-own-writes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Freshness: a session reads its own writes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#execution-on-the-executor-pool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Execution on the executor pool
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#result-conversion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Result conversion
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fallback-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fallback rules
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fallback rules">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#errors-in-the-first-chunk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors in the first chunk
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb-errors-with-a-mysql-equivalent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DuckDB errors with a MySQL equivalent
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results-mysql-and-duckdb-compute-differently" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results MySQL and DuckDB compute differently
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Results MySQL and DuckDB compute differently">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#decimal-results-above-38-digits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DECIMAL results above 38 digits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sum-and-avg-of-float-and-double" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SUM and AVG of FLOAT and DOUBLE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#grouped-strings-with-several-spellings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Grouped strings with several spellings
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mysql-warnings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MySQL warnings
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#explain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EXPLAIN
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#statement-lifetime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Statement lifetime
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../collations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Collations and MySQL functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../guard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FULL scope guard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource governance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../history-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    History requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Status variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/information-schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    INFORMATION_SCHEMA tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/privileges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Privileges
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/stages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Schema stages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/refusals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refusal reasons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backup and restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/import-export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    About
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    About
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison with other implementations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../about/credits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Credits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-secondary-engine-framework" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The secondary engine framework
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-hooks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The hooks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-the-client-to-duckdb-and-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From the client to DuckDB and back
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#translation-the-allow-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Translation: the allow list
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#freshness-a-session-reads-its-own-writes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Freshness: a session reads its own writes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#execution-on-the-executor-pool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Execution on the executor pool
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#result-conversion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Result conversion
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fallback-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fallback rules
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fallback rules">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#errors-in-the-first-chunk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors in the first chunk
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb-errors-with-a-mysql-equivalent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DuckDB errors with a MySQL equivalent
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results-mysql-and-duckdb-compute-differently" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results MySQL and DuckDB compute differently
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Results MySQL and DuckDB compute differently">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#decimal-results-above-38-digits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DECIMAL results above 38 digits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sum-and-avg-of-float-and-double" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SUM and AVG of FLOAT and DOUBLE
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#grouped-strings-with-several-spellings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Grouped strings with several spellings
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mysql-warnings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MySQL warnings
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#explain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        EXPLAIN
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#statement-lifetime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Statement lifetime
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="query-offload">Query offload<a class="headerlink" href="#query-offload" title="Permanent link">&para;</a></h1>
+<p>This page describes how a SELECT on tables with a DuckDB copy reaches DuckDB
+and how its result comes back to the client: the MySQL secondary engine
+framework we build on, the hooks the plugin installs, the translation of the
+resolved query into DuckDB SQL, the execution on the plugin's executor
+threads, the conversion of DuckDB values into MySQL rows, and the rules that
+decide between running in DuckDB, falling back to InnoDB and returning an
+error. What an offloaded query may contain is listed in
+<a href="../../using/sql-support/">SQL support</a>; how to read the plan is in
+<a href="../../using/explain/">EXPLAIN</a>.</p>
+<p>The guiding rule is simple: a query that runs in DuckDB returns exactly what
+InnoDB would return. Every construct is either translated exactly or refused
+with a reason. A refusal is never a different answer: depending on the scope
+and on <code>use_secondary_engine</code>, the query then runs on InnoDB or fails with
+the reason.</p>
+<h2 id="the-secondary-engine-framework">The secondary engine framework<a class="headerlink" href="#the-secondary-engine-framework" title="Permanent link">&para;</a></h2>
+<p>MySQL has a framework for secondary engines: a table declared with
+<code>SECONDARY_ENGINE = duckdb</code> and loaded with <code>ALTER TABLE ... SECONDARY_LOAD</code>
+becomes a candidate for queries in that engine. The server decides when to
+try the secondary engine; the engine supplies hooks on its <code>handlerton</code>. The
+framework provides the hooks only; the translation into DuckDB SQL and its
+execution are entirely the plugin's work (<code>storage/duckdb/duckdb_offload*.cc</code>).</p>
+<p>The server tries the secondary engine when all of this holds:</p>
+<ul>
+<li><code>use_secondary_engine</code> is <code>ON</code> (the default) or <code>FORCED</code>. With <code>OFF</code> the
+  query always runs on InnoDB (see the
+  <a href="https://dev.mysql.com/doc/refman/9.7/en/server-system-variables.html">server system variables</a>).</li>
+<li>The statement is not part of a multi-statement transaction. MySQL never
+  uses a secondary engine after <code>BEGIN</code> / <code>START TRANSACTION</code> or with
+  <code>autocommit = 0</code>.</li>
+<li>Every table in the query has <code>SECONDARY_ENGINE = duckdb</code> and a loaded
+  copy. With <code>FORCED</code>, a table without a copy is the server's error 3889.</li>
+</ul>
+<p>With <code>ON</code>, the query must also be expensive enough. MySQL first plans the
+query for InnoDB; our pre-prepare hook then accepts it as a candidate when
+either rule holds:</p>
+<ol>
+<li>The estimated cost of the InnoDB plan is above
+   <code>secondary_engine_cost_threshold</code> (server variable, default 100000).</li>
+<li>The InnoDB plan reads a loaded table of at least
+   <a href="../../reference/variables/#duckdb_offload_min_rows"><code>duckdb_offload_min_rows</code></a>
+   rows (default 1,000,000) by a full table scan, a full index scan or a
+   non-unique index lookup. InnoDB's row estimates for those access methods
+   come from sampled index statistics and can be far too low, so the cost
+   alone would keep large scans on InnoDB. Primary key and unique lookups and
+   index ranges keep MySQL's estimate. <code>duckdb_offload_min_rows = 0</code>
+   disables this rule.</li>
+</ol>
+<p>With <code>FORCED</code> both rules are skipped: the query runs in DuckDB or fails with
+the reason. Statements that the server can run only in a secondary engine
+(the <a href="../guard/">FULL scope guard</a> marks history reads this way, and MySQL
+itself does so for <code>CUBE</code> and <code>GROUPING SETS</code>) behave as <code>FORCED</code>.</p>
+<p>When neither rule holds, the optimizer trace shows
+<code>secondary_engine_not_used</code> with the cost and the threshold; when rule 2
+selects the query, it shows <code>duckdb_offload_candidate</code> with the table.</p>
+<h2 id="the-hooks">The hooks<a class="headerlink" href="#the-hooks" title="Permanent link">&para;</a></h2>
+<p><code>install_offload_hooks()</code> (<code>duckdb_offload.cc</code>) sets these members of the
+handlerton:</p>
+<table>
+<thead>
+<tr>
+<th>Hook</th>
+<th>What we do there</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>secondary_engine_pre_prepare_hook</code></td>
+<td>The cost and table-size rules above. The lake must be open.</td>
+</tr>
+<tr>
+<td><code>prepare_secondary_engine</code></td>
+<td>Creates the per-statement context (<code>OffloadContext</code>), turns off semi-join materialization for the secondary plan (its temporary table does not exist in DuckDB), and asks for no constant tables and no subquery evaluated during optimization, because the handler cannot read rows.</td>
+</tr>
+<tr>
+<td><code>optimize_secondary_engine</code></td>
+<td>Translates the query, waits for freshness, prepares the DuckDB statement, waits for a query slot, starts the statement and fetches its first chunk, then installs the executor.</td>
+</tr>
+<tr>
+<td><code>compare_secondary_engine_cost</code></td>
+<td>Accepts the server's own plan comparison: DuckDB plans the SQL itself, so the server's join order is not used.</td>
+</tr>
+<tr>
+<td><code>find_secondary_engine_offload_fail_reason</code></td>
+<td>Returns the refusal reason, which the server shows when a <code>FORCED</code> (or secondary-only) statement did not run in DuckDB.</td>
+</tr>
+<tr>
+<td><code>close_connection</code></td>
+<td>Forgets the connection's state (last commit position, guard marks).</td>
+</tr>
+</tbody>
+</table>
+<p>The engine sets three flags in <code>secondary_engine_flags</code>:
+<code>SUPPORTS_HASH_JOIN</code>, <code>SUPPORTS_NESTED_LOOP_JOIN</code> and
+<code>USE_EXTERNAL_EXECUTOR</code>. The last one tells the server that the engine
+executes the statement itself: the server builds no iterators for it. Our
+optimize hook sets <code>JOIN::override_executor_func</code> on every query block of
+the statement to <code>execute_offloaded()</code>; the first call runs the whole
+statement, including every block of a set operation.</p>
+<h2 id="from-the-client-to-duckdb-and-back">From the client to DuckDB and back<a class="headerlink" href="#from-the-client-to-duckdb-and-back" title="Permanent link">&para;</a></h2>
+<pre class="mermaid"><code>sequenceDiagram
+    autonumber
+    participant C as Client
+    participant O as MySQL optimizer
+    participant P as Plugin hooks
+    participant X as Executor thread
+    participant D as DuckDB
+
+    C-&gt;&gt;O: SELECT ...
+    O-&gt;&gt;O: plan for InnoDB (cost)
+    O-&gt;&gt;P: pre_prepare(): cost or large scan?
+    alt not a candidate
+        P--&gt;&gt;O: false, InnoDB runs the query
+    else candidate
+        O-&gt;&gt;P: prepare(): per-statement context
+        O-&gt;&gt;O: prepare and optimize again for the secondary engine
+        O-&gt;&gt;P: optimize()
+        P-&gt;&gt;P: translate the query block into DuckDB SQL, or refuse
+        P-&gt;&gt;P: wait for the session's last commit (own writes visible)
+        P-&gt;&gt;X: prepare the SQL (a bind error is a refusal)
+        P-&gt;&gt;P: wait for a query slot (lanes)
+        P-&gt;&gt;X: start the statement, fetch the first chunk
+        X-&gt;&gt;D: execute: scans, joins, aggregates, sorts
+        alt refused, or error before the first chunk
+            P--&gt;&gt;O: error 3877 with the reason
+            O-&gt;&gt;O: ON: run on InnoDB. FORCED: return the error
+        else ready
+            P-&gt;&gt;O: override_executor_func = execute_offloaded
+            O-&gt;&gt;P: execute_offloaded()
+            loop every chunk
+                P-&gt;&gt;X: fetch the next chunk
+                X-&gt;&gt;D: next rows
+                P-&gt;&gt;C: convert each value, send each row
+            end
+        end
+    end</code></pre>
+<p>The sections below follow the steps of the diagram.</p>
+<h2 id="translation-the-allow-list">Translation: the allow list<a class="headerlink" href="#translation-the-allow-list" title="Permanent link">&para;</a></h2>
+<p>The optimize hook builds a <code>Generator</code> (<code>duckdb_offload_internal.h</code>) and
+walks the resolved query, never its text: the select list, the FROM clause
+with its joins and semi-joins, WHERE, GROUP BY (with ROLLUP, CUBE and
+GROUPING SETS), HAVING, window definitions, ORDER BY, LIMIT and OFFSET,
+subqueries, derived tables and set operations. Every item must be one the
+generator knows how to translate exactly. Anything it does not understand
+is refused with a reason; there is no "best effort" translation.</p>
+<p>The translator is split across four files:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it translates</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>duckdb_offload_blocks.cc</code></td>
+<td>Query blocks, FROM lists, joins, semi-joins and anti-joins, conditions and multiple equalities, subqueries (correlated ones as <code>LATERAL</code>), derived tables, set operations, and <code>Generator::generate()</code> itself.</td>
+</tr>
+<tr>
+<td><code>duckdb_offload_functions.cc</code></td>
+<td>Comparisons, arithmetic (exact DECIMAL division, checked unsigned arithmetic), temporal functions and <code>DATE_FORMAT</code>, <code>CAST</code>, aggregates, window functions, <code>GROUP_CONCAT</code>.</td>
+</tr>
+<tr>
+<td><code>duckdb_offload_literals.cc</code></td>
+<td>Constants printed as typed DuckDB literals. Prepared statement parameters, stored program variables and user variables are printed with their current value at each execution.</td>
+</tr>
+<tr>
+<td><code>duckdb_offload_strings.cc</code></td>
+<td>Collations: how each string compares in DuckDB, PAD SPACE keys, weight keys, the ENUM and SET index columns, grouped string values. See <a href="../collations/">Collations and MySQL functions</a>.</td>
+</tr>
+</tbody>
+</table>
+<p>Some details of the generated SQL:</p>
+<ul>
+<li>Each base table is read as <code>lake."&lt;schema&gt;"."&lt;table&gt;"</code> (the repository is
+  attached as <code>lake</code>, see <a href="../storage/">Storage</a>).</li>
+<li>In <code>LIVE</code> scope a history table is read through
+  <code>(SELECT * FROM lake... WHERE "__archived_at" IS NULL)</code>, so archived rows
+  are filtered on the table itself wherever it sits in the join. In <code>FULL</code>
+  scope the filter is left out. See <a href="../guard/">FULL scope guard</a>.</li>
+<li>MySQL's NULL ordering is written out (<code>NULLS FIRST</code> ascending,
+  <code>NULLS LAST</code> descending).</li>
+<li>Each select-list value is cast to the DuckDB type that matches the MySQL
+  result type, so the executor knows how to read it back (the <code>Kind</code> of the
+  column: integer, unsigned, double, DECIMAL as text, string, binary, date,
+  datetime, timestamp, BIT, TIME).</li>
+<li>Where DuckDB has no exact equivalent of a MySQL behavior, the SQL calls
+  MySQL's own code registered in DuckDB as scalar functions
+  (<code>mysql_like()</code>, <code>mysql_weight()</code>, <code>mysql_locate()</code>,
+  <code>mysql_str_to_date()</code>, <code>mysql_local_time()</code>, <code>mysql_group_concat_cut()</code>,
+  <code>mysql_warning()</code>); see <a href="../collations/">Collations and MySQL functions</a>.</li>
+</ul>
+<p>The generator also refuses a statement before looking at its items when:</p>
+<ul>
+<li>it is not a SELECT (<code>unsupported_statement</code>): INSERT ... SELECT,
+  CREATE TABLE ... SELECT and subqueries inside DML run on InnoDB;</li>
+<li><code>sql_mode</code> has <code>PAD_CHAR_TO_FULL_LENGTH</code> (the copy stores CHAR values
+  without trailing spaces);</li>
+<li>the scope is <code>FULL</code> and the user lacks <code>DUCKDB_HISTORY_READER</code>
+  (<code>history_scope_full_without_privilege</code>; the scope can be inherited from
+  the global value, so the privilege is checked again at query time);</li>
+<li>the session already wrote in its open transaction
+  (<code>written_in_transaction</code>): DuckDB would not see its uncommitted rows;</li>
+<li>a table of the query has no usable copy: not loaded or stale
+  (<code>not_loaded</code>), being rebuilt after a DDL (<code>table_refreshing</code>, see
+  <a href="../ddl-refresh/">DDL refresh</a>), or changed by a forced history request
+  (<code>diverged</code>).</li>
+</ul>
+<p>Every refusal reason, with its meaning, is listed in
+<a href="../../reference/refusals/">Refusal reasons</a>.</p>
+<h2 id="freshness-a-session-reads-its-own-writes">Freshness: a session reads its own writes<a class="headerlink" href="#freshness-a-session-reads-its-own-writes" title="Permanent link">&para;</a></h2>
+<p>The copy is kept current asynchronously by the <a href="../applier/">binlog applier</a>.
+To let a session read its own writes, the plugin registers a transaction
+observer whose <code>after_commit</code> callback records the binary log position of
+each connection's last commit. When
+<a href="../../reference/variables/#duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code></a>
+is <code>ON</code> (the default), the optimize hook waits until the applier has
+committed that position in DuckDB:</p>
+<ul>
+<li>A connection's first offloaded query does not know the connection's
+  earlier commits, so it waits for the end of the binary log at that moment
+  and keeps that position until a commit of the connection moves it.</li>
+<li>The wait lasts at most
+  <a href="../../reference/variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a>
+  (default 5000). On timeout the query is refused (<code>applier_behind</code>) and
+  runs on InnoDB with <code>ON</code>. A stopped applier is <code>applier_not_running</code>.</li>
+<li>A statement that can run only in DuckDB (a history table read under
+  <code>FULL</code> scope) waits without that limit, because InnoDB has no answer to
+  give; <code>KILL QUERY</code> and <code>max_execution_time</code> stop it.</li>
+<li>The wait shows its progress in <code>SHOW PROCESSLIST</code> and in the
+  Performance Schema stages (<a href="../../reference/stages/">stages</a>). The status
+  variables <a href="../../reference/status/#duckdb_offload_waits"><code>duckdb_offload_waits</code></a>
+  and <a href="../../reference/status/#duckdb_offload_wait_timeouts"><code>duckdb_offload_wait_timeouts</code></a>
+  count the waits and the timeouts.</li>
+</ul>
+<h2 id="execution-on-the-executor-pool">Execution on the executor pool<a class="headerlink" href="#execution-on-the-executor-pool" title="Permanent link">&para;</a></h2>
+<p>DuckDB plans and binds statements recursively on the calling thread, which
+would overflow the small stack of MySQL connection threads. The plugin
+therefore never calls DuckDB on a MySQL thread: every DuckDB call runs on a
+thread of the plugin's own pool, with its own stack size
+(<a href="../../reference/variables/#duckdb_executor_threads"><code>duckdb_executor_threads</code></a>,
+<a href="../../reference/variables/#duckdb_executor_stack_size"><code>duckdb_executor_stack_size</code></a>).
+The connection thread hands each call to the pool and waits for it; a
+<code>KILL</code> of the session drops a queued call and interrupts a running one. See
+<a href="../executor/">Executor pool and sessions</a>.</p>
+<p>In the optimize hook, after the translation:</p>
+<ol>
+<li><strong>Prepare.</strong> <code>Lake::connect()</code> gives the statement a DuckDB connection,
+   and the SQL is prepared there. A DuckDB bind error (types MySQL accepts
+   but DuckDB does not) is a refusal, before anything is sent to the client.</li>
+<li><strong>Admission.</strong> The statement waits for a slot: at most
+   <a href="../../reference/variables/#duckdb_max_concurrent_queries"><code>duckdb_max_concurrent_queries</code></a>
+   statements compute in DuckDB at once, in a short lane or a heavy lane.
+   See <a href="../resources/">Resource governance</a>. A statement killed while it
+   waits ends with the interrupted error.</li>
+<li><strong>First run or first chunk.</strong> The statement starts in DuckDB here, still
+   during optimization:<ul>
+<li>Most statements start streaming, and their first chunk is fetched.
+  DuckDB runs the blocking parts of the plan (hash join builds,
+  aggregates, sorts) before it returns a first chunk.</li>
+<li>Statements that need a check over the whole result run to the end,
+  materialized: DECIMAL results declared above 38 digits, grouped
+  strings checked with <code>duckdb_grouped_spelling = STRICT</code>, and unsigned
+  subtraction checked for range. Their result is kept and sent later.</li>
+</ul>
+</li>
+</ol>
+<p>Only when all of this succeeded does the hook install
+<code>execute_offloaded()</code> as the executor. From then on the server marks the
+statement as executed and cannot retry it on InnoDB.</p>
+<h2 id="result-conversion">Result conversion<a class="headerlink" href="#result-conversion" title="Permanent link">&para;</a></h2>
+<p><code>execute_offloaded()</code> replaces MySQL's executor for the statement:</p>
+<ul>
+<li>It builds one value holder per visible select-list item, typed like the
+  result metadata the server has already sent to the client (with GROUP BY
+  these can be temporary-table columns; for a set operation, the result
+  columns).</li>
+<li>It sends the first chunk, if one was fetched during optimization, then
+  fetches the rest chunk by chunk on the executor thread. The result is
+  streamed, never materialized (except the first-run cases above).</li>
+<li>Before reading a chunk it checks that each DuckDB vector has the type the
+  SQL cast it to, so a mismatch is an error, never a wrong read.</li>
+<li>Each value is converted to the MySQL type of its item: DECIMAL from its
+  exact text, strings from UTF-8 to the item's character set, TIMESTAMP
+  from the stored UTC instant to the session time zone, BIT as
+  <code>ceil(n/8)</code> bytes, TIME from signed microseconds, YEAR zero-filled to
+  four digits as <code>Field_year</code> sends it.</li>
+<li>Each row goes through MySQL's own result path (<code>Query_result::send_data</code>),
+  so the client receives the same protocol and types as from InnoDB. The
+  client cannot tell which engine answered, except by the time it took.</li>
+</ul>
+<p>At the end, the warnings recorded during the run are pushed to the session
+(see below), and
+<a href="../../reference/status/#duckdb_offload_queries"><code>duckdb_offload_queries</code></a>
+and <a href="../../reference/status/#duckdb_offload_time_us"><code>duckdb_offload_time_us</code></a>
+are updated.</p>
+<h2 id="fallback-rules">Fallback rules<a class="headerlink" href="#fallback-rules" title="Permanent link">&para;</a></h2>
+<p>A refusal or an error before the first row is sent ends the optimize hook
+with error 3877 (<code>ER_SECONDARY_ENGINE_PLUGIN</code>, text
+<code>the DuckDB secondary engine cannot run this query: &lt;reason&gt;</code>). What happens
+next depends on the statement:</p>
+<table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>use_secondary_engine = ON</code>, <code>LIVE</code> scope (or no history table)</td>
+<td>The server runs the query again on InnoDB. The answer is the same, since a <code>LIVE</code> query sees the same rows on both engines.</td>
+</tr>
+<tr>
+<td><code>use_secondary_engine = FORCED</code></td>
+<td>The client gets error 3877 with the reason.</td>
+</tr>
+<tr>
+<td>A history table read under <code>FULL</code> scope</td>
+<td>The statement is secondary-only (marked by the <a href="../guard/">guard</a>): the client gets the error with the reason, never an InnoDB answer, which would miss the archived rows.</td>
+</tr>
+<tr>
+<td><code>KILL QUERY</code> or <code>max_execution_time</code> while waiting or computing</td>
+<td>The interrupted error (1317, or 3024 for <code>max_execution_time</code>). The statement is never retried on InnoDB, where it would run to the end.</td>
+</tr>
+<tr>
+<td>A scalar subquery returning more than one row</td>
+<td>MySQL's error 1242, with DuckDB's message appended. InnoDB would give the same error.</td>
+</tr>
+<tr>
+<td>An error after rows were sent</td>
+<td>The statement ends with the error. It cannot be retried.</td>
+</tr>
+</tbody>
+</table>
+<p>Every refusal increments
+<a href="../../reference/status/#duckdb_offload_refused"><code>duckdb_offload_refused</code></a>
+and sets
+<a href="../../reference/status/#duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code></a>;
+the optimizer trace has a <code>duckdb_offload</code> object with <code>refused</code> (or, for an
+offloaded query, <code>sql</code>).</p>
+<h3 id="errors-in-the-first-chunk">Errors in the first chunk<a class="headerlink" href="#errors-in-the-first-chunk" title="Permanent link">&para;</a></h3>
+<p>Starting the statement and fetching its first chunk during optimization
+moves the most likely runtime failures before the first row: out of memory
+in DuckDB or a full temporary disk happen in the blocking operators, which
+run before the first chunk. Such an error is a refusal, so with <code>ON</code> InnoDB
+answers instead. An out-of-memory error is reported with the configured
+<a href="../../reference/variables/#duckdb_memory_limit"><code>duckdb_memory_limit</code></a> and
+what to change, and counted in
+<a href="../../reference/status/#duckdb_offload_out_of_memory"><code>duckdb_offload_out_of_memory</code></a>.</p>
+<h3 id="duckdb-errors-with-a-mysql-equivalent">DuckDB errors with a MySQL equivalent<a class="headerlink" href="#duckdb-errors-with-a-mysql-equivalent" title="Permanent link">&para;</a></h3>
+<p>When DuckDB fails with an error MySQL also has, the client gets MySQL's
+code with DuckDB's message appended: 1242 for a scalar subquery with more
+than one row, 1317 for <code>KILL QUERY</code>, 3024 for <code>max_execution_time</code>. Other
+DuckDB errors during execution are error 3877 with <code>DuckDB error: ...</code>.</p>
+<h2 id="results-mysql-and-duckdb-compute-differently">Results MySQL and DuckDB compute differently<a class="headerlink" href="#results-mysql-and-duckdb-compute-differently" title="Permanent link">&para;</a></h2>
+<p>Three behaviors have their own session variable, settable also with a
+<code>SET_VAR</code> <a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>.</p>
+<h3 id="decimal-results-above-38-digits">DECIMAL results above 38 digits<a class="headerlink" href="#decimal-results-above-38-digits" title="Permanent link">&para;</a></h3>
+<p>MySQL declares DECIMAL results up to 65 digits; DuckDB computes up to 38.
+The generator computes such results as <code>DECIMAL(38, scale)</code>, exact while the
+values fit. A statement where a value could exceed 38 digits runs first,
+materialized, during optimization.
+<a href="../../reference/variables/#duckdb_decimal_overflow"><code>duckdb_decimal_overflow</code></a>
+decides what an overflow does:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FALLBACK</code> (default)</td>
+<td>Refusal (<code>decimal_overflow</code>): InnoDB answers with <code>ON</code>, an error with <code>FORCED</code>.</td>
+</tr>
+<tr>
+<td><code>ROUND</code></td>
+<td>The statement is translated and run again with fewer decimals (1, 2, 4, 8 ... fewer, down to none) until it fits, with a warning stating how many decimals were kept. If DuckDB's own arithmetic overflows (a SUM above 38 digits), it ends as <code>FALLBACK</code>. Each rerun is counted in <a href="../../reference/status/#duckdb_offload_decimal_reruns"><code>duckdb_offload_decimal_reruns</code></a>.</td>
+</tr>
+<tr>
+<td><code>ERROR</code></td>
+<td>No first run: the statement streams as usual and fails with DuckDB's error, also with <code>ON</code>.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="sum-and-avg-of-float-and-double">SUM and AVG of FLOAT and DOUBLE<a class="headerlink" href="#sum-and-avg-of-float-and-double" title="Permanent link">&para;</a></h3>
+<p>DuckDB adds floating-point values in parallel, in no fixed order, so the
+last digits can differ from InnoDB (which adds in row order) and between
+runs.
+<a href="../../reference/variables/#duckdb_offload_float_aggregates"><code>duckdb_offload_float_aggregates</code></a>
+is <code>APPROXIMATE</code> by default (they run in DuckDB); <code>REFUSE</code> keeps them on
+InnoDB (<code>sum_or_avg_of_float</code>). The same rule applies to the standard
+deviation and variance functions.</p>
+<h3 id="grouped-strings-with-several-spellings">Grouped strings with several spellings<a class="headerlink" href="#grouped-strings-with-several-spellings" title="Permanent link">&para;</a></h3>
+<p>Under a <code>_ci</code> or PAD SPACE collation a group can hold values that are equal
+but spelled differently (<code>'Paris'</code>, <code>'paris'</code>, <code>'paris '</code>). MySQL shows the
+first one it meets, which depends on its plan.
+<a href="../../reference/variables/#duckdb_grouped_spelling"><code>duckdb_grouped_spelling</code></a>
+is <code>ANY</code> by default (DuckDB shows one of the spellings, equal under the
+collation); <code>STRICT</code> adds a per-group check to the query, which runs first,
+and a group with more than one stored spelling sends the query to InnoDB
+(<code>grouped_string_value_in_join</code>). See
+<a href="../collations/">Collations and MySQL functions</a>.</p>
+<h2 id="mysql-warnings">MySQL warnings<a class="headerlink" href="#mysql-warnings" title="Permanent link">&para;</a></h2>
+<p>Where MySQL computes a value with a warning (a date beyond year 9999, a
+value <code>STR_TO_DATE</code> cannot parse, a <code>GROUP_CONCAT</code> cut at
+<code>group_concat_max_len</code>), the query in DuckDB raises the same warning. The
+functions the plugin registers in DuckDB record each warning under the
+DuckDB connection running the statement (<code>mysql_warning()</code>); when the
+statement has sent its rows, the plugin pushes them to the session with
+MySQL's codes and texts, so <code>SHOW WARNINGS</code> and <code>@@warning_count</code> behave as
+on InnoDB, up to <code>max_error_count</code>. The error log gets one Note per such
+statement, visible with <code>log_error_verbosity = 3</code>.</p>
+<p>Known differences: with several warnings their order can differ from
+InnoDB's (DuckDB reads rows in parallel), and DuckDB raises a warning once
+per row, where MySQL raises it each time its plan evaluates the expression.</p>
+<h2 id="explain">EXPLAIN<a class="headerlink" href="#explain" title="Permanent link">&para;</a></h2>
+<p>For <code>EXPLAIN</code> of an offloaded statement, the optimize hook translates and
+prepares the SQL but does not run it, and adds two notes, read with
+<code>SHOW WARNINGS</code>: <code>DuckDB SQL</code> (the generated SQL) and <code>DuckDB plan</code>
+(DuckDB's own plan of that SQL, the one that runs). Long text is split in
+numbered notes, because <code>SHOW WARNINGS</code> shows at most 512 bytes of a
+message. The MySQL plan says <code>in secondary engine DUCKDB</code>; its lines are
+MySQL's, while DuckDB makes its own plan, including the join order.
+<code>EXPLAIN ANALYZE</code> is not available for secondary engines. An <code>EXPLAIN</code> of
+an offloaded statement is counted in
+<a href="../../reference/status/#duckdb_offload_explained"><code>duckdb_offload_explained</code></a>.
+See <a href="../../using/explain/">EXPLAIN</a>.</p>
+<h2 id="statement-lifetime">Statement lifetime<a class="headerlink" href="#statement-lifetime" title="Permanent link">&para;</a></h2>
+<p>The per-statement <code>OffloadContext</code> lives until the end of the statement. Its
+destructor releases the DuckDB result and prepared statement on the
+executor thread, frees the query slot and records the time the statement
+held it, which later statements of the same shape use to choose their lane
+(<a href="../resources/">Resource governance</a>).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Marco Tusa. Written with Clio Annali, an Anthropic Claude model.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "search.highlight", "search.suggest", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
