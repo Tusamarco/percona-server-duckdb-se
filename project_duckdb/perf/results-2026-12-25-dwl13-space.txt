@@ -1,0 +1,62 @@
+DWL-13 step 1, test A (2026-12-22 12:06 to 2026-12-25 12:47): continuous
+writes with untagged purges, no history, 3 days. Marco's bench machine,
+release build of duckdb-beta (DuckDB v2.0.1), plan
+perf/DWL-13-space-test-plan.md. Raw files: the run's dwl13-results
+directory (sizes-.csv, free-A-*.txt, rows-A-*.txt, settings-A.txt,
+age-A.out, A-sysbench.out, A-check.out); summarized here.
+
+Workload: sysbench-tpcc, the plan's $O (10 tables, scale 2, --duckdb=on),
+64 threads, --enable_purge=yes --purge_weight=10 (untagged purges: plain
+deletes in DuckDB), --time=259200. Aged first: one 10-minute plain run.
+Settings (settings-A.txt): duckdb_memory_limit 80G, duckdb_threads 40,
+duckdb_executor_threads 40, duckdb_checkpoint_threshold 256M (default),
+apply batches 1000 trx / 100000 rows / 1000 ms / 1G, the rest default.
+
+repository.duckdb, sampled every 5 minutes (873 samples, none missing)
+  file size          3,202,887,680 bytes in every sample and every
+                     snapshot, day 0 (before the load) to the end
+  WAL                mean 153 MB; above 256 MiB in 63 samples, at most
+                     271,281,582 bytes (258.7 MiB, 2026-12-22 13:26): the
+                     checkpoint runs after the commit that crosses the
+                     threshold, so a WAL ends a little above it
+  directory          3,219,939,409 to 3,491,221,020 bytes (file + WAL +
+                     the 17 MB catalog.ducklake.migrated left from the
+                     DuckLake migration of 2026-11-25)
+  rows written       5,364,939,820 (duckdb_apply_rows_written), about
+                     20,600 rows/s on average over the 3 days
+
+order_line1 rows (InnoDB, COUNT(*))
+  day 0   842,381     after aging, before the purges
+  day 1   626,112
+  day 2   630,532
+  end     609,179     the purges caught up on day 1, then the data stayed
+                      level within 4%
+
+sysbench: 247,062,631 events, 953 events/s, p95 155.8 ms, 752,230 errors
+(2.9/s; their kinds are not in the output), no reconnect.
+duckdb_check at the end: 520 identical, 0 different, 0 refused: PASSED.
+
+What it shows
+- From day 1 to the end the data size was level and about 3.6 billion rows
+  were written, yet the file did not grow by one byte: DuckDB reused the
+  blocks its deletes and updates freed.
+- From day 0 to day 1 the data shrank by about a quarter (842k to 626k
+  order lines) and the file kept its size: freed space is not given back
+  to the file system. How much of the file is free we do not know (below).
+- The WAL stays near duckdb_checkpoint_threshold (DWL#12 step 5).
+
+Not measured: the free-space snapshots (pragma_database_size(),
+duckdb_tables()) printed nothing; only their `ls -l` part is in
+free-A-*.txt. Most likely the DuckDB CLI could not open the file (owned
+by mysql, mode 640) or was not on the PATH, and the snapshot captured only
+stdout, so the error was lost. Fixed in the plan on 2026-12-27 (the CLI
+runs as the file's owner, stderr kept, a check in section 0 before a
+test, the snapshot says when it got no numbers). The sampler's file is
+sizes-.csv: TEST was not set in the sampler's shell; the plan now refuses
+to start without it.
+
+For DWL-13: with plain deletes the file is stable once the data is, so a
+compaction is not needed to stop growth under this workload. It may still
+be needed to give space back after the data shrinks (day 0 to day 1 here,
+a large history delete in test D, an unload in test B): tests B, D and E,
+with the fixed snapshot, measure that.

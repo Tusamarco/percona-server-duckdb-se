@@ -1,6 +1,6 @@
 # DWL#13: Storage space lifecycle
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl13` (created 2026-11-28; test A recorded 2026-12-27) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -16,9 +16,10 @@ its size visible.
 
 Since 2026-11-25 the copies are in one native DuckDB file
 (`repository.duckdb`). DuckDB reuses the space of deleted rows after
-checkpoints, but the file never shrinks. The size has not been measured
-under continuous changes (design document, "Production readiness": to
-measure). The lake size is not exposed.
+checkpoints, but the file never shrinks. Measured under continuous
+changes by test A (2026-12-22 to 12-25, Results): with plain deletes the
+file stays the same size once the data is level. The lake size is not
+exposed.
 
 Measurements: the test plan `perf/DWL-13-space-test-plan.md` (tests A to
 E, every step written out), run on Marco's bench; results go to
@@ -74,8 +75,32 @@ To write when the work starts (design note for Marco's review first).
 
 ### Results
 
-Test A run on Marco's bench (2026-12-23 to 12-26); results to be
-recorded.
+**Test A** (2026-12-22 12:06 to 2026-12-25 12:47, Marco's bench, release
+build, DuckDB v2.0.1; `perf/results-2026-12-25-dwl13-space.txt`):
+sysbench-tpcc, 10 tables scale 2, 64 threads, untagged purges, 3 days.
+
+- `repository.duckdb` was 3,202,887,680 bytes in all 873 samples (every 5
+  minutes) and in every snapshot, from before the load to the end, while
+  5.36 billion rows were written (about 3.6 billion after the data had
+  levelled off on day 1: `order_line1` 626k, 631k, 609k rows). DuckDB
+  reused the blocks its deletes and updates freed: the file did not grow.
+- The data shrank by about a quarter from day 0 to day 1 and the file kept
+  its size: space is not given back (expected).
+- WAL: mean 153 MB, at most 258.7 MiB (above 256 MiB in 63 samples: the
+  checkpoint follows the commit that crosses `duckdb_checkpoint_threshold`).
+- `duckdb_check` at the end: 520 identical, PASSED.
+- Missing: the free blocks. The snapshots' DuckDB CLI part printed nothing
+  (most likely the CLI could not read the file, owned by `mysql`, and its
+  error was not captured). The plan was fixed on 2026-12-27: `$DUCK` runs
+  the CLI as the file's owner, stderr goes into the snapshot, a check in
+  section 0 before a test, and a line in the file when the snapshot got no
+  numbers; the sampler refuses to start without `TEST` (test A wrote
+  `sizes-.csv`).
+
+So far: compaction is not needed to stop growth under updates and plain
+deletes. Whether it is needed to give space back after the data shrinks
+(an unload, a large history delete) is for tests B, D and E, run with the
+fixed snapshot.
 
 ## Test Plan
 
