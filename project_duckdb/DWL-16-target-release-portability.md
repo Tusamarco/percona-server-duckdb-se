@@ -1,6 +1,6 @@
 # DWL#16: Target release and portability (Percona Server, MySQL 9.7, 8.4)
 
-Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl16` (created 2026-11-28; 16a and 16b done 2026-12-27) — Target: Beta (decision and MySQL 9.7 build), GA (8.4 if chosen)
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl16` (created 2026-11-28; 16a and 16b done 2026-12-27, 16c assessed 2026-12-28) — Target: Beta (MySQL 9.7 build), last step of GA (8.4 port, decided 2026-12-28); 16d (a replica of RDS / Aurora) runs in parallel, outside the Beta and GA plan
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -37,6 +37,9 @@ Checked 2026-12-21 by reading the Percona Server 8.4.11 tree (branch
 3. 8.4 LTS: check the interfaces the plugin needs (external executor hook,
    `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`, SQL-layer foreign keys,
    secondary-only statements, tagged GTIDs) and estimate the port; decide.
+   Decided 2026-12-28 (Marco): the port is the last step of GA, after the
+   other GA worklogs, so that keeping two server lines does not slow
+   development (see 16c).
 4. MariaDB: out of scope (decided 2026-11-26).
 5. From the comparison with other implementations (2026-12-21): a path for
    managed clouds. DUCKDB_SE cannot be loaded into RDS or Aurora, but it
@@ -45,6 +48,8 @@ Checked 2026-12-21 by reading the Percona Server 8.4.11 tree (branch
    for purges), test a replica of an RDS source, and document it on the
    manual's Replicas page (DBTrail's reach on managed clouds is its main
    advantage).
+   Scope clarified 2026-12-28 (Marco): only RDS / Aurora as the source of
+   a self-managed replica; done as 16d, in parallel with the plan.
 
 ## Dependent Tasks
 
@@ -166,16 +171,46 @@ run. Percona 8.4.11 differs from upstream 8.4 mostly by additions (it has
   operation and multiple-equality walks in the generator; a few days of
   work, then the full suite on 8.4. The lasting cost is two server lines
   in one source: a compatibility header with version checks, and every
-  change to the generator tested on both. To decide (Marco): 8.4 at GA,
-  later, or not.
+  change to the generator tested on both.
+- Decision (Marco, 2026-12-28): the 8.4 port is the last step of GA. Until
+  then we develop on 9.7 only and do not add compatibility code for 8.4;
+  the list above is the starting point, to be checked again then (the 9.7
+  code will have grown).
+
+### 16d: a replica of an RDS / Aurora source (2026-12-28)
+
+Decided with Marco (2026-12-28): only a self-managed DUCKDB_SE server as a
+replica of an Amazon RDS for MySQL or Aurora MySQL source; nothing of ours
+runs inside AWS. The work runs in parallel with the Beta and GA plan:
+a documentation analysis and a step-by-step test plan
+(`DWL-16-rds-source-test-plan.md`) that Marco runs when he has time; we
+decide after his results. From the documentation (not checked on an
+instance yet):
+
+- Usable sources: RDS for MySQL 8.4 and 9.7, Aurora MySQL 8.4. Not RDS
+  8.0 or Aurora MySQL 3 (8.0-based): 8.0 to a 9.7 replica skips 8.4 LTS,
+  which MySQL does not support.
+- AWS describes an external replica of RDS only as an export path, not as
+  a permanent topology (support question, not a technical stopper).
+- `binlog_format = ROW` and GTIDs can be set on both; RDS 8.4 defaults to
+  `gtid_mode = OFF_PERMISSIVE`. Whether RDS allows `binlog_row_image` and
+  `binlog_row_metadata` to be changed is not documented; they may not
+  matter, since the replica writes its own row events (test step 7).
+- Tagged GTIDs (history purges): documented on Aurora MySQL 8.4.10+; not
+  documented on RDS for MySQL, where `rds_superuser_role` does not list
+  `TRANSACTION_GTID_TAG` (test step 8).
+- Binary log retention: at most 7 days on RDS (none by default), 90 days
+  on Aurora.
+- Compressed binary logs are already handled by the reader.
 
 ## Test Plan
 
 - Upstream MySQL 9.7: build, unit tests, MTR suite pass.
-- 8.4 (if decided): the same.
+- 8.4 (last step of GA): the same.
 
 ## Open points
 
-- Target release for GA (9.7, 8.4 or both).
+- Target release: decided 2026-12-28, 9.7 (Percona Server and MySQL) for
+  the Beta and GA, the 8.4 port as the last step of GA.
 - Where upstream MySQL lives: a remote in this repository or a separate
   clone.

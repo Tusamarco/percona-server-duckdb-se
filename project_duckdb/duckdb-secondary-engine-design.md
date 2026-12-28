@@ -2,7 +2,7 @@
 
 **Design and Implementation Plan**
 
-Status: v0.7, 2026-12-26: the POC and the beta worklogs DWL#9 (SQL coverage), DWL#10 (crash safety), DWL#11 (apply throughput), DWL#12 (resource governance) and DWL#14 (backup, restore and provisioning, Beta steps) are implemented, and the design below describes the code of the `duckdb-beta` branch (decisions taken during development are marked with their date). Owner: Marco. Target: Percona Server for MySQL; built on Percona Server 9.7.4-4 since 2026-12-12 (the POC on 9.7.2-2; final target release still open, see Open questions). Step by step status: `worklog-index.md`; user guides: the reference manual (https://tusamarco.github.io/percona-server-duckdb-se/, source in `manual/`) and `TUTORIAL.md`.
+Status: v0.7, 2026-12-26: the POC and the beta worklogs DWL#9 (SQL coverage), DWL#10 (crash safety), DWL#11 (apply throughput), DWL#12 (resource governance) and DWL#14 (backup, restore and provisioning, Beta steps) are implemented, and the design below describes the code of the `duckdb-beta` branch (decisions taken during development are marked with their date). Owner: Marco. Target: Percona Server for MySQL; built on Percona Server 9.7.4-4 since 2026-12-12 (the POC on 9.7.2-2); target release 9.7, Percona Server and upstream MySQL, with the 8.4 port as the last step of GA (decided 2026-12-28, DWL#16). Step by step status: `worklog-index.md`; user guides: the reference manual (https://tusamarco.github.io/percona-server-duckdb-se/, source in `manual/`) and `TUTORIAL.md`.
 
 Changes from v0.6 (2026-12-17 to 2026-12-26):
 
@@ -1080,7 +1080,7 @@ here is a summary of `worklog-index.md`, which wins.
 | Storage space | DWL#13 | planned (Beta); measurements running on Marco's bench (`perf/DWL-13-space-test-plan.md`) |
 | Backup, restore, provisioning; Parquet import and export | DWL#14 | Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): quiesced and online backup with XtraBackup, point-in-time recovery, CLONE procedure, restore of one table's history, export, history import, live import; 14e waits for the XtraBackup team, 14h (mydumper) on hold, manual test 53 step 15 (sysbench) not run; `gtid_set` in the export manifest done 2026-12-26 (branch `duckdb-beta-dwl14X`): a server provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1` (MTR `export`, `export_gtid_debug`, hand test 58g) |
 | CI and quality gates | DWL#15 | planned (GA; moved from Beta 2026-12-24) |
-| Target release | DWL#16 | planned (decision for the Beta) |
+| Target release | DWL#16 | in progress: upstream MySQL 9.7.4 built and tested, SET_VAR difference handled (2026-12-27); 9.7 is the target, the 8.4 port is the last step of GA (decided 2026-12-28) |
 | History retention completion | DWL#17 | planned (GA) |
 | Table and type coverage | DWL#18 | planned (GA) |
 | Security, encryption | DWL#19 | planned (GA) |
@@ -1123,7 +1123,7 @@ Decided during development (kept for the record):
 Open:
 
 - How to expose the separate history name (orders_history) without core changes, if at all.
-- Which release we target in the end: 9.7 (current base, 9.7.4-4) or 8.4 LTS (DWL#16), where the external executor hook, `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`, the SQL-layer foreign keys and the secondary-only statement mechanism must be confirmed.
+- Which release we target in the end: decided 2026-12-28, 9.7 (Percona Server and upstream MySQL); the 8.4 port is the last step of GA (DWL#16 16c: the interfaces are there, the query generator and the temporal conversion need a compatibility layer, 8.4 has no SQL-layer foreign keys).
 - How to handle tables without a primary key (excluded for now).
 - DuckDB database encryption of the lake file (WAL, spill files, key rotation) and the crypto library before implementing encryption.
 - Packaging: separate package or part of the server packages (everything in one tarball either way).
@@ -1286,7 +1286,8 @@ reference instance; the SQL coverage tracker is updated).
    offloads nothing), load the copies, power run with InnoDB and with the
    plugin, identical results, timings in `perf/`.
 5. **Target release decision: 9.7 or 8.4 LTS**, before more code depends
-   on 9.7 interfaces. For 8.4, confirm the external executor hook,
+   on 9.7 interfaces. Decided 2026-12-28: 9.7 (Percona Server and MySQL),
+   the 8.4 port as the last step of GA (DWL#16 16c). For 8.4, confirm the external executor hook,
    `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`, the SQL-layer foreign keys (and
    that cascades are binlogged) and the secondary-only statement mechanism
    used by the guard.
