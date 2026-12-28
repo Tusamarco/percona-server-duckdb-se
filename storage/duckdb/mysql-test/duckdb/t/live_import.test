@@ -107,7 +107,8 @@ SELECT id FROM k ORDER BY id;
 DELETE FROM k WHERE id = 6;
 SELECT duckdb_import('{"dir": "k", "tables": ["test.k"], "skip": {"test.k": 4}, "chunk_rows": 2}') AS result;
 SELECT COUNT(*), SUM(id) FROM k;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*), SUM(id) FROM k;
+--let $full_query= SELECT COUNT(*), SUM(id) FROM k
+--source ../include/full_scope.inc
 --source ../include/wait_applier.inc
 --replace_regex $mask
 SELECT duckdb_check_copy('test.k') AS result;

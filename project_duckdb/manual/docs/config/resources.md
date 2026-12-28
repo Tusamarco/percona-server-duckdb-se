@@ -287,7 +287,7 @@ behind heavy ones:
   times.
 - [`duckdb_query_lane`](../reference/variables.md#duckdb_query_lane)
   (AUTO, SHORT, HEAVY) sets the lane of a session's queries, also with a
-  `SET_VAR` hint.
+  `SET_VAR` hint on Percona Server ([SET_VAR on Percona Server and MySQL](../using/queries.md#set_var-on-percona-server-and-mysql)).
 
 The executor pool,
 [`duckdb_executor_threads`](../reference/variables.md#duckdb_executor_threads),

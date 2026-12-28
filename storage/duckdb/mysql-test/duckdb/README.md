@@ -16,6 +16,11 @@ MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb
 ./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb guard history     # some tests
 ```
 
+The suite runs on Percona Server and on upstream MySQL 9.7 with the same
+result files (DWL-16). Tests set `duckdb_` variables for the session, never
+with `SET_VAR` (except `hint_guard`); `vector_table_applier` is skipped where
+the server has no HNSW vector index.
+
 `t/suite.opt` loads `ha_duckdb.so` from `<build>/plugin_output_directory`
 (`$MTR_BINDIR`, set by the build's `mtr` wrapper); `my.cnf` sets the binlog
 options the engine needs and a small DuckDB (512M, 2 threads). On a debug build
@@ -37,6 +42,9 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `include/tables_*.inc` | test tables (as `project_duckdb/offload_queries/duckdb_offload_setup.sql`) |
 | `include/cleanup.inc` | drops the test tables, discards stale history copies |
 | `include/duckdb_plan_shape.inc` | the shape of the DuckDB statement for `$query` (EXPLAIN notes): cross product, DISTINCT derived table, NOT EXISTS, LATERAL |
+| `include/full_scope.inc` | runs `$full_query` with `duckdb_history_scope = FULL` set for the session around it (DWL-16: MySQL does not let `SET_VAR` set plugin variables, so the tests use the session; the hint is covered by `hint_guard`) |
+| `include/session_var_set.inc`, `include/session_var_restore.inc` | set `$session_var` to `$session_value` for the session and put the old value back (the same reason) |
+| `include/hint_applies.inc` | Percona Server: a `SET_VAR` hint on `$hint_var` applies for the statement and leaves the session value (`hint_guard`) |
 | `include/crash_cycle.inc` | debug build, one crash cycle: records the applied position, arms `$crash_point`, runs `$crash_statement`, restarts mysqld, waits for the applier, checks the position did not go back (the `crash_*` tests) |
 
 ## Tests
@@ -46,6 +54,8 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `duckdb_plugin` | plugins, engine, variables, load / unload, refused load (sections 1-10) |
 | `applier` | DML of every type, large transaction in pieces, DDL refresh, RENAME, TRUNCATE (12-17) |
 | `history` | purge with the tag, LIVE / FULL, unload confirmation, stale copy, structure check, check only, reattach (19, 20) |
+| `live_import_wait_debug` | debug build: after `duckdb_import` (chunks committed in an internal session) the caller's next DuckDB query waits for the imported rows, also when the session had sent a query to DuckDB before (applier held with `duckdb_hold_committer`; before the fix: 0 rows) (2026-12-27) |
+| `hint_guard` | DWL-16: a `SET_VAR` hint on a `duckdb_` variable applies or the statement fails, the same result on Percona Server and MySQL: a misspelled name refused (also PREPARE, CREATE PROCEDURE), other variables' warnings left alone, SHOW WARNINGS not stopped; Percona Server: every hint-updatable session variable applies, also prepared; MySQL: refused at parse; a hint the check refuses (FULL without DUCKDB_HISTORY_READER, a wrong value) refused (2026-12-27) |
 | `guard` | FULL scope guard, UPDATE / DELETE / TRUNCATE under FULL stopped (34); a query DuckDB cannot run (`GET_LOCK`) refused, a window function run (2026-12-04) |
 | `apply_reader_position` | The reader position inside a reading pass (debug point `duckdb_hold_reader_after_trx`): not behind the applied position (2026-12-07, found on a 64-thread TPC-C run) |
 | `i_s_tables` | INFORMATION_SCHEMA.DUCKDB_TABLES: states, RENAME, stale history copy, unload, PROCESS privilege, lake closed (35) |

@@ -42,6 +42,24 @@ covered by the MTR tests of replicated history requests, restores and
 imports (the `*_rpl` tests). A load on the source is then replicated and
 loads the copy on the replica too.
 
+### A managed source (Amazon RDS, Aurora)
+
+The plugin cannot be loaded into a managed service, but a self-managed
+server with the plugin can be a replica of one. This setup is **not tested
+yet**. From the services' documentation:
+
+- The source must be a version that MySQL supports replicating to 9.7:
+  RDS for MySQL 8.4 or 9.7, or Aurora MySQL 8.4. A source based on 8.0
+  (RDS for MySQL 8.0, Aurora MySQL 3) is not supported, because 8.0 to
+  9.7 skips 8.4 LTS.
+- On the source, set `binlog_format = ROW`, `gtid_mode = ON` and
+  `enforce_gtid_consistency = ON` in its parameter group (RDS 8.4 defaults
+  to `gtid_mode = OFF_PERMISSIVE`), and keep the binary logs long enough
+  for the replica to catch up (RDS keeps none by default and at most
+  7 days).
+- History tables need tagged purges on the source. Aurora MySQL documents
+  tagged GTIDs from 8.4.10; RDS for MySQL does not document them.
+
 ## Why loads need `sql_log_bin = 0`
 
 This is server behavior, not a choice of the plugin. MySQL writes

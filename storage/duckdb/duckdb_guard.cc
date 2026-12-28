@@ -16,6 +16,8 @@
 #include "storage/duckdb/duckdb_guard.h"
 
 #include <atomic>
+#include <cctype>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -26,6 +28,7 @@
 #include "sql/query_options.h"  // OPTION_BIN_LOG
 #include "sql/system_variables.h"  // binlog_format, binlog_row_image
 #include "sql/sql_class.h"
+#include "sql/sql_error.h"  // Diagnostics_area, Sql_condition
 #include "sql/sql_alter.h"  // Alter_info
 #include "sql/sql_lex.h"
 #include "sql/sql_parse.h"  // sql_command_flags
@@ -314,6 +317,118 @@ int check_logged_write(THD *thd, const mysql_event_table_access *ev) {
   return 0;
 }
 
+// The first name in single quotes in a server message ('duckdb_x'), as the
+// user wrote it; empty if there is none.
+std::string quoted_name(const char *message) {
+  const std::string text = message != nullptr ? message : "";
+  const size_t open = text.find('\'');
+  const size_t close =
+      open == std::string::npos ? open : text.find('\'', open + 1);
+  if (close == std::string::npos) return "";
+  return text.substr(open + 1, close - open - 1);
+}
+
+bool is_our_variable(const std::string &name) {
+  if (name.size() < 7) return false;
+  std::string prefix;
+  for (size_t i = 0; i < 7; i++)
+    prefix += static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
+  return prefix == "duckdb_";
+}
+
+// Calls f on every condition of the current statement, in the statement's
+// diagnostics area and in the one below it (during the post-parse event the
+// server has pushed one for the plugin on top of the statement's,
+// invoke_post_parse_rewrite_plugins); stops at the first non-zero result.
+template <class F>
+int for_each_condition(THD *thd, F f) {
+  const Diagnostics_area *areas[] = {thd->get_stmt_da(),
+                                     thd->get_stacked_da()};
+  for (const Diagnostics_area *da : areas) {
+    if (da == nullptr) continue;
+    Diagnostics_area::Sql_condition_iterator it = da->sql_conditions();
+    const Sql_condition *cond;
+    while ((cond = it++) != nullptr)
+      if (const int r = f(*cond)) return r;
+  }
+  return 0;
+}
+
+// SET_VAR on our variables (DWL#16): a hint on a duckdb_ variable either
+// applies or the statement fails. The server never fails a statement for a
+// hint: it ignores the hint with a warning and the statement runs with the
+// session value, e.g. live rows only where the hint asked for
+// duckdb_history_scope=FULL. Two checks, at the two moments a hint can be
+// dropped.
+//
+// 1. At parse (post-parse event, check_ignored_hints). Percona Server lets
+// SET_VAR set plugin variables; upstream MySQL does not: it ignores the hint
+// (ER_NOT_HINT_UPDATABLE_VARIABLE, sql/parse_tree_hints.cc). A misspelled
+// name (ER_UNRESOLVED_HINT_NAME) is ignored the same way on both servers. We
+// stop the statement before it runs (dispatch_sql_command and
+// Prepared_statement::prepare check for an error after this event), so a
+// PREPARE fails as well. The warnings are the parser's: parse_sql() clears
+// the statement's diagnostics area, copies them in and sets
+// DA_KEEP_PARSE_ERROR. Without that mark the area may still hold the
+// previous statement's warnings (kept for SHOW WARNINGS), not ours to judge.
+int check_ignored_hints(THD *thd) {
+  if (thd->system_thread != NON_SYSTEM_THREAD) return 0;
+  if (thd->lex == nullptr || thd->lex->keep_diagnostics != DA_KEEP_PARSE_ERROR)
+    return 0;
+  return for_each_condition(thd, [thd](const Sql_condition &cond) {
+    const uint err = cond.mysql_errno();
+    if (err != ER_NOT_HINT_UPDATABLE_VARIABLE && err != ER_UNRESOLVED_HINT_NAME)
+      return 0;
+    const std::string name = quoted_name(cond.message_text());
+    if (!is_our_variable(name)) return 0;
+    if (err == ER_UNRESOLVED_HINT_NAME)
+      return stop(thd, "SET_VAR names " + name +
+                           ", which is not a variable: the hint would be "
+                           "ignored and the statement would run with the "
+                           "session values");
+    return stop(thd, "SET_VAR cannot set " + name +
+                         " on this server (MySQL does not let SET_VAR set "
+                         "plugin variables): the statement would run with "
+                         "the session value; use SET SESSION " +
+                         name + " = ... before the statement");
+  });
+}
+
+// 2. When the hints are applied (Percona Server: Sys_var_hint::update_vars,
+// sql/opt_hints.cc, at the start of execution, before the tables are
+// opened). A value the variable's check refuses is dropped there, its error
+// turned into a warning: duckdb_history_scope=FULL without the
+// DUCKDB_HISTORY_READER privilege (ER_SPECIFIC_ACCESS_DENIED_ERROR, which
+// names the privilege, not the variable), or a wrong value or type for a
+// duckdb_ variable (ER_WRONG_VALUE_FOR_VAR, ER_WRONG_TYPE_FOR_VAR, which
+// name it). The list of applied hints is private to the server, so we look
+// for these warnings at the statement's first table access. At that point
+// the diagnostics area holds only the current statement's conditions
+// (mysql_execute_command clears it, except for the parser's own), and the
+// statement has not read anything yet.
+int check_unapplied_hints(THD *thd) {
+  if (thd->system_thread != NON_SYSTEM_THREAD) return 0;
+  return for_each_condition(thd, [thd](const Sql_condition &cond) {
+    const uint err = cond.mysql_errno();
+    if (err == ER_SPECIFIC_ACCESS_DENIED_ERROR) {
+      const char *text = cond.message_text();
+      if (text == nullptr || strstr(text, "DUCKDB_HISTORY_READER") == nullptr)
+        return 0;
+      return stop(thd, "SET_VAR(duckdb_history_scope = FULL) needs the "
+                       "DUCKDB_HISTORY_READER privilege: without it the hint "
+                       "is not applied and the statement would read live "
+                       "rows only");
+    }
+    if (err != ER_WRONG_VALUE_FOR_VAR && err != ER_WRONG_TYPE_FOR_VAR)
+      return 0;
+    const std::string name = quoted_name(cond.message_text());
+    if (!is_our_variable(name)) return 0;
+    return stop(thd, "SET_VAR could not set " + name + " (" +
+                         cond.message_text() +
+                         "): the statement would run with the session value");
+  });
+}
+
 int guard_notify(MYSQL_THD thd, mysql_event_class_t event_class,
                  const void *event) {
   if (thd == nullptr) return 0;
@@ -333,6 +448,15 @@ int guard_notify(MYSQL_THD thd, mysql_event_class_t event_class,
     // the flag at the start of each statement (THD::reset_for_next_command);
     // pre-parse comes after that and before the check.
     const auto *ev = static_cast<const mysql_event_parse *>(event);
+    if (ev->event_subclass == MYSQL_AUDIT_PARSE_POSTPARSE) {
+      try {
+        return check_ignored_hints(thd);
+      } catch (...) {
+        my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0),
+                 "duckdb_guard: internal error while checking the statement");
+        return 1;
+      }
+    }
     try {
       if (ev->event_subclass == MYSQL_AUDIT_PARSE_PREPARSE) {
         if (is_internal_session(thd))
@@ -352,6 +476,7 @@ int guard_notify(MYSQL_THD thd, mysql_event_class_t event_class,
       ev->event_subclass != MYSQL_AUDIT_TABLE_ACCESS_DELETE)
     return 0;
   try {
+    if (check_unapplied_hints(thd)) return 1;
     if (ev->event_subclass != MYSQL_AUDIT_TABLE_ACCESS_READ &&
         check_logged_write(thd, ev))
       return 1;
@@ -371,7 +496,10 @@ st_mysql_audit guard_descriptor = {
     MYSQL_AUDIT_INTERFACE_VERSION,
     nullptr,
     guard_notify,
-    {0, 0, static_cast<unsigned long>(MYSQL_AUDIT_PARSE_PREPARSE), 0,
+    {0, 0,
+     static_cast<unsigned long>(MYSQL_AUDIT_PARSE_PREPARSE |
+                                MYSQL_AUDIT_PARSE_POSTPARSE),
+     0,
      static_cast<unsigned long>(MYSQL_AUDIT_TABLE_ACCESS_READ |
                                 MYSQL_AUDIT_TABLE_ACCESS_INSERT |
                                 MYSQL_AUDIT_TABLE_ACCESS_UPDATE |

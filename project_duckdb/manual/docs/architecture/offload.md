@@ -196,6 +196,11 @@ committed that position in DuckDB:
 - A connection's first offloaded query does not know the connection's
   earlier commits, so it waits for the end of the binary log at that moment
   and keeps that position until a commit of the connection moves it.
+- [`duckdb_import`](../reference/functions.md) writes its chunks through
+  an internal session, whose commits the callback does not record for the
+  caller; when the import ends (done or stopped), the caller's position
+  moves to the end of the binary log, so its next query waits for the
+  imported rows too.
 - The wait lasts at most
   [`duckdb_offload_wait_timeout_ms`](../reference/variables.md#duckdb_offload_wait_timeout_ms)
   (default 5000). On timeout the query is refused (`applier_behind`) and
@@ -317,7 +322,8 @@ DuckDB errors during execution are error 3877 with `DuckDB error: ...`.
 ## Results MySQL and DuckDB compute differently
 
 Three behaviors have their own session variable, settable also with a
-`SET_VAR` [optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html).
+`SET_VAR` [optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html)
+on Percona Server ([SET_VAR on Percona Server and MySQL](../using/queries.md#set_var-on-percona-server-and-mysql)).
 
 ### DECIMAL results above 38 digits
 

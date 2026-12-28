@@ -41,16 +41,16 @@ SELECT duckdb_history_delete('DELETE FROM h2 WHERE id <= 2', FALSE, TRUE) AS res
 result
 request <n>: 2 rows deleted (replicated); undo skipped (session: duckdb_history_undo = OFF)
 SET SESSION duckdb_history_undo = ON;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 5	5	NULL
 6	6	NULL
 include/rpl/sync_to_replica.inc
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 5	5	NULL
 6	6	NULL
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h2 ORDER BY id;
+SELECT id, v FROM h2 ORDER BY id;
 id	v
 3	30
 # Refused before anything is written
@@ -68,7 +68,7 @@ SET SESSION duckdb_history_check_only = OFF;
 SELECT duckdb_history_import('{"dir": "e1", "replicate": true}') AS result;
 result
 test.h: request <n>, 4 archived rows imported, 0 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>); test.h2: request <n>, 2 archived rows imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>) (replicated)
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 1	1	{"a": 2.5, "b": 1}
 2	2	NULL
@@ -76,13 +76,13 @@ id	v	j
 4	4	NULL
 5	5	NULL
 6	6	NULL
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h2 ORDER BY id;
+SELECT id, v FROM h2 ORDER BY id;
 id	v
 1	10
 2	20
 3	30
 include/rpl/sync_to_replica.inc
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 1	1	{"a": 2.5, "b": 1}
 2	2	NULL
@@ -90,7 +90,7 @@ id	v	j
 4	4	NULL
 5	5	NULL
 6	6	NULL
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM h2 ORDER BY id;
+SELECT id, v FROM h2 ORDER BY id;
 id	v
 1	10
 2	20
@@ -103,11 +103,11 @@ n	MODE	KIND	TABLE_NAME	ROWS_CHANGED	STATE	UNDO_MODE	has_gtid	has_key
 # Undo on the replica changes the replica only
 result
 request <n> undone: 4 imported rows removed, 0 replaced rows given their values back
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 5	5	NULL
 6	6	NULL
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 1	1	{"a": 2.5, "b": 1}
 2	2	NULL
@@ -121,7 +121,7 @@ SELECT duckdb_history_import('{"dir": "e1", "tables": ["test.h"], "replicate": t
 result
 test.h: request <n>, 0 archived rows imported, 4 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB) (replicated)
 include/rpl/sync_to_replica.inc
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 5	5	NULL
 6	6	NULL
@@ -135,7 +135,7 @@ idle
 SELECT duckdb_history_import('{"dir": "e1", "tables": ["test.h"]}') AS result;
 result
 test.h: request <n>, 4 archived rows imported, 0 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>)
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 1	1	{"a": 2.5, "b": 1}
 2	2	NULL
@@ -152,7 +152,7 @@ SET SESSION duckdb_history_undo = ON;
 SELECT duckdb_history_import('{"dir": "e1", "tables": ["test.h"], "replicate": true}') AS result;
 result
 test.h: request <n>, 1 archived rows imported, 3 already present, 0 different, 2 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>) (replicated)
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 1	1	{"a": 2.5, "b": 1}
 2	2	NULL
@@ -165,7 +165,7 @@ SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME 
 VARIABLE_VALUE
 error: replicated history request KEY: history import of test.h: VARDIR/tmp/duckdb_files_2/e1/test.h.parquet is not a file on this server; every server reads the batch at the same path under its duckdb_files_path: put it there, then SET GLOBAL duckdb_enable = OFF and ON to resume the applier
 # row 3 is still deleted here
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 1	1	{"a": 2.5, "b": 1}
 2	2	NULL
@@ -175,7 +175,7 @@ id	v	j
 # the file back, the applier restarted: the import is applied
 SET GLOBAL duckdb_enable = OFF;
 SET GLOBAL duckdb_enable = ON;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, j FROM h ORDER BY id;
+SELECT id, v, j FROM h ORDER BY id;
 id	v	j
 1	1	{"a": 2.5, "b": 1}
 2	2	NULL

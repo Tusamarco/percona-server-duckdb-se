@@ -2538,7 +2538,9 @@ also keeps the rows purged from InnoDB, marked with <code>__archived_at</code>.
 <a href="../../reference/variables/#duckdb_history_scope"><code>duckdb_history_scope</code></a>
 decides what a query sees in such a table. It exists at global and session
 level and can be set for one statement with the <code>SET_VAR</code>
-<a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>.
+<a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">optimizer hint</a>
+on Percona Server (on MySQL with <code>SET SESSION</code>: see below, "The guard's
+other duties").
 It affects only history tables; other tables behave as a classic secondary
 engine copy.</p>
 <table>
@@ -2698,8 +2700,10 @@ account has it until it is granted, <code>root</code> included.</p>
 <p>The privilege is checked twice:</p>
 <ul>
 <li>when the variable is set (<code>SET SESSION</code>, <code>SET GLOBAL</code>): without it the
-  statement fails with error 1227; a <code>SET_VAR</code> hint gives a warning and is
-  ignored;</li>
+  statement fails with error 1227. For a <code>SET_VAR</code> hint the server turns
+  that error into a warning and would run the statement on live rows; the
+  guard refuses it at its first table access (see "The guard's other
+  duties");</li>
 <li>when a query is translated: a session can inherit <code>FULL</code> from the global
   value, so the generator refuses the query without the privilege
   (<code>history_scope_full_without_privilege</code>).</li>
@@ -2710,17 +2714,42 @@ privilege, and a GRANT written to the replica's binary log would be an
 errant transaction. See <a href="../../config/replicas/">Replicas</a> and
 <a href="../../reference/privileges/">Privileges</a>.</p>
 <h2 id="the-guards-other-duties">The guard's other duties<a class="headerlink" href="#the-guards-other-duties" title="Permanent link">&para;</a></h2>
-<p>The same audit plugin carries three checks that are not about scope,
+<p>The same audit plugin carries four checks that are not about scope,
 because they need the same server events:</p>
 <ul>
-<li><strong>Writes the binary log would not carry in full.</strong> A copy follows the
+<li>
+<p><strong><code>SET_VAR</code> hints the server would ignore.</strong> A <code>SET_VAR</code> hint on a
+  <code>duckdb_</code> variable either applies or the statement fails. MySQL never
+  lets <code>SET_VAR</code> set a plugin variable (Percona Server does): it ignores
+  the hint with warning 3637 (<code>ER_NOT_HINT_UPDATABLE_VARIABLE</code>) and runs
+  the statement with the session value, so <code>SET_VAR(duckdb_history_scope =
+  FULL)</code> would read live rows only. Both servers also ignore a misspelled
+  name (<code>ER_UNRESOLVED_HINT_NAME</code>). At the post-parse event, before the
+  statement runs, the guard looks for these warnings on a <code>duckdb_</code> name
+  among the parser's conditions of the current statement and refuses it,
+  pointing to <code>SET SESSION</code>. An error at that point also fails a <code>PREPARE</code>,
+  and a <code>CREATE PROCEDURE</code> whose body has such a hint. Only the current
+  statement's parser warnings count (the server marks them with
+  <code>DA_KEEP_PARSE_ERROR</code>): a warning kept from the previous statement for
+  <code>SHOW WARNINGS</code> does not. On Percona Server a hint that does reach the
+  variable can still be dropped when it is applied, at the start of
+  execution: the server turns the variable's check error into a warning,
+  for <code>duckdb_history_scope = FULL</code> without <code>DUCKDB_HISTORY_READER</code> or a
+  wrong value. At the statement's first table access, before anything is
+  read, the guard looks for those warnings (on a <code>duckdb_</code> variable or
+  naming the privilege) and refuses the statement too. See <a href="../../using/queries/#set_var-on-percona-server-and-mysql">SET_VAR on
+  Percona Server and MySQL</a>.</p>
+</li>
+<li>
+<p><strong>Writes the binary log would not carry in full.</strong> A copy follows the
   binary log only, so on a server with the binary log enabled a write to a
   table with a copy is refused before
   anything changes when it would not reach the binary log as full row
   images: <code>sql_log_bin = 0</code>, <code>binlog_format</code> other than ROW, or
   <code>binlog_row_image</code> other than FULL. TRUNCATE is logged as a statement in
   any format, so only <code>sql_log_bin</code> matters for it. The replication applier,
-  system threads and the plugin's own sessions are not checked.</li>
+  system threads and the plugin's own sessions are not checked.</p>
+</li>
 <li><strong>The statement after a DDL.</strong> At the end of a DDL on a table with a
   copy, the guard records the binary log position to wait for; at the start
   of the session's next statement (the pre-parse event, before any lock is
