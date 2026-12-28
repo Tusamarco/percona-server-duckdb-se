@@ -20,7 +20,9 @@ checkpoints, but the file never shrinks. Measured under continuous
 changes by test A (2026-12-22 to 12-25, Results): with plain deletes the
 file stays the same size once the data is level, with 40.5% of it free
 at the end; test B (2026-12-27): an unload frees blocks and a load reuses
-them. The lake size is not exposed.
+them. Since step 2 (2026-12-28) the file size, its used and free blocks,
+the size of each copy and the binary logs held for the applier are
+visible while the server runs.
 
 Measurements: the test plan `perf/DWL-13-space-test-plan.md` (tests A to
 E, every step written out), run on Marco's bench; results go to
@@ -56,6 +58,11 @@ below.
    the growth, alert on it (DWL#20 requirement 8) and decide a policy for
    when the disk runs short: mark the copies stale and release the binary
    logs, or keep them and stop with a clear error.
+   Decided 2026-12-28 (Marco): keep them and stop with a clear error;
+   never release binary logs the copies still need (a history copy cannot
+   be rebuilt from InnoDB). To design as a step: what "stop" means and
+   where the error is raised (warnings as the held bytes grow, the error
+   when the disk is short).
 
 ## Dependent Tasks
 
@@ -105,8 +112,9 @@ Agreed with Marco 2026-12-27/28 (`DATA_BYTES` as a column, after checking
   with the committer held and two rotations the held bytes grow and a
   `PURGE BINARY LOGS` keeps the held file; after a commit in the current
   file they are 0.
-- The policy when the binary log disk runs short (requirement 6) stays
-  open: now there is a number to watch and alert on.
+- The policy when the binary log disk runs short (requirement 6):
+  decided 2026-12-28, keep the logs and stop with a clear error (to
+  design as its own step).
 
 
 ### Results
