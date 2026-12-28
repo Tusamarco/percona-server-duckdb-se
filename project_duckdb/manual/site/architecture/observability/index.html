@@ -2756,7 +2756,9 @@ are listed in <a href="../../reference/information-schema/">INFORMATION_SCHEMA t
   and weight columns, the binary log position of its load, the progress of
   a refresh after DDL (<code>REFRESH_ROWS_DONE</code> of about <code>REFRESH_ROWS_TOTAL</code>),
   its <code>HISTORY_UNDO_DAYS</code>, its own apply lag (<code>APPLY_LAG_SECONDS</code>) and the
-  rows the applier wrote in it since the start (<code>APPLIED_ROWS</code>).</p>
+  rows the applier wrote in it since the start (<code>APPLIED_ROWS</code>), and the
+  bytes of storage blocks it takes in the lake file (<code>DATA_BYTES</code>, computed
+  only when the query reads it: it scans the copy's storage metadata).</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">TABLE_SCHEMA</span><span class="p">,</span><span class="w"> </span><span class="k">TABLE_NAME</span><span class="p">,</span><span class="w"> </span><span class="k">STATE</span><span class="p">,</span><span class="w"> </span><span class="n">APPLY_LAG_SECONDS</span><span class="p">,</span><span class="w"> </span><span class="n">APPLIED_ROWS</span>
 <span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">INFORMATION_SCHEMA</span><span class="p">.</span><span class="n">DUCKDB_TABLES</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
 </code></pre></div>

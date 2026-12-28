@@ -36,6 +36,7 @@ columns are described in
 | `HISTORY_UNDO_DAYS` | The table's `history_undo_days` (0: no undo; capped at the global maximum). |
 | `APPLY_LAG_SECONDS` | The copy's apply lag (below). |
 | `APPLIED_ROWS` | Rows the applier wrote in the copy since the server started (deletes, archive marks, inserts; an `UPDATE` counts 2), as [`duckdb_apply_rows_written`](../reference/status.md#duckdb_apply_rows_written) counts them for all tables. |
+| `DATA_BYTES` | Bytes of the storage blocks holding the copy in the lake file, history rows included; computed only when the query reads the column. The whole file: [`duckdb_lake_used_bytes`](../reference/status.md#duckdb_lake_used_bytes), [`duckdb_lake_free_bytes`](../reference/status.md#duckdb_lake_free_bytes). |
 
 The states of a copy:
 

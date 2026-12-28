@@ -156,6 +156,9 @@ class Lake {
       lake is closed or there is no WAL. Never waits for mutex(), held
       by a long open or close: SHOW STATUS stays responsive. */
   unsigned long long wal_bytes();
+  /** Size of repository.duckdb in bytes (DWL#13 step 2), from the file
+      system; 0 when the lake is closed. Never waits for mutex(). */
+  unsigned long long lake_file_bytes();
 
  private:
   Lake() = default;

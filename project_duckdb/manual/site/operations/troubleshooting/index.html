@@ -2812,6 +2812,10 @@ columns are described in
 <td><code>APPLIED_ROWS</code></td>
 <td>Rows the applier wrote in the copy since the server started (deletes, archive marks, inserts; an <code>UPDATE</code> counts 2), as <a href="../../reference/status/#duckdb_apply_rows_written"><code>duckdb_apply_rows_written</code></a> counts them for all tables.</td>
 </tr>
+<tr>
+<td><code>DATA_BYTES</code></td>
+<td>Bytes of the storage blocks holding the copy in the lake file, history rows included; computed only when the query reads the column. The whole file: <a href="../../reference/status/#duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code></a>, <a href="../../reference/status/#duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code></a>.</td>
+</tr>
 </tbody>
 </table>
 <p>The states of a copy:</p>

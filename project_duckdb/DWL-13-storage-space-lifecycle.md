@@ -1,6 +1,6 @@
 # DWL#13: Storage space lifecycle
 
-Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl13` (created 2026-11-28; tests A and B recorded 2026-12-27) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl13` (created 2026-11-28; tests A and B recorded 2026-12-27; step 2, space visible, coded 2026-12-28) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -72,7 +72,42 @@ open.
 
 ## Low Level Design
 
-To write when the work starts (design note for Marco's review first).
+### Step 2: space visible (requirements 4 and 6, measurement), 2026-12-28
+
+Agreed with Marco 2026-12-27/28 (`DATA_BYTES` as a column, after checking
+`read_set`).
+
+- Status variables:
+  - `duckdb_lake_file_bytes`: size of `repository.duckdb` (`stat`, at each
+    `SHOW STATUS`, as `duckdb_wal_bytes`);
+  - `duckdb_lake_used_bytes`, `duckdb_lake_free_bytes`: used and free
+    blocks times the block size from `pragma_database_size()`, sampled with
+    DuckDB's memory every 5 s by the applier thread (`sample_memory()`), so
+    `SHOW STATUS` never waits for DuckDB; freed blocks count after a
+    checkpoint;
+  - `duckdb_apply_binlog_held_bytes`: sizes of the binary log files from
+    the one the applier protects (its purge guard) to the one before the
+    current file. 0 when the applier is stopped: `duckdb_enable = OFF`
+    releases the guard, and the server may purge again.
+- `INFORMATION_SCHEMA.DUCKDB_TABLES.DATA_BYTES`: distinct persistent blocks
+  of the copy (`pragma_storage_info()`, `block_id` and
+  `additional_block_ids`) times the block size. Computed only when the
+  query reads the column: the server marks the columns a query uses in the
+  I_S table's `read_set` (checked 2026-12-28 on 12 query shapes: `SELECT *`
+  and a materialized derived table mark all, named columns, WHERE, ORDER
+  BY, joins, subqueries, views, procedures and prepared statements mark
+  what they use, `COUNT(*)` none). Small copies can share a block, counted
+  in each; rows still in the WAL are not counted.
+- MTR `lake_space`: two copies; after a restart (a checkpoint) `DATA_BYTES`
+  of each is within the used bytes; unloading the first frees blocks, the
+  file does not shrink (it grew by one block, the checkpoint's metadata);
+  loading it again reuses the free blocks and gives the same `DATA_BYTES`;
+  with the committer held and two rotations the held bytes grow and a
+  `PURGE BINARY LOGS` keeps the held file; after a commit in the current
+  file they are 0.
+- The policy when the binary log disk runs short (requirement 6) stays
+  open: now there is a number to watch and alert on.
+
 
 ### Results
 
@@ -122,8 +157,9 @@ next.
 
 - Release build: multi-day update / delete load; size and free space
   recorded; stable after the first days.
-- MTR: unload of a copy frees its blocks (free space grows); the status
-  variables report it.
+- MTR (`lake_space`, done 2026-12-28): unload of a copy frees its blocks
+  (free space grows), a load reuses them; the status variables and
+  `DATA_BYTES` report it; held binary log bytes.
 - Compaction procedure: row counts and the consistency command (DWL#10)
   identical before and after.
 

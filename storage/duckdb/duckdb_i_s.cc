@@ -15,6 +15,8 @@
 
 #include "storage/duckdb/duckdb_i_s.h"
 
+#include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,6 +32,7 @@
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_progress.h"
 #include "storage/duckdb/duckdb_registry.h"
+#include "storage/duckdb/duckdb_types.h"  // quote_ident, quote_literal
 
 namespace duckdb_se {
 
@@ -50,7 +53,8 @@ enum Column {
   REFRESH_ROWS_TOTAL,
   HISTORY_UNDO_DAYS,
   APPLY_LAG_SECONDS,
-  APPLIED_ROWS
+  APPLIED_ROWS,
+  DATA_BYTES
 };
 
 ST_FIELD_INFO fields[] = {
@@ -81,6 +85,10 @@ ST_FIELD_INFO fields[] = {
     {"APPLY_LAG_SECONDS", 12, MYSQL_TYPE_DOUBLE, 0, MY_I_S_MAYBE_NULL, nullptr,
      0},
     {"APPLIED_ROWS", 21, MYSQL_TYPE_LONGLONG, 0, MY_I_S_UNSIGNED, nullptr, 0},
+    // DWL#13 step 2: bytes of the storage blocks holding the copy (history
+    // rows included), computed only when the query reads the column.
+    {"DATA_BYTES", 21, MYSQL_TYPE_LONGLONG, 0,
+     MY_I_S_MAYBE_NULL | MY_I_S_UNSIGNED, nullptr, 0},
     {nullptr, 0, MYSQL_TYPE_NULL, 0, 0, nullptr, 0}};
 
 void store(TABLE *table, Column c, const std::string &s) {
@@ -109,7 +117,38 @@ std::string list_text(const std::string &s) {
   return out;
 }
 
+// DWL#13 step 2: the distinct persistent blocks of the copy times the block
+// size. It reads the copy's storage metadata, which grows with the table, so
+// fill_rows() asks only when the query reads DATA_BYTES. Rows not yet
+// checkpointed (in the WAL) are not counted; small copies can share a block,
+// which then counts in each. true on error.
+bool copy_bytes(Lake::Connection *con, const std::string &db,
+                const std::string &table, unsigned long long *bytes,
+                std::string *err) {
+  const std::string name =
+      quote_literal("lake." + quote_ident(db) + "." + quote_ident(table));
+  const std::string sql =
+      "WITH s AS (SELECT block_id, additional_block_ids FROM "
+      "pragma_storage_info(" +
+      name +
+      ") WHERE persistent) "
+      "SELECT (count(DISTINCT b) * (SELECT block_size FROM "
+      "pragma_database_size() WHERE database_name = 'lake'))::UBIGINT "
+      "FROM (SELECT block_id AS b FROM s WHERE block_id IS NOT NULL "
+      "UNION ALL SELECT unnest(additional_block_ids) FROM s) blocks";
+  std::string value;
+  if (con->query_value(sql, &value, err)) return true;
+  *bytes = value.empty() ? 0 : std::strtoull(value.c_str(), nullptr, 10);
+  return false;
+}
+
 int fill_rows(THD *thd, TABLE *table) {
+  // The server marks in read_set the columns the query uses (SELECT * marks
+  // all; COUNT(*) none): DATA_BYTES costs a scan of each copy's storage
+  // metadata, so we compute it only when it is read.
+  const bool want_bytes = bitmap_is_set(table->read_set, DATA_BYTES);
+  std::unique_ptr<Lake::Connection> con;
+  bool con_failed = false;
   for (const Registry::Listed &l : Registry::instance().list()) {
     store(table, TABLE_SCHEMA, l.db);
     store(table, TABLE_NAME, l.table);
@@ -164,6 +203,19 @@ int fill_rows(THD *thd, TABLE *table) {
     table->field[APPLIED_ROWS]->set_notnull();
     table->field[APPLIED_ROWS]->store(
         static_cast<longlong>(ta.applied_rows), true);
+    unsigned long long bytes = 0;
+    std::string err;
+    if (want_bytes && !con && !con_failed) {
+      con = Lake::instance().connect(thd, &err);
+      con_failed = !con;
+    }
+    // NULL when not read, or when the size cannot be read (lake closing).
+    if (con && !copy_bytes(con.get(), l.db, l.table, &bytes, &err)) {
+      table->field[DATA_BYTES]->set_notnull();
+      table->field[DATA_BYTES]->store(static_cast<longlong>(bytes), true);
+    } else {
+      table->field[DATA_BYTES]->set_null();
+    }
     if (schema_table_store_record(thd, table)) return 1;
   }
   return 0;

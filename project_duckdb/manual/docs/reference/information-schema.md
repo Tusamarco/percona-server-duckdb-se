@@ -40,6 +40,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME, STATE, RETAIN_HISTORY, PRIMARY_KEY
 | `HISTORY_UNDO_DAYS` | INT UNSIGNED | The table's `history_undo_days` (0: no undo), capped at [`duckdb_history_undo_max_retention_days`](variables.md#duckdb_history_undo_max_retention_days). |
 | `APPLY_LAG_SECONDS` | DOUBLE, NULL | The copy's apply lag; see [Apply lag](#apply-lag). |
 | `APPLIED_ROWS` | BIGINT UNSIGNED | Rows the applier wrote in the copy since the server started (deletes, archive marks, inserts: an UPDATE counts 2). For all tables: [`duckdb_apply_rows_written`](status.md#duckdb_apply_rows_written). |
+| `DATA_BYTES` | BIGINT UNSIGNED | Bytes of the storage blocks holding the copy, history rows included; NULL if it cannot be read. Computed only when the query reads the column: it scans the copy's storage metadata, which grows with the table, so `SELECT *` pays for it and a query that names other columns does not. Rows not yet checkpointed (still in the WAL) are not counted, and small copies can share a block, which then counts in each. For the whole file: [`duckdb_lake_used_bytes`](status.md#duckdb_lake_used_bytes). |
 
 ### States
 

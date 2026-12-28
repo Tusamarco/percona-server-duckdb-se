@@ -49,6 +49,13 @@ duckdb_apply_ddl_renames:
   description: Copies renamed after RENAME TABLE (or ALTER TABLE... RENAME).
 duckdb_apply_lag_bytes:
   description: Binary log between the applied position and its end, across files.
+duckdb_apply_binlog_held_bytes:
+  description: Binary log the server cannot purge because the applier still needs
+    it, in bytes, read at each `SHOW STATUS`. The sum of the files from the one
+    the applier protects up to the one before the current file. It grows when
+    the applier is behind or stuck; 0 when the applier works in the current file
+    or is stopped (a stopped applier holds nothing). A file stays held until the
+    first commit after it rotates.
 duckdb_apply_lag_seconds:
   description: 'Age of the oldest transaction committed in MySQL and not yet in
     DuckDB (0 when everything is applied). Per table: `INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS`.'
@@ -148,8 +155,20 @@ duckdb_history_requests:
 duckdb_history_undo_rows_final:
   description: Rows made final at the end of an undo window or by `duckdb_history_undo_purge`
     (marked rows deleted, old values dropped).
+duckdb_lake_file_bytes:
+  description: Size of the lake file (`repository.duckdb`) in bytes, read from the
+    file at each `SHOW STATUS`; 0 when the lake is closed. The file never shrinks
+    by itself; the free space inside it is `duckdb_lake_free_bytes`.
+duckdb_lake_free_bytes:
+  description: Free blocks in the lake file times the block size (`pragma_database_size()`),
+    sampled about every 5 seconds by the applier thread. Blocks released by deletes,
+    archived history removed or an unload count only after a checkpoint; DuckDB
+    reuses them before it grows the file.
 duckdb_lake_path:
   description: Lake directory in use.
+duckdb_lake_used_bytes:
+  description: 'Used blocks in the lake file times the block size (`pragma_database_size()`),
+    sampled about every 5 seconds by the applier thread. Per copy: `DUCKDB_TABLES.DATA_BYTES`.'
 duckdb_lane_history_bytes:
   description: Bytes the lane history takes now (the shapes of earlier queries and
     their average times), against `duckdb_lane_history_size`.

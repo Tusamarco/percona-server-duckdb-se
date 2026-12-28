@@ -115,6 +115,11 @@ class BinlogReader {
         the reader thread (no DuckDB call on the session that asks). */
     unsigned long long memory_used{0};
     unsigned long long temp_storage{0};
+    /** DWL#13 step 2: used and free blocks of repository.duckdb times the
+        block size (pragma_database_size()), sampled with the memory. Blocks
+        freed by deletes or an unload count as free after a checkpoint. */
+    unsigned long long lake_used_bytes{0};
+    unsigned long long lake_free_bytes{0};
     /** Where the applier's time goes (DWL#11 11a), microseconds since it
         started: reading and decoding events, writing batches in DuckDB,
         the applied position and COMMIT, refreshes after DDL. */
@@ -182,6 +187,11 @@ class BinlogReader {
       binary log, across files (file sizes from the binary log directory); 0
       when everything is applied. */
   unsigned long long lag_bytes();
+  /** DWL#13 step 2: bytes of the binary log files the server cannot purge
+      because the applier still needs them, from the file it protects to the
+      file before the current one (the server never purges the current
+      one). 0 when the applier is stopped or works in the current file. */
+  unsigned long long held_binlog_bytes();
   /** DWL#11 11f: the applier's view of one copy, for
       INFORMATION_SCHEMA.DUCKDB_TABLES. */
   struct TableApply {
@@ -539,6 +549,8 @@ class BinlogReader {
   // DuckDB memory sample (duckdb_memory()), written by the reader thread.
   std::atomic<unsigned long long> m_memory_used{0};
   std::atomic<unsigned long long> m_temp_storage{0};
+  std::atomic<unsigned long long> m_lake_used_bytes{0};
+  std::atomic<unsigned long long> m_lake_free_bytes{0};
   std::chrono::steady_clock::time_point m_memory_sampled{};
   /** Samples duckdb_memory() when the last sample is 5 s old (reader thread,
       outside m_mutex). */

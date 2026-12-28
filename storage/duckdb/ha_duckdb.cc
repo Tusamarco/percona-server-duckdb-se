@@ -1210,6 +1210,33 @@ int show_wal_bytes(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, bytes);
 }
 
+// DWL#13 step 2: space of the lake file and binary logs held for the applier.
+int show_lake_file_bytes(THD *, SHOW_VAR *var, char *buff) {
+  unsigned long long bytes = 0;
+  try {
+    bytes = Lake::instance().lake_file_bytes();
+  } catch (...) {
+  }
+  return show_number(var, buff, bytes);
+}
+
+int show_lake_used_bytes(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().lake_used_bytes);
+}
+
+int show_lake_free_bytes(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, safe_status().lake_free_bytes);
+}
+
+int show_held_binlog_bytes(THD *, SHOW_VAR *var, char *buff) {
+  unsigned long long bytes = 0;
+  try {
+    bytes = BinlogReader::instance().held_binlog_bytes();
+  } catch (...) {
+  }
+  return show_number(var, buff, bytes);
+}
+
 int show_temp_spill(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().temp_storage);
 }
@@ -1603,6 +1630,15 @@ SHOW_VAR duckdb_status_variables[] = {
     {"duckdb_temp_spill_bytes", reinterpret_cast<char *>(&show_temp_spill),
      SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_wal_bytes", reinterpret_cast<char *>(&show_wal_bytes), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_lake_file_bytes", reinterpret_cast<char *>(&show_lake_file_bytes),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_lake_used_bytes", reinterpret_cast<char *>(&show_lake_used_bytes),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_lake_free_bytes", reinterpret_cast<char *>(&show_lake_free_bytes),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
+    {"duckdb_apply_binlog_held_bytes",
+     reinterpret_cast<char *>(&show_held_binlog_bytes), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_archived_rows",
      reinterpret_cast<char *>(&show_archived_rows), SHOW_FUNC,

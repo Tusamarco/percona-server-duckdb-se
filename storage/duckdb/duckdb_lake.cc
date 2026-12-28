@@ -722,6 +722,20 @@ unsigned long long Lake::wal_bytes() {
   return static_cast<unsigned long long>(st.st_size);
 }
 
+unsigned long long Lake::lake_file_bytes() {
+  std::string file;
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    // The WAL path is the lake file's path with ".wal" added.
+    if (m_wal_path.size() > 4)
+      file = m_wal_path.substr(0, m_wal_path.size() - 4);
+  }
+  if (file.empty()) return 0;
+  struct stat st;
+  if (stat(file.c_str(), &st) != 0) return 0;
+  return static_cast<unsigned long long>(st.st_size);
+}
+
 bool Lake::set_threads(unsigned int threads, std::string *err) {
   bool failed = true;
   if (Executor::instance().run(

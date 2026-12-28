@@ -8,14 +8,15 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 
 | Name | Variable Type | Variable Scope |
 |---|---|---|
-| [`duckdb_applied_file`](#duckdb_applied_file) | String | Global |
-| [`duckdb_applied_gtid`](#duckdb_applied_gtid) | String | Global |
+| [`duckdb_applied_file`](#duckdb_applied_file) | Integer | Global |
+| [`duckdb_applied_gtid`](#duckdb_applied_gtid) | Integer | Global |
 | [`duckdb_applied_position`](#duckdb_applied_position) | Integer | Global |
 | [`duckdb_apply_archived_rows`](#duckdb_apply_archived_rows) | Integer | Global |
 | [`duckdb_apply_batch_memory_max`](#duckdb_apply_batch_memory_max) | Integer | Global |
 | [`duckdb_apply_batch_scale`](#duckdb_apply_batch_scale) | Integer | Global |
 | [`duckdb_apply_batches`](#duckdb_apply_batches) | Integer | Global |
 | [`duckdb_apply_batches_closed_by_bytes`](#duckdb_apply_batches_closed_by_bytes) | Integer | Global |
+| [`duckdb_apply_binlog_held_bytes`](#duckdb_apply_binlog_held_bytes) | Integer | Global |
 | [`duckdb_apply_changes`](#duckdb_apply_changes) | Integer | Global |
 | [`duckdb_apply_ddl_deferred`](#duckdb_apply_ddl_deferred) | Integer | Global |
 | [`duckdb_apply_ddl_failures`](#duckdb_apply_ddl_failures) | Integer | Global |
@@ -58,7 +59,10 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_history_request_rows`](#duckdb_history_request_rows) | Integer | Global |
 | [`duckdb_history_requests`](#duckdb_history_requests) | Integer | Global |
 | [`duckdb_history_undo_rows_final`](#duckdb_history_undo_rows_final) | Integer | Global |
+| [`duckdb_lake_file_bytes`](#duckdb_lake_file_bytes) | Integer | Global |
+| [`duckdb_lake_free_bytes`](#duckdb_lake_free_bytes) | Integer | Global |
 | [`duckdb_lake_path`](#duckdb_lake_path) | String | Global |
+| [`duckdb_lake_used_bytes`](#duckdb_lake_used_bytes) | Integer | Global |
 | [`duckdb_lane_history_bytes`](#duckdb_lane_history_bytes) | Integer | Global |
 | [`duckdb_lane_history_entries`](#duckdb_lane_history_entries) | Integer | Global |
 | [`duckdb_lane_history_hits`](#duckdb_lane_history_hits) | Integer | Global |
@@ -66,7 +70,7 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_memory_used_bytes`](#duckdb_memory_used_bytes) | Integer | Global |
 | [`duckdb_offload_decimal_reruns`](#duckdb_offload_decimal_reruns) | Integer | Global |
 | [`duckdb_offload_explained`](#duckdb_offload_explained) | Integer | Global |
-| [`duckdb_offload_last_refusal`](#duckdb_offload_last_refusal) | String | Global |
+| [`duckdb_offload_last_refusal`](#duckdb_offload_last_refusal) | Integer | Global |
 | [`duckdb_offload_out_of_memory`](#duckdb_offload_out_of_memory) | Integer | Global |
 | [`duckdb_offload_queries`](#duckdb_offload_queries) | Integer | Global |
 | [`duckdb_offload_refused`](#duckdb_offload_refused) | Integer | Global |
@@ -92,13 +96,13 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 
 ### `duckdb_applied_file` {#duckdb_applied_file}
 
-Type: String. Scope: Global.
+Type: Integer. Scope: Global.
 
 Binary log file of the applied position: DuckDB contains every change up to this file and `duckdb_applied_position`. Stored in DuckDB in the same transaction as the data, so it is exact after a crash.
 
 ### `duckdb_applied_gtid` {#duckdb_applied_gtid}
 
-Type: String. Scope: Global.
+Type: Integer. Scope: Global.
 
 GTID of the last transaction committed in DuckDB.
 
@@ -137,6 +141,12 @@ DuckDB transactions committed by the applier with changes (one per batch, or one
 Type: Integer. Scope: Global.
 
 Batches committed, and pieces written, because the next transaction or row would take them past `duckdb_apply_batch_max_bytes`. Growing with lag: the rows are wide; see the batch memory paragraph in [Resources](../config/resources.md).
+
+### `duckdb_apply_binlog_held_bytes` {#duckdb_apply_binlog_held_bytes}
+
+Type: Integer. Scope: Global.
+
+Binary log the server cannot purge because the applier still needs it, in bytes, read at each `SHOW STATUS`. The sum of the files from the one the applier protects up to the one before the current file. It grows when the applier is behind or stuck; 0 when the applier works in the current file or is stopped (a stopped applier holds nothing). A file stays held until the first commit after it rotates.
 
 ### `duckdb_apply_changes` {#duckdb_apply_changes}
 
@@ -390,11 +400,29 @@ Type: Integer. Scope: Global.
 
 Rows made final at the end of an undo window or by `duckdb_history_undo_purge` (marked rows deleted, old values dropped).
 
+### `duckdb_lake_file_bytes` {#duckdb_lake_file_bytes}
+
+Type: Integer. Scope: Global.
+
+Size of the lake file (`repository.duckdb`) in bytes, read from the file at each `SHOW STATUS`; 0 when the lake is closed. The file never shrinks by itself; the free space inside it is `duckdb_lake_free_bytes`.
+
+### `duckdb_lake_free_bytes` {#duckdb_lake_free_bytes}
+
+Type: Integer. Scope: Global.
+
+Free blocks in the lake file times the block size (`pragma_database_size()`), sampled about every 5 seconds by the applier thread. Blocks released by deletes, archived history removed or an unload count only after a checkpoint; DuckDB reuses them before it grows the file.
+
 ### `duckdb_lake_path` {#duckdb_lake_path}
 
 Type: String. Scope: Global.
 
 Lake directory in use.
+
+### `duckdb_lake_used_bytes` {#duckdb_lake_used_bytes}
+
+Type: Integer. Scope: Global.
+
+Used blocks in the lake file times the block size (`pragma_database_size()`), sampled about every 5 seconds by the applier thread. Per copy: `DUCKDB_TABLES.DATA_BYTES`.
 
 ### `duckdb_lane_history_bytes` {#duckdb_lane_history_bytes}
 
@@ -440,7 +468,7 @@ EXPLAIN of statements that would run in DuckDB.
 
 ### `duckdb_offload_last_refusal` {#duckdb_offload_last_refusal}
 
-Type: String. Scope: Global.
+Type: Integer. Scope: Global.
 
 Reason of the last refusal, as a reason code and its explanation (see [Refusal reasons](refusals.md)).
 

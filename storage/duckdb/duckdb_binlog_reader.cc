@@ -730,6 +730,8 @@ BinlogReader::Status BinlogReader::status() {
                                                : 6;
   s.memory_used = m_memory_used;
   s.temp_storage = m_temp_storage;
+  s.lake_used_bytes = m_lake_used_bytes;
+  s.lake_free_bytes = m_lake_free_bytes;
   return s;
 }
 
@@ -2968,7 +2970,8 @@ void BinlogReader::sample_memory() {
   const auto now = std::chrono::steady_clock::now();
   if (!m_con || now - m_memory_sampled < std::chrono::seconds(5)) return;
   m_memory_sampled = now;
-  unsigned long long used = 0, temp = 0;
+  unsigned long long used = 0, temp = 0, lake_used = 0, lake_free = 0;
+  bool lake_known = false;
   std::string err;
   const bool failed = m_con->execute(
       [&](duckdb_connection c, std::string *e) {
@@ -2986,12 +2989,50 @@ void BinlogReader::sample_memory() {
         used = duckdb_value_uint64(&res, 0, 0);
         temp = duckdb_value_uint64(&res, 1, 0);
         duckdb_destroy_result(&res);
+        // DWL#13 step 2: the lake file's blocks. Only the block counts
+        // (metadata): cheap. A failure keeps the last sample.
+        if (duckdb_query(c,
+                         "SELECT (block_size * used_blocks)::UBIGINT, "
+                         "(block_size * free_blocks)::UBIGINT "
+                         "FROM pragma_database_size() "
+                         "WHERE database_name = 'lake'",
+                         &res) != DuckDBError &&
+            duckdb_row_count(&res) == 1) {
+          lake_used = duckdb_value_uint64(&res, 0, 0);
+          lake_free = duckdb_value_uint64(&res, 1, 0);
+          lake_known = true;
+        }
+        duckdb_destroy_result(&res);
         return false;
       },
       &err);
   if (failed) return;  // keep the last sample; monitoring never stops us
   m_memory_used = used;
   m_temp_storage = temp;
+  if (lake_known) {
+    m_lake_used_bytes = lake_used;
+    m_lake_free_bytes = lake_free;
+  }
+}
+
+unsigned long long BinlogReader::held_binlog_bytes() {
+  std::string from;
+  {
+    std::lock_guard<std::mutex> guard_lock(m_guard_mutex);
+    from = m_purge_guard_file;
+  }
+  if (from.empty()) return 0;
+  const std::vector<std::string> files = binlog_files();
+  if (files.empty()) return 0;
+  // The last file of the index is the current one: never purged anyway.
+  unsigned long long bytes = 0;
+  for (size_t i = 0; i + 1 < files.size(); ++i) {
+    if (files[i] < from) continue;
+    MY_STAT st;
+    if (my_stat(binlog_full_path(files[i]).c_str(), &st, MYF(0)) != nullptr)
+      bytes += static_cast<unsigned long long>(st.st_size);
+  }
+  return bytes;
 }
 
 unsigned long long BinlogReader::lag_bytes() {

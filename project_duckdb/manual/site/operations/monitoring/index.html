@@ -2639,6 +2639,14 @@ startup.</p>
 <td>Size of DuckDB's WAL, read from the file at each <code>SHOW STATUS</code>; it rises to about <code>duckdb_checkpoint_threshold</code> and drops to 0 at each checkpoint.</td>
 </tr>
 <tr>
+<td><a href="../../reference/status/#duckdb_lake_file_bytes"><code>duckdb_lake_file_bytes</code></a>, <a href="../../reference/status/#duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code></a>, <a href="../../reference/status/#duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code></a></td>
+<td>The lake file on disk and the used and free space inside it. The file does not shrink; freed blocks (after a checkpoint) are reused before it grows. Per copy: <code>DUCKDB_TABLES.DATA_BYTES</code>.</td>
+</tr>
+<tr>
+<td><a href="../../reference/status/#duckdb_apply_binlog_held_bytes"><code>duckdb_apply_binlog_held_bytes</code></a></td>
+<td>Binary log the server cannot purge because the applier still needs it. It grows while the applier is behind or stuck, and with it the disk used by the binary logs.</td>
+</tr>
+<tr>
 <td><a href="../../reference/status/#duckdb_apply_time_read_us"><code>duckdb_apply_time_read_us</code></a>, <a href="../../reference/status/#duckdb_apply_time_write_us"><code>duckdb_apply_time_write_us</code></a>, <a href="../../reference/status/#duckdb_apply_time_commit_us"><code>duckdb_apply_time_commit_us</code></a>, <a href="../../reference/status/#duckdb_apply_time_refresh_us"><code>duckdb_apply_time_refresh_us</code></a></td>
 <td>Where the applier's time goes since it started: reading and decoding the binary log, writing batches in DuckDB, the applied position and COMMIT, refreshes after DDL made by the applier itself.</td>
 </tr>
@@ -2679,6 +2687,10 @@ startup.</p>
 <tr>
 <td><code>queries-duckdb-medium.yml</code></td>
 <td>PMM custom queries: the copies, the sessions by DuckDB state (running, waiting to run per lane, ...), load and refresh progress, the code of the last refusal.</td>
+</tr>
+<tr>
+<td><code>queries-duckdb-low.yml</code></td>
+<td>PMM custom query at low resolution (once a minute): the size of each copy (<code>DUCKDB_TABLES.DATA_BYTES</code>), kept apart because it scans each copy's storage metadata.</td>
 </tr>
 <tr>
 <td><code>make_dashboard.py</code></td>
@@ -2734,8 +2746,11 @@ queries</strong> in <code>queries-duckdb-medium.yml</code>. Metric names are
 </tr>
 </tbody>
 </table>
+<p>| <code>mysql_duckdb_table_size</code> (in <code>queries-duckdb-low.yml</code>) | <code>INFORMATION_SCHEMA.DUCKDB_TABLES</code> | One series per copy, labeled with schema and table: <code>data_bytes</code>, the storage blocks of the copy. |</p>
 <p>The queries take no server-wide lock (they do not read
-<code>performance_schema.log_status</code>). They run at PMM's medium resolution.</p>
+<code>performance_schema.log_status</code>). They run at PMM's medium resolution,
+except <code>mysql_duckdb_table_size</code>, at low resolution: <code>DATA_BYTES</code> scans each
+copy's storage metadata, which grows with the copy.</p>
 <h3 id="install">Install<a class="headerlink" href="#install" title="Permanent link">&para;</a></h3>
 <p><strong>1. MySQL user for PMM.</strong> The standard PMM grants are enough; <code>PROCESS</code> is
 what <code>INFORMATION_SCHEMA.DUCKDB_TABLES</code> needs:</p>
@@ -2755,8 +2770,10 @@ of the "Refresh / load progress" panel; the refresh progress from
 <span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">NAME</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'events_stages_current'</span><span class="p">;</span>
 </code></pre></div>
 <p><strong>3. Custom queries, on the MySQL host:</strong></p>
-<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>cp<span class="w"> </span>queries-duckdb-medium.yml<span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>rsync<span class="w"> </span>-av<span class="w"> </span>queries-duckdb-medium.yml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>/usr/local/percona/pmm/collectors/custom-queries/mysql/medium-resolution/
+sudo<span class="w"> </span>rsync<span class="w"> </span>-av<span class="w"> </span>queries-duckdb-low.yml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>/usr/local/percona/pmm/collectors/custom-queries/mysql/low-resolution/
 sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>pmm-agent
 </code></pre></div>
 <p>Check that the metrics arrive, in PMM's Explore view or on the host:</p>
@@ -2816,6 +2833,11 @@ for custom queries, dashboards and alert rules in general.</p>
 <td><code>duckdb_memory_used_bytes</code>, <code>duckdb_temp_spill_bytes</code>, <code>duckdb_wal_bytes</code>, <code>duckdb_apply_batch_memory_max</code></td>
 </tr>
 <tr>
+<td>Storage space</td>
+<td>The lake file's size and the used and free space inside it; the binary logs held for the applier against those not applied yet; the size of the largest 10 copies</td>
+<td><code>duckdb_lake_file_bytes</code>, <code>duckdb_lake_used_bytes</code>, <code>duckdb_lake_free_bytes</code>, <code>duckdb_apply_binlog_held_bytes</code>, <code>duckdb_apply_lag_bytes</code>, <code>mysql_duckdb_table_size_data_bytes</code></td>
+</tr>
+<tr>
 <td>Executor</td>
 <td>Busy threads against <code>duckdb_executor_threads</code>, queued tasks, tasks per second, tasks that waited and their wait; offloaded queries running per lane against <code>duckdb_max_concurrent_queries</code> and <code>duckdb_short_queries_reserved</code>, waits per lane, lanes chosen from earlier runs</td>
 <td><code>duckdb_executor_*</code>, <code>duckdb_queries_running_*</code>, <code>duckdb_query_waits_*</code>, <code>duckdb_lane_history_*</code></td>
@@ -2862,6 +2884,10 @@ for custom queries, dashboards and alert rules in general.</p>
 <td><code>mysql_global_status_duckdb_temp_spill_bytes &gt; 0</code> for 10 minutes</td>
 </tr>
 <tr>
+<td>Binary logs held for the applier</td>
+<td><code>mysql_global_status_duckdb_apply_binlog_held_bytes &gt; 10e9</code> (choose the threshold from the free disk of the binary log directory)</td>
+</tr>
+<tr>
 <td>DuckDB memory near the limit</td>
 <td><code>mysql_global_status_duckdb_memory_used_bytes / mysql_global_variables_duckdb_memory_limit &gt; 0.9</code></td>
 </tr>
@@ -2889,8 +2915,9 @@ for custom queries, dashboards and alert rules in general.</p>
 </table>
 <h2 id="not-covered-yet">Not covered yet<a class="headerlink" href="#not-covered-yet" title="Permanent link">&para;</a></h2>
 <ul>
-<li>The size of the lake on disk is not exposed by the plugin. node_exporter
-  shows the file system of <code>duckdb_data_path</code>, not the directory.</li>
+<li>The plugin's temporary directory (spills) is not measured by the plugin:
+  <code>duckdb_temp_spill_bytes</code> is what DuckDB reports, node_exporter shows the
+  file system.</li>
 </ul>
 <h2 id="older-plugin-builds">Older plugin builds<a class="headerlink" href="#older-plugin-builds" title="Permanent link">&para;</a></h2>
 <p>The dashboard reads the status variables of the current version. With an
@@ -2903,6 +2930,10 @@ older build, the panels whose metrics do not exist yet stay empty or at 0:</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2026-12-28 (DWL-13 space)</td>
+<td><code>duckdb_lake_file_bytes</code>, <code>duckdb_lake_used_bytes</code>, <code>duckdb_lake_free_bytes</code>, <code>duckdb_apply_binlog_held_bytes</code>; <code>DUCKDB_TABLES.DATA_BYTES</code>, so the query <code>mysql_duckdb_table_size</code> fails (install <code>queries-duckdb-low.yml</code> only with this build).</td>
+</tr>
 <tr>
 <td>2026-12-18 (query lanes)</td>
 <td><code>duckdb_queries_running_short</code> / <code>_heavy</code>, <code>duckdb_query_waits_*</code>, <code>duckdb_lane_history_*</code> and the stages <code>waiting to run in DuckDB (short lane)</code> / <code>(heavy lane)</code>; the waits are named <code>duckdb_query_slot_waits</code> / <code>_wait_us</code>, the stage <code>waiting for query slot</code>.</td>

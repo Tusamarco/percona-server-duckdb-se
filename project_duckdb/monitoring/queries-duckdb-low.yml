@@ -1,0 +1,27 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# PMM custom queries for the DuckDB secondary engine plugin, LOW resolution
+# (PMM's default: every 60 s). Copy to
+#   /usr/local/percona/pmm/collectors/custom-queries/mysql/low-resolution/
+# and restart pmm-agent (README.md).
+#
+# DATA_BYTES scans each copy's storage metadata, which grows with the copy
+# (milliseconds for millions of rows, tenths of a second for hundreds of
+# millions): it is read here, once a minute, not with the medium-resolution
+# queries. Needs a plugin build from 2026-12-28 (DWL-13 step 2).
+
+# One series per copy: bytes of the storage blocks holding it in the lake
+# file, history rows included. Rows still in the WAL are not counted;
+# small copies can share a block, which then counts in each.
+mysql_duckdb_table_size:
+  query: "SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, COALESCE(DATA_BYTES, 0) AS data_bytes FROM information_schema.DUCKDB_TABLES"
+  metrics:
+    - table_schema:
+        usage: "LABEL"
+        description: "Schema"
+    - table_name:
+        usage: "LABEL"
+        description: "Table"
+    - data_bytes:
+        usage: "GAUGE"
+        description: "Bytes of the storage blocks holding the copy"

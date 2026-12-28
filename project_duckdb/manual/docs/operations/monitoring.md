@@ -36,6 +36,8 @@ startup.
 | [`duckdb_apply_lag_bytes`](../reference/status.md#duckdb_apply_lag_bytes) | Binary log between the applied position and the end of the binary log, across files. |
 | [`duckdb_memory_used_bytes`](../reference/status.md#duckdb_memory_used_bytes) / [`duckdb_temp_spill_bytes`](../reference/status.md#duckdb_temp_spill_bytes) | DuckDB memory in use and data spilled to its temporary directory (from `duckdb_memory()`), sampled about every 5 seconds by the applier thread. |
 | [`duckdb_wal_bytes`](../reference/status.md#duckdb_wal_bytes) | Size of DuckDB's WAL, read from the file at each `SHOW STATUS`; it rises to about `duckdb_checkpoint_threshold` and drops to 0 at each checkpoint. |
+| [`duckdb_lake_file_bytes`](../reference/status.md#duckdb_lake_file_bytes), [`duckdb_lake_used_bytes`](../reference/status.md#duckdb_lake_used_bytes), [`duckdb_lake_free_bytes`](../reference/status.md#duckdb_lake_free_bytes) | The lake file on disk and the used and free space inside it. The file does not shrink; freed blocks (after a checkpoint) are reused before it grows. Per copy: `DUCKDB_TABLES.DATA_BYTES`. |
+| [`duckdb_apply_binlog_held_bytes`](../reference/status.md#duckdb_apply_binlog_held_bytes) | Binary log the server cannot purge because the applier still needs it. It grows while the applier is behind or stuck, and with it the disk used by the binary logs. |
 | [`duckdb_apply_time_read_us`](../reference/status.md#duckdb_apply_time_read_us), [`duckdb_apply_time_write_us`](../reference/status.md#duckdb_apply_time_write_us), [`duckdb_apply_time_commit_us`](../reference/status.md#duckdb_apply_time_commit_us), [`duckdb_apply_time_refresh_us`](../reference/status.md#duckdb_apply_time_refresh_us) | Where the applier's time goes since it started: reading and decoding the binary log, writing batches in DuckDB, the applied position and COMMIT, refreshes after DDL made by the applier itself. |
 | [`duckdb_offload_time_us`](../reference/status.md#duckdb_offload_time_us) | Total time in DuckDB of the queries counted in [`duckdb_offload_queries`](../reference/status.md#duckdb_offload_queries). |
 | [`duckdb_apply_last_batch`](../reference/status.md#duckdb_apply_last_batch) | The last committed batch, as text: `transactions,rows,milliseconds`. |
@@ -58,6 +60,7 @@ The source tree holds a dashboard and PMM custom queries in
 |---|---|
 | `duckdb_pmm_dashboard.json` | The Grafana dashboard "MySQL DuckDB Secondary Engine". Import it into PMM 3, or into any Grafana with a Prometheus or VictoriaMetrics data source. |
 | `queries-duckdb-medium.yml` | PMM custom queries: the copies, the sessions by DuckDB state (running, waiting to run per lane, ...), load and refresh progress, the code of the last refusal. |
+| `queries-duckdb-low.yml` | PMM custom query at low resolution (once a minute): the size of each copy (`DUCKDB_TABLES.DATA_BYTES`), kept apart because it scans each copy's storage metadata. |
 | `make_dashboard.py` | Generates the dashboard JSON. Panels are edited there; run `python3 make_dashboard.py`. |
 
 !!! note
@@ -86,8 +89,12 @@ queries** in `queries-duckdb-medium.yml`. Metric names are
 | `mysql_duckdb_sessions` | `performance_schema.processlist` | One series per DuckDB state (running query in DuckDB, waiting to run in each lane, waiting for applier, waiting for copy refresh, copy load): `sessions` and `oldest_seconds`. No stage consumer needed. |
 | `mysql_duckdb_last_refusal` | `performance_schema.global_status` | The reason code of `duckdb_offload_last_refusal` as a label (`unsupported_function`, not the function name), so the set of series stays small: `info` (always 1). |
 
+| `mysql_duckdb_table_size` (in `queries-duckdb-low.yml`) | `INFORMATION_SCHEMA.DUCKDB_TABLES` | One series per copy, labeled with schema and table: `data_bytes`, the storage blocks of the copy. |
+
 The queries take no server-wide lock (they do not read
-`performance_schema.log_status`). They run at PMM's medium resolution.
+`performance_schema.log_status`). They run at PMM's medium resolution,
+except `mysql_duckdb_table_size`, at low resolution: `DATA_BYTES` scans each
+copy's storage metadata, which grows with the copy.
 
 ### Install
 
@@ -120,8 +127,10 @@ UPDATE performance_schema.setup_consumers SET ENABLED = 'YES'
 **3. Custom queries, on the MySQL host:**
 
 ```bash
-sudo cp queries-duckdb-medium.yml \
+sudo rsync -av queries-duckdb-medium.yml \
   /usr/local/percona/pmm/collectors/custom-queries/mysql/medium-resolution/
+sudo rsync -av queries-duckdb-low.yml \
+  /usr/local/percona/pmm/collectors/custom-queries/mysql/low-resolution/
 sudo systemctl restart pmm-agent
 ```
 
@@ -153,6 +162,7 @@ for custom queries, dashboards and alert rules in general.
 | History and DDL | Archived rows, purge transactions, archived rows changed by `duckdb_history_delete` / `_update` and refused requests, DDL refreshes / renames / deferred / failures | `duckdb_apply_archived_rows`, `_purge_transactions`, `duckdb_history_request_rows`, `_request_failures`, `duckdb_history_undo_rows_final`, `_ddl_*` |
 | Copies and progress | A table of every copy (state colored), progress bars of refreshes and of loads / DDL waits by stage | `mysql_duckdb_tables_*`, `mysql_duckdb_stages_*` |
 | DuckDB engine | Memory used against `duckdb_memory_limit`, spill to disk; WAL size against `duckdb_checkpoint_threshold` (a saw-tooth: each drop is a checkpoint); the largest applier batch against `duckdb_apply_batch_max_bytes` | `duckdb_memory_used_bytes`, `duckdb_temp_spill_bytes`, `duckdb_wal_bytes`, `duckdb_apply_batch_memory_max` |
+| Storage space | The lake file's size and the used and free space inside it; the binary logs held for the applier against those not applied yet; the size of the largest 10 copies | `duckdb_lake_file_bytes`, `duckdb_lake_used_bytes`, `duckdb_lake_free_bytes`, `duckdb_apply_binlog_held_bytes`, `duckdb_apply_lag_bytes`, `mysql_duckdb_table_size_data_bytes` |
 | Executor | Busy threads against `duckdb_executor_threads`, queued tasks, tasks per second, tasks that waited and their wait; offloaded queries running per lane against `duckdb_max_concurrent_queries` and `duckdb_short_queries_reserved`, waits per lane, lanes chosen from earlier runs | `duckdb_executor_*`, `duckdb_queries_running_*`, `duckdb_query_waits_*`, `duckdb_lane_history_*` |
 | Configuration | Memory limit, threads, batch settings, offload thresholds | `mysql_global_variables_duckdb_*` |
 
@@ -168,6 +178,7 @@ Suggested alert rules, for Grafana alerting or PMM alert rules:
 | A copy went stale | `increase(mysql_global_status_duckdb_apply_ddl_failures[10m]) > 0` |
 | Queries fall back | `rate(mysql_global_status_duckdb_offload_wait_timeouts[5m]) > 0` |
 | DuckDB spills | `mysql_global_status_duckdb_temp_spill_bytes > 0` for 10 minutes |
+| Binary logs held for the applier | `mysql_global_status_duckdb_apply_binlog_held_bytes > 10e9` (choose the threshold from the free disk of the binary log directory) |
 | DuckDB memory near the limit | `mysql_global_status_duckdb_memory_used_bytes / mysql_global_variables_duckdb_memory_limit > 0.9` |
 | Executor saturated | `mysql_global_status_duckdb_executor_queue_length > 0` for 5 minutes |
 | Queries wait to run | `rate(mysql_global_status_duckdb_query_wait_us[5m]) / 1e6 > 1` for 10 minutes |
@@ -177,8 +188,9 @@ Suggested alert rules, for Grafana alerting or PMM alert rules:
 
 ## Not covered yet
 
-- The size of the lake on disk is not exposed by the plugin. node_exporter
-  shows the file system of `duckdb_data_path`, not the directory.
+- The plugin's temporary directory (spills) is not measured by the plugin:
+  `duckdb_temp_spill_bytes` is what DuckDB reports, node_exporter shows the
+  file system.
 
 ## Older plugin builds
 
@@ -187,6 +199,7 @@ older build, the panels whose metrics do not exist yet stay empty or at 0:
 
 | Build before | Missing |
 |---|---|
+| 2026-12-28 (DWL-13 space) | `duckdb_lake_file_bytes`, `duckdb_lake_used_bytes`, `duckdb_lake_free_bytes`, `duckdb_apply_binlog_held_bytes`; `DUCKDB_TABLES.DATA_BYTES`, so the query `mysql_duckdb_table_size` fails (install `queries-duckdb-low.yml` only with this build). |
 | 2026-12-18 (query lanes) | `duckdb_queries_running_short` / `_heavy`, `duckdb_query_waits_*`, `duckdb_lane_history_*` and the stages `waiting to run in DuckDB (short lane)` / `(heavy lane)`; the waits are named `duckdb_query_slot_waits` / `_wait_us`, the stage `waiting for query slot`. |
 | 2026-12-13 | `duckdb_apply_time_*_us`: the applier busy time and time per batch panels. |
 | 2026-11-27 | Query slots: `duckdb_queries_running`, `duckdb_query_slot_*`, `duckdb_max_concurrent_queries`, the stage `waiting for query slot`. |
