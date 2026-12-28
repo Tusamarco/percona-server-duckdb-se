@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: measured; indexes deferred, clustering and IN-list batches planned after DWL#9 (decided with Marco 2026-12-05; DWL#9's Beta items done 2026-12-11; not started yet) — Target: Beta
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) coded 2026-12-28, sysbench confirmation to run; 24b clustering at load next — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -174,11 +174,65 @@ After the spike (numbers below, one table per choice):
    after DWL#9, local to `commit_batch()`: small batches of keys as a
    constant IN list, large ones and recent keys with the join (100 random
    keys 66 ms against 365 ms). Kept only if sysbench-tpcc confirms it.
+   Changed 2026-12-28 (Marco): the list is on the single-column key or the
+   leftmost column of a composite key, next to the join (24a below).
 4. **Live and archived rows apart** (Choice 7): with the compaction of
    DWL#13 (rewrite ordered by `__archived_at`), only for archives purged by
    criteria other than age; nothing to do for archives by age.
 5. **YEAR() / MONTH() rewrite** (Choice 8) and **own index tables**
    (Choice 9): not planned.
+
+## 24a: leftmost key values as an IN list in the applier (2026-12-28)
+
+Branch `duckdb-beta-dwl24`. Marco (2026-12-28): the IN list is for a
+single-column key or the leftmost column of a composite key, not only for
+single-column keys.
+
+Measured first (DuckDB 2.0.1 Python package, the plugin's library
+version; 20M rows, key `(w, d, o)` in TPC-C order, 100 leading values;
+archive marks inside a rolled-back transaction, median of 3-5 runs, SSD;
+scripts in the session scratch area):
+
+| Batch | Join (before) | Row-value `(w, d, o) IN (...)` | Join + `w IN (...)` |
+|---|---|---|---|
+| 100 keys, 3 leading values far apart | 55 ms | - | 16 ms |
+| 100 keys, 8 far apart | 67 ms | - | 25 ms |
+| 100 keys, 17 far apart | 62 ms | - | 34 ms |
+| 1000 keys, 8 far apart | 113 ms | - | 80 ms |
+| 100 keys, 10 contiguous (1-10) | 19 ms | - | 20 ms |
+| 100 keys, 40 contiguous | 33 ms | - | 51 ms |
+| 100 keys over all 100 values | 56-62 ms | 179 ms | 78 ms |
+| 1000 keys over all 100 values | 114-121 ms | 241 ms | 124 ms |
+
+- A row-value IN list is expanded into row comparisons over a full scan:
+  always slower than the join. Not used.
+- The join already prunes when the leading values are a narrow range
+  (DuckDB passes the batch's min and max to the scan); the list prunes
+  when they are few and far apart (a few tenants or warehouses of many),
+  and costs when they are many.
+- Single-column key over the whole table (random ids): join 28 ms, join +
+  IN 28 ms, IN alone 33 ms at 100 keys; IN alone 7 ms against 10 ms at 10
+  keys. Adding the list to the join is neutral there.
+
+Implementation (`duckdb_applier.cc`, `leftmost_in()`): for the deletes
+and the archive marks of a batch, when the leftmost key column's values
+are integers (every type decoded as INT / UINT is an integer type in
+DuckDB: integers, BIT, YEAR, TIME as microseconds) and at most 16 distinct
+(`kLeftmostInMax`), `t.<col> IN (<values>) AND` is added before the key
+join; otherwise the join alone, as before. The join still matches the
+keys: the result is the same either way.
+
+MTR `applier_leftmost_in`: composite key with negative leading values (3
+values: the list; 40: the join), the largest unsigned values, BIT and YEAR
+leading columns, a string leading column (the join), a history copy
+(purges merged into one batch of 16 leading values); every copy equal to
+InnoDB (`duckdb_check_copy`). The list was checked once with a temporary
+log line: present exactly in those cases.
+
+Still to confirm, as decided: a sysbench run where batches touch few
+leading values far apart (sysbench-tpcc with many warehouses and few
+threads), and that the usual runs (tpcc at scale 2, oltp_write_only) do
+not get slower.
 
 ## Spike results (2026-12-05)
 

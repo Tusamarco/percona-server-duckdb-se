@@ -17,6 +17,7 @@
 
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -178,6 +179,44 @@ std::string key_join(const BatchTable &bt) {
   return on;
 }
 
+// DWL#24 24a: the batch's values of the leftmost key column as a constant IN
+// list, next to the key join. DuckDB prunes the row groups through it when
+// the batch's keys share few leading values far apart (a few tenants or
+// warehouses of many): measured 2026-12-28 on 20M rows, 100 keys in 8
+// scattered leading values 67 ms with the join alone, 25 ms with the list.
+// The join already prunes a narrow range (it passes its min and max to the
+// scan), and many values make the list cost more than it saves: hence the
+// cap. Only integer values (every type the decoder gives as INT / UINT is an
+// integer type in DuckDB): the literal is exact. The join still matches the
+// keys, so the result is the same with or without the list.
+constexpr size_t kLeftmostInMax = 16;
+
+std::string leftmost_in(const BatchTable &bt, KeyChange::Original fate) {
+  if (bt.changes.primary_key().empty()) return "";
+  std::set<int64_t> ints;
+  std::set<uint64_t> uints;
+  for (const auto &[key, kc] : bt.changes.changes()) {
+    if (kc.original != fate) continue;
+    if (kc.key_row.empty()) return "";
+    const Value &v = kc.key_row[0];
+    if (v.kind == Value::Kind::INT)
+      ints.insert(v.i);
+    else if (v.kind == Value::Kind::UINT)
+      uints.insert(v.u);
+    else
+      return "";  // not an integer: the join alone
+    if (ints.size() + uints.size() > kLeftmostInMax) return "";
+  }
+  if (ints.empty() && uints.empty()) return "";
+  std::string list;
+  for (int64_t i : ints) list += (list.empty() ? "" : ", ") + std::to_string(i);
+  for (uint64_t u : uints)
+    list += (list.empty() ? "" : ", ") + std::to_string(u);
+  const std::string c =
+      quote_ident(bt.info->columns[bt.changes.primary_key()[0]].name);
+  return "t." + c + " IN (" + list + ") AND ";
+}
+
 // One row through the appender, in the lake table's column order (map).
 bool append_mapped_row(duckdb_appender app, const std::vector<int> &map,
                        const Row &row, uint64_t archived_at) {
@@ -284,6 +323,7 @@ bool apply_table(duckdb_connection c, const BatchTable &bt, bool debug_log,
        run_sql(c,
                "DELETE FROM " + target + " AS t WHERE " +
                    (history ? "t.__archived_at IS NULL AND " : "") +
+                   leftmost_in(bt, KeyChange::Original::DELETE) +
                    "EXISTS (SELECT 1 FROM __duckdb_del k WHERE " +
                    key_join(bt) + ")",
                err)))
@@ -297,6 +337,7 @@ bool apply_table(duckdb_connection c, const BatchTable &bt, bool debug_log,
                "UPDATE " + target +
                    " AS t SET __archived_at = k.__ts FROM __duckdb_arc k "
                    "WHERE " +
+                   leftmost_in(bt, KeyChange::Original::ARCHIVE) +
                    key_join(bt) + " AND t.__archived_at IS NULL",
                err)))
     return true;

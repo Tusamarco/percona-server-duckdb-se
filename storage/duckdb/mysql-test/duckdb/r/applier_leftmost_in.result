@@ -1,0 +1,76 @@
+SET SESSION cte_max_recursion_depth = 5000;
+# Composite key, signed leading column with negative values
+CREATE TABLE lc (w INT, d INT, o INT, v INT, PRIMARY KEY (w, d, o)) SECONDARY_ENGINE = duckdb;
+INSERT INTO lc WITH RECURSIVE s(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM s WHERE n < 1999)
+SELECT (n % 50) - 25, (n DIV 50) % 4, n, n FROM s;
+ALTER TABLE lc SECONDARY_LOAD;
+# 3 scattered leading values: the IN list
+DELETE FROM lc WHERE w IN (-25, 0, 24) AND o % 3 = 0;
+# 40 leading values: the join alone
+DELETE FROM lc WHERE w BETWEEN -20 AND 19 AND o % 7 = 0;
+SELECT duckdb_check_copy('lc') LIKE '%identical%' AS identical;
+identical
+1
+# Single-column key, the largest unsigned values
+CREATE TABLE lu (id BIGINT UNSIGNED PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO lu VALUES (0, 0), (1, 1), (9223372036854775807, 2),
+(9223372036854775808, 3), (18446744073709551614, 4), (18446744073709551615, 5);
+ALTER TABLE lu SECONDARY_LOAD;
+DELETE FROM lu WHERE id IN (0, 9223372036854775808, 18446744073709551615);
+SELECT duckdb_check_copy('lu') LIKE '%identical%' AS identical;
+identical
+1
+SELECT id FROM lu ORDER BY id;
+id
+1
+9223372036854775807
+18446744073709551614
+# BIT and YEAR leading columns
+CREATE TABLE lb (b BIT(8), y YEAR, n INT, PRIMARY KEY (b, n)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE ly (y YEAR, n INT, PRIMARY KEY (y, n)) SECONDARY_ENGINE = duckdb;
+INSERT INTO lb VALUES (b'00000001', 2001, 1), (b'10000000', 2002, 2), (b'11111111', 2003, 3), (b'11111111', 2004, 4);
+INSERT INTO ly VALUES (0, 1), (1901, 2), (2155, 3), (2155, 4), (2026, 5);
+ALTER TABLE lb SECONDARY_LOAD;
+ALTER TABLE ly SECONDARY_LOAD;
+DELETE FROM lb WHERE b IN (b'00000001', b'11111111') AND n <> 4;
+DELETE FROM ly WHERE y IN (0, 2155) AND n <> 4;
+SELECT duckdb_check_copy('lb') LIKE '%identical%' AS identical_bit,
+duckdb_check_copy('ly') LIKE '%identical%' AS identical_year;
+identical_bit	identical_year
+1	1
+# String leading column: the join alone
+CREATE TABLE ls (k VARCHAR(10), n INT, PRIMARY KEY (k, n)) SECONDARY_ENGINE = duckdb;
+INSERT INTO ls VALUES ('a', 1), ('b', 2), ('c', 3), ('A', 4);
+ALTER TABLE ls SECONDARY_LOAD;
+DELETE FROM ls WHERE k = 'a';
+SELECT duckdb_check_copy('ls') LIKE '%identical%' AS identical;
+identical
+1
+# History copy: tagged purges become archive marks through the list
+CREATE TABLE lh (w INT, o INT, v INT, PRIMARY KEY (w, o)) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO lh WITH RECURSIVE s(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM s WHERE n < 999)
+SELECT n % 40, n, n FROM s;
+ALTER TABLE lh SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM lh WHERE w IN (2, 19, 37);
+SET gtid_next = 'AUTOMATIC';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM lh WHERE w BETWEEN 5 AND 30 AND o % 2 = 0;
+SET gtid_next = 'AUTOMATIC';
+UPDATE lh SET v = v + 1 WHERE w IN (1, 39);
+SELECT duckdb_check_copy('lh') LIKE '%identical%' AS identical;
+identical
+1
+SELECT COUNT(*) AS live FROM lh;
+live
+600
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+SELECT COUNT(*) AS all_rows FROM lh;
+all_rows
+1000
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE lc, lu, lb, ly, ls;
+DROP TABLE lh;
+Warnings:
+Warning	3877	DuckDB copy of test.lh kept and marked stale: it holds archived rows
