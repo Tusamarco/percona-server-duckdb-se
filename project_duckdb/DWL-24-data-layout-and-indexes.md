@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) coded 2026-12-28, sysbench confirmation to run; 24b clustering at load next — Target: Beta
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) committed 2026-12-28, sysbench confirmation to run; 24b clustering at load (`cluster_by`) coded 2026-12-28, release-build measurement to run — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -163,7 +163,8 @@ After the spike (numbers below, one table per choice):
      MATERIALIZED CTE) to start from. Parked in DWL#26 item 3
      (2026-12-19).
 2. **Clustering at load: to implement** (Choice 6), as a small item after
-   DWL#9: a table attribute (`"duckdb_cluster_by": "<column>"`) and
+   DWL#9: a table attribute (`"cluster_by": "<column>"`, name decided by
+   Marco on 2026-12-28) and
    SECONDARY_LOAD (and reload, resync) writing the copy in that order. The
    largest measured gain (a month of 1997 3.8 ms against 200 ms when the
    primary key is not in time order), the only help for two-bounded
@@ -233,6 +234,73 @@ Still to confirm, as decided: a sysbench run where batches touch few
 leading values far apart (sysbench-tpcc with many warehouses and few
 threads), and that the usual runs (tpcc at scale 2, oltp_write_only) do
 not get slower.
+
+## 24b: clustering at load, `cluster_by` (2026-12-28)
+
+Marco (2026-12-28): the attribute is `cluster_by`. Two points were left
+to Clio's proposed defaults: a DDL that drops or renames the column (the
+copy is rebuilt in primary key order, with a warning) and a change of the
+attribute alone (applies at the next load, no reload).
+
+Implementation (`duckdb_load.cc`, `load_table_into_lake()`):
+
+- `parse_attributes()` accepts `cluster_by`, a non-empty string; the
+  column is matched without regard to case among the loaded columns and
+  stored with its real spelling.
+- An explicit SECONDARY_LOAD refuses a missing column and JSON, spatial
+  and VECTOR columns. The rebuild after DDL (internal session of the
+  applier) never fails for the attribute: it loads in primary key order
+  and logs a warning.
+- Sorted runs (Marco, 2026-12-28: a full sort of a terabyte table would
+  spill about its size into the temporary directory, by default on the
+  lake's volume, and DuckDB's own cap, `max_temp_directory_size`, is "90%
+  of available disk space", read in our submodule). A run holds at most a
+  quarter of `duckdb_memory_limit`: rows = limit / 4 / row size, row size
+  the larger of InnoDB's mean row length and 16 bytes per DuckDB column,
+  rounded down to whole row groups (122,880 rows, at least one). No second
+  variable for now (Marco: added if a need shows).
+- T1: the InnoDB rows of a run are appended to a temporary table
+  (`temp.main.<t>__duckdb_build`), written to the build table with `ORDER
+  BY <column> ASC NULLS LAST, <primary key>` (for a column with a weight
+  column the sort is on the weight: the zone maps the offloaded comparisons
+  use), the stage dropped and the run committed. Measured with the DuckDB
+  2.0.1 Python package (20M rows in runs of 2M, 300 MB memory limit): a
+  temporary table dropped inside an open transaction keeps its memory and
+  temporary files until the commit (temporary files grew by about 70 MB a
+  run, 706 MB after 10 runs); committing each run keeps them at 0, and the
+  sort of a run did not spill. So T1 of a clustered load is one transaction
+  per run; the build table is private until T2 and a leftover is dropped
+  when the lake opens, so readers and crash recovery see no difference. A
+  failure or KILL drops the build table. The count check runs on the build
+  table after the last run. Purged rows read back from the binary log are
+  appended after the live runs, as before (one more run).
+- T2 (history copies): `copy_archived_rows()` copies the archived rows in
+  runs over rowid ranges of the old copy (`rowid // run_rows`), each sorted
+  by the value (their weights are computed after the copy), all in T2 as
+  before. LIVE queries skip archived row groups through `__archived_at IS
+  NULL` either way.
+- Registry: columns `cluster_by` and `cluster_runs` (migrations `ADD
+  COLUMN IF NOT EXISTS`), in `LoadedTable` / `TableState`;
+  `INFORMATION_SCHEMA.DUCKDB_TABLES` columns `CLUSTER_BY` (NULL: key order)
+  and `CLUSTER_RUNS` (1: fully sorted). A column change in place
+  (DWL#11 11d) renames it with the column or clears it on a drop.
+- Rows the applier writes are appended in commit order: the order
+  degrades until the next load (and the compaction of DWL#13, requirement
+  5).
+
+MTR `cluster_by` (physical order read through `duckdb_export` CSV, which
+scans in row order): load, reload, rename in place, rebuild after a
+primary key change, drop of the column, weights (`utf8mb4_0900_ai_ci`),
+NULLs last, refusals, a history resync (two sorted runs); every copy equal
+to InnoDB. MTR `cluster_by_runs_debug` (debug point
+`duckdb_load_small_runs`: runs of 2048 rows): 5000 rows in 3 sorted runs,
+then a resync with 1000 live rows (1 run) and archived rows in 3 runs;
+`CLUSTER_RUNS` equals the runs counted in the export.
+
+Still to do: a release-build measurement of the load cost of the sort and
+of a date range on a table whose key is not in time order (the spike
+measured 3.8 ms against 200 ms in DuckDB alone, 100M rows, and 115-131 s
+to sort them).
 
 ## Spike results (2026-12-05)
 

@@ -1859,6 +1859,7 @@ SELECT * FROM information_schema.DUCKDB_TABLES;
 | `STATE` | `LOADED` (kept current), `REFRESHING` (being reloaded after a DDL), `STALE` (no longer updated: a dropped history table, or a DDL the copy could not follow), `REFRESH_PENDING` (a refresh waits for a later RENAME). |
 | `RETAIN_HISTORY` | YES for history copies. |
 | `PRIMARY_KEY`, `WEIGHT_COLUMNS` | Key columns; columns with a hidden weight column. |
+| `CLUSTER_BY`, `CLUSTER_RUNS` | The column the rows were sorted by at the load (the `cluster_by` attribute) and the number of sorted runs (1: fully sorted); NULL: primary key order. |
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | Where the load was taken: the applier starts from there for this table. |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | While `REFRESHING`: rows reloaded so far, rows expected (section 5.1); NULL otherwise. |
 | `HISTORY_UNDO_DAYS` | The table's `history_undo_days` attribute (0: no undo of history requests). |

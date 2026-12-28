@@ -5963,6 +5963,10 @@ copy in the lake:</p>
 <td>Key columns; columns with a hidden weight column.</td>
 </tr>
 <tr>
+<td><code>CLUSTER_BY</code>, <code>CLUSTER_RUNS</code></td>
+<td>The column the rows were sorted by at the load (the <code>cluster_by</code> attribute) and the number of sorted runs (1: fully sorted); NULL: primary key order.</td>
+</tr>
+<tr>
 <td><code>LOAD_BINLOG_FILE</code>, <code>LOAD_BINLOG_POSITION</code>, <code>LOAD_GTID_SET</code></td>
 <td>Where the load was taken: the applier starts from there for this table.</td>
 </tr>
