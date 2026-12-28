@@ -118,8 +118,56 @@ in the plugin, not in the server.
   caller's position to the end of the binary log when it returns
   (`note_writes_by_other_session`); MTR `live_import_wait_debug` (0 rows
   without the fix).
+- Full suite (2026-12-28, after the commits): Percona Server 9.7.4 105/105;
+  upstream MySQL 9.7.4 104 pass, `vector_table_applier` skipped (no HNSW);
+  unit tests 54/54 on both.
 - Feature request for Oracle (Marco opens it):
   `DWL-16-mysql-feature-request.md`.
+
+### 16c: 8.4 LTS, first assessment (2026-12-28)
+
+Measured by a syntax check (`clang++-21 -fsyntax-only -std=gnu++20`) of
+every plugin file against upstream MySQL 8.4.7 (its source and the
+generated headers of an existing 8.4.7 build, read only); not built, not
+run. Percona 8.4.11 differs from upstream 8.4 mostly by additions (it has
+`PLUGIN_VAR_HINTUPDATEABLE`).
+
+- The interfaces the design rests on are there: the external executor
+  hook (`JOIN::override_executor_func`, `USE_EXTERNAL_EXECUTOR`),
+  `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`,
+  `set_execute_only_in_secondary_engine`,
+  `find_secondary_engine_offload_fail_reason`, the binlog storage
+  observer, tagged GTIDs (`TRANSACTION_GTID_TAG`).
+- 14 of 31 files compile unchanged (applier, changes, DDL, lake, executor,
+  registry, sessions, collations, JSON, I_S, import, check). 103
+  errors in the other 17 (some counted twice, in a shared header), most
+  in the query generator (offload: 80):
+  - `Item_multi_eq` / `MULTI_EQ_FUNC` is `Item_equal` /
+    `MULT_EQUAL_FUNC` in 8.4 (renamed in 9.x);
+  - the temporal value classes (`Time_val`, `Date_val`, `Datetime_val`,
+    `my_temporal.h`, `Item::val_time` / `val_datetime`,
+    `Item_cache_date` / `_time`) are 9.x: the literals, the type
+    conversion and the row decoder use them (those two files stop at the
+    missing header, so their count is low);
+  - `Query_term_set_op` members (`first_distinct`, `last_distinct`,
+    `types_array`, `child`), `NESTED_JOIN` visibility, some function
+    signatures (one more argument in 9.7), `GROUPING_SETS_TYPE`,
+    `MYSQL_TYPE_VECTOR`, `Item_func_add_interval`, `BOOL_IF_FUNC`;
+  - `Log_info` is `LOG_INFO`; `create_table_def_key` /
+    `MAX_DBKEY_LENGTH`, `Table_share_foreign_key_info::fk_name`,
+    `TEMPORARY_TABLE_USAGE`, one `const` on the digest storage.
+- One semantic difference: 8.4 has no SQL-layer foreign keys
+  (`innodb_native_foreign_keys` is 9.x). InnoDB applies cascades itself
+  and they are not in the binary log, so on 8.4 a child of a cascading
+  foreign key is always refused, as with `innodb_native_foreign_keys=ON`
+  on 9.7.
+- Estimate: the code changes are mechanical except the temporal
+  conversion (a compatibility layer for the value classes) and the set
+  operation and multiple-equality walks in the generator; a few days of
+  work, then the full suite on 8.4. The lasting cost is two server lines
+  in one source: a compatibility header with version checks, and every
+  change to the generator tested on both. To decide (Marco): 8.4 at GA,
+  later, or not.
 
 ## Test Plan
 
