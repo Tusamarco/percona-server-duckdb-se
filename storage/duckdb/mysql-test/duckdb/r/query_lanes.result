@@ -37,9 +37,9 @@ SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g;
 SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = H3_ID;
 STATE
 Waiting to run in DuckDB: heavy lane, 2 of 2 heavy queries runni
-# a short query (SET_VAR hint) runs at once, past the waiting heavy one
+# a short query (duckdb_query_lane = SHORT) runs at once, past the waiting heavy one
 SET SESSION use_secondary_engine = FORCED;
-SELECT /*+ SET_VAR(duckdb_query_lane = SHORT) */ g, SUM(v) FROM ql GROUP BY g ORDER BY g;
+SELECT g, SUM(v) FROM ql GROUP BY g ORDER BY g;
 g	SUM(v)
 1	30
 2	70
@@ -125,7 +125,7 @@ reason
 ["first run, no InnoDB plan (FORCED or FULL scope)"]
 SET GLOBAL duckdb_short_query_time = 500;
 # duckdb_query_lane wins over the history
-SELECT /*+ SET_VAR(use_secondary_engine = FORCED) SET_VAR(duckdb_query_lane = HEAVY) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ SUM(v) FROM ql WHERE g = 1 AND v > 5;
 SUM(v)
 30
 SELECT JSON_UNQUOTE(JSON_EXTRACT(TRACE, '$**.duckdb_lane.lane')) AS lane,

@@ -129,6 +129,42 @@ The `SET_VAR` hint is described in
 [Optimizer hints](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html)
 in the MySQL manual.
 
+### SET_VAR on Percona Server and MySQL
+
+Percona Server lets `SET_VAR` set plugin variables, so every session
+`duckdb_` variable marked "SET_VAR: Yes" in the
+[variable reference](../reference/variables.md) works as a hint there.
+MySQL never lets `SET_VAR` set a plugin variable: it would ignore the hint
+with warning 3637 and run the statement with the session value, for
+example live rows only where the hint asked for
+`duckdb_history_scope = FULL`. The plugin does not let that happen: a
+`SET_VAR` on a `duckdb_` variable either applies or the statement fails.
+On MySQL the guard refuses the statement before it runs (also a `PREPARE`
+or a `CREATE PROCEDURE` with such a hint):
+
+```text
+ERROR 3877 (HY000): SET_VAR cannot set duckdb_history_scope on this server
+(MySQL does not let SET_VAR set plugin variables): the statement would run
+with the session value; use SET SESSION duckdb_history_scope = ... before
+the statement
+```
+
+There, set the variable for the session around the statement:
+
+```sql
+SET SESSION duckdb_history_scope = FULL;
+SELECT COUNT(*) FROM orders;
+SET SESSION duckdb_history_scope = LIVE;
+```
+
+The server's own variables (`secondary_engine_cost_threshold`,
+`use_secondary_engine`) work as hints on both servers. A misspelled
+`duckdb_` name in `SET_VAR` (`duckdb_histroy_scope`) is refused on both
+servers, since the server would ignore it as well. On Percona Server so is a
+hint the variable refuses when it is applied: a wrong value, or
+`duckdb_history_scope = FULL` without the `DUCKDB_HISTORY_READER`
+privilege.
+
 !!! note "Below the threshold there is no refusal"
     A query below `secondary_engine_cost_threshold` that does not meet rule
     2 is not even tried in DuckDB. It is not counted in

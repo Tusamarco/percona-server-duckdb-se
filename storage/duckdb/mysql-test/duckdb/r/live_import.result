@@ -128,7 +128,7 @@ test.k: 5 live rows inserted, 4 skipped ("skip"), 1 archived rows in the file no
 SELECT COUNT(*), SUM(id) FROM k;
 COUNT(*)	SUM(id)
 9	54
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*), SUM(id) FROM k;
+SELECT COUNT(*), SUM(id) FROM k;
 COUNT(*)	SUM(id)
 10	55
 SELECT duckdb_check_copy('test.k') AS result;

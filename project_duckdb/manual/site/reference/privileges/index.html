@@ -2477,15 +2477,18 @@ registered, the plugin does not load.</p>
 <h3 id="duckdb_history_reader">DUCKDB_HISTORY_READER<a class="headerlink" href="#duckdb_history_reader" title="Permanent link">&para;</a></h3>
 <p>Needed to set
 <a href="../variables/#duckdb_history_scope"><code>duckdb_history_scope</code></a> to <code>FULL</code>, at
-session or global level, or with a <code>SET_VAR</code> hint.</p>
+session or global level, or with a <code>SET_VAR</code> hint (Percona Server; MySQL
+does not let <code>SET_VAR</code> set plugin variables, see <a href="../../using/queries/#set_var-on-percona-server-and-mysql">SET_VAR on Percona Server
+and MySQL</a>).</p>
 <div class="highlight"><pre><span></span><code><span class="k">GRANT</span><span class="w"> </span><span class="n">DUCKDB_HISTORY_READER</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="o">*</span><span class="p">.</span><span class="o">*</span><span class="w"> </span><span class="k">TO</span><span class="w"> </span><span class="s1">'analyst'</span><span class="o">@</span><span class="s1">'%'</span><span class="p">;</span>
 <span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">FULL</span><span class="p">;</span>
 <span class="k">SELECT</span><span class="w"> </span><span class="cm">/*+ SET_VAR(duckdb_history_scope = FULL) */</span><span class="w"> </span><span class="p">...;</span><span class="w">   </span><span class="c1">-- per query</span>
 </code></pre></div>
 <ul>
 <li>Without the privilege <code>SET</code> fails with error 1227
-  (<code>ER_SPECIFIC_ACCESS_DENIED_ERROR</code>); the hint gives a warning and is
-  ignored.</li>
+  (<code>ER_SPECIFIC_ACCESS_DENIED_ERROR</code>). The server would ignore the hint
+  with a warning and run the query on live rows; the guard refuses the
+  query instead (error 3877, "needs the DUCKDB_HISTORY_READER privilege").</li>
 <li>A query that runs under FULL scope without the privilege (for example
   when the global value is FULL) is refused with
   <code>history_scope_full_without_privilege</code>.</li>

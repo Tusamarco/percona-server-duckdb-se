@@ -1295,6 +1295,27 @@ bool session_commit_position(THD *thd, BinlogPos *pos) {
   return freshness_target(thd, pos);
 }
 
+// The commits of another connection are not recorded for this one by
+// after_commit (it keys on the committing thread), so a session already
+// registered kept its own last commit as its position and could read DuckDB
+// before the applier reached the other connection's commits. The end of the
+// binary log now is past them (they committed before we are called).
+void note_writes_by_other_session(THD *thd) {
+  try {
+    Log_info info;
+    if (!mysql_bin_log.is_open() || mysql_bin_log.get_current_log(&info) != 0)
+      return;
+    const BinlogPos end{binlog_base_name(info.log_file_name), info.pos};
+    {
+      std::lock_guard<std::mutex> guard(g_commit_mutex);
+      g_last_commit[thd->thread_id()] = end;
+    }
+    thd_set_ha_data(thd, g_hton, &g_session_marker);
+  } catch (...) {
+    // The next query then waits for the session's own last commit only.
+  }
+}
+
 OffloadStatus offload_status() {
   OffloadStatus s;
   s.offloaded = g_offloaded;

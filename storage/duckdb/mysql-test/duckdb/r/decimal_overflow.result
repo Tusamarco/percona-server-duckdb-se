@@ -42,7 +42,7 @@ SELECT SUM(a) FROM big WHERE id <= 2;
 ERROR HY000: the DuckDB secondary engine cannot run this query: decimal_overflow: a DECIMAL value exceeds DuckDB's 38 digits, also with fewer decimals (the overflow is in DuckDB's own arithmetic; duckdb_decimal_overflow=ROUND)
 # per statement, with ON: InnoDB answers
 SET SESSION use_secondary_engine = ON;
-SELECT /*+ SET_VAR(duckdb_decimal_overflow = FALLBACK) */ id FROM big WHERE id = 3 AND a / 3 > 0;
+SELECT id FROM big WHERE id = 3 AND a / 3 > 0;
 id
 3
 # ERROR: no first run, DuckDB's error also with ON

@@ -62,6 +62,14 @@
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_session.h"
 
+// Percona Server defines PLUGIN_VAR_HINTUPDATEABLE (SET_VAR can set the
+// variable); upstream MySQL has no such flag and never lets SET_VAR set a
+// plugin variable. There the flag is 0 and the guard refuses a SET_VAR on a
+// duckdb_ variable instead of letting the server ignore it (DWL#16).
+#ifndef PLUGIN_VAR_HINTUPDATEABLE
+#define PLUGIN_VAR_HINTUPDATEABLE 0
+#endif
+
 // Logging services used by LogPluginErrMsg (declared in log_builtins.h).
 static SERVICE_TYPE(registry) *reg_srv = nullptr;
 SERVICE_TYPE(log_builtins) *log_bi = nullptr;

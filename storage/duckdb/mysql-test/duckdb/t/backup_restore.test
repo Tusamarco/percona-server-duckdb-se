@@ -38,8 +38,9 @@ SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM bk WHERE id <= 2;
 SET gtid_next = 'AUTOMATIC';
 --source ../include/wait_applier.inc
---let $full= SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk
---eval $full
+--let $full= SELECT COUNT(*) AS full_rows FROM bk
+--let $full_query= $full
+--source ../include/full_scope.inc
 
 --let $datadir= `SELECT @@datadir`
 --let $lake= $datadir/duckdb_data
@@ -113,7 +114,8 @@ SELECT VARIABLE_VALUE = '' AS nothing_pending
 --let SEARCH_PATTERN= binlog applier: restored backup: binary log segment replayed up to binlog.[0-9]+:[0-9]+; applying from binlog.000001
 --source include/search_pattern.inc
 --echo # The copy keeps its archived rows and equals InnoDB
---eval $full
+--let $full_query= $full
+--source ../include/full_scope.inc
 SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%2 archived%' AS identical;
 --force-rmdir $lake/binlog_segment
 
@@ -139,7 +141,8 @@ SET gtid_next = 'AUTOMATIC';
 --source include/wait_condition.inc
 --let $query= SELECT id, v FROM bk ORDER BY id
 --source ../include/duckdb_compare.inc
---eval $full
+--let $full_query= $full
+--source ../include/full_scope.inc
 SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%3 archived%' AS identical;
 --echo # The restored server goes on: its changes reach the copy
 INSERT INTO bk VALUES (8, 8);

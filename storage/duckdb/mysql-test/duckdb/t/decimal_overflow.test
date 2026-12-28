@@ -54,7 +54,11 @@ SELECT id, a / 3 FROM big WHERE id = 3;
 SELECT SUM(a) FROM big WHERE id <= 2;
 --echo # per statement, with ON: InnoDB answers
 SET SESSION use_secondary_engine = ON;
-SELECT /*+ SET_VAR(duckdb_decimal_overflow = FALLBACK) */ id FROM big WHERE id = 3 AND a / 3 > 0;
+--let $session_var= duckdb_decimal_overflow
+--let $session_value= FALLBACK
+--source ../include/session_var_set.inc
+SELECT id FROM big WHERE id = 3 AND a / 3 > 0;
+--source ../include/session_var_restore.inc
 
 --echo # ERROR: no first run, DuckDB's error also with ON
 SET SESSION duckdb_decimal_overflow = ERROR, use_secondary_engine = ON;

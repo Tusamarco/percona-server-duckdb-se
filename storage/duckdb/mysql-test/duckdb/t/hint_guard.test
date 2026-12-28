@@ -1,0 +1,235 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#16: a SET_VAR hint on a duckdb_ variable either applies or the
+# statement fails, never ignored. Percona Server lets SET_VAR set plugin
+# variables; upstream MySQL ignores the hint with a warning, and the query
+# would run with the session value (live rows where the hint asked for FULL):
+# the guard stops it at post-parse. A misspelled duckdb_ name is ignored by
+# both servers: refused on both. The result is the same on both servers.
+--source ../include/have_duckdb.inc
+--disable_query_log
+--disable_warnings
+CREATE TABLE hh (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO hh VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5);
+ALTER TABLE hh SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM hh WHERE id < 3;
+SET gtid_next = 'AUTOMATIC';
+--enable_warnings
+--enable_query_log
+--source ../include/wait_applier.inc
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+--connect (con_h, localhost, root,,)
+SET SESSION duckdb_history_scope = LIVE;
+SELECT COUNT(*) FROM hh;
+
+--echo # 1. A misspelled duckdb_ name: refused (both servers), any case
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT /*+ SET_VAR(duckdb_histroy_scope = FULL) */ COUNT(*) FROM hh;
+--echo # the refusal and the server's warning, and SHOW WARNINGS is not stopped
+SHOW WARNINGS;
+--error ER_SECONDARY_ENGINE_PLUGIN
+PREPARE s FROM 'SELECT /*+ SET_VAR(DUCKDB_HISTROY_SCOPE = FULL) */ COUNT(*) FROM hh';
+--error ER_SECONDARY_ENGINE_PLUGIN
+CREATE PROCEDURE hp() SELECT /*+ SET_VAR(duckdb_histroy_scope = FULL) */ COUNT(*) FROM hh;
+SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_NAME = 'hp';
+
+--echo # 2. Other variables' hint warnings are the server's business
+SELECT /*+ SET_VAR(max_connections = 10) */ COUNT(*) FROM hh;
+SELECT /*+ SET_VAR(no_such_variable = 1) */ COUNT(*) FROM hh;
+
+--echo # 3. A real duckdb_ variable: applied (Percona Server) or refused (MySQL)
+# Does this server let SET_VAR set plugin variables? InnoDB's are plugin
+# variables too: Percona Server flags innodb_lock_wait_timeout, MySQL ignores
+# the hint (and a warning, which we hide).
+--disable_warnings
+let $hint_applies = `SELECT /*+ SET_VAR(innodb_lock_wait_timeout = 7) */ @@SESSION.innodb_lock_wait_timeout = 7`;
+--enable_warnings
+--disable_query_log
+--disable_result_log
+if ($hint_applies)
+{
+  let $n = `SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM hh`;
+  if ($n != 5)
+  {
+    --die SET_VAR(duckdb_history_scope = FULL) did not apply: $n rows
+  }
+  PREPARE s FROM 'SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM hh';
+  let $n = query_get_value(EXECUTE s, COUNT(*), 1);
+  if ($n != 5)
+  {
+    --die prepared SET_VAR(duckdb_history_scope = FULL) did not apply: $n rows
+  }
+  DEALLOCATE PREPARE s;
+  # every session variable marked SET_VAR: Yes applies as a hint
+  let $hint_var = duckdb_history_scope;
+  let $hint_session = LIVE;
+  let $hint_session_expect = 'LIVE';
+  let $hint_value = FULL;
+  let $hint_expect = 'FULL';
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_query_lane;
+  let $hint_session = AUTO;
+  let $hint_session_expect = 'AUTO';
+  let $hint_value = HEAVY;
+  let $hint_expect = 'HEAVY';
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_decimal_overflow;
+  let $hint_session = ROUND;
+  let $hint_session_expect = 'ROUND';
+  let $hint_value = ERROR;
+  let $hint_expect = 'ERROR';
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_offload_wait_applied;
+  let $hint_session = ON;
+  let $hint_session_expect = 1;
+  let $hint_value = OFF;
+  let $hint_expect = 0;
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_offload_wait_timeout_ms;
+  let $hint_session = 10000;
+  let $hint_session_expect = 10000;
+  let $hint_value = 12345;
+  let $hint_expect = 12345;
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_ddl_wait_refresh;
+  let $hint_session = ON;
+  let $hint_session_expect = 1;
+  let $hint_value = OFF;
+  let $hint_expect = 0;
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_ddl_wait_refresh_timeout;
+  let $hint_session = 0;
+  let $hint_session_expect = 0;
+  let $hint_value = 12345;
+  let $hint_expect = 12345;
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_grouped_spelling;
+  let $hint_session = ANY;
+  let $hint_session_expect = 'ANY';
+  let $hint_value = STRICT;
+  let $hint_expect = 'STRICT';
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_offload_float_aggregates;
+  let $hint_session = REFUSE;
+  let $hint_session_expect = 'REFUSE';
+  let $hint_value = APPROXIMATE;
+  let $hint_expect = 'APPROXIMATE';
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_offload_ungrouped_columns;
+  let $hint_session = REFUSE;
+  let $hint_session_expect = 'REFUSE';
+  let $hint_value = ANY_VALUE;
+  let $hint_expect = 'ANY_VALUE';
+  --source ../include/hint_applies.inc
+  let $hint_var = duckdb_offload_min_rows;
+  let $hint_session = 100;
+  let $hint_session_expect = 100;
+  let $hint_value = 12345;
+  let $hint_expect = 12345;
+  --source ../include/hint_applies.inc
+  SET SESSION duckdb_history_scope = LIVE, duckdb_query_lane = DEFAULT,
+    duckdb_decimal_overflow = DEFAULT, duckdb_offload_wait_applied = DEFAULT,
+    duckdb_offload_wait_timeout_ms = DEFAULT, duckdb_ddl_wait_refresh = DEFAULT,
+    duckdb_ddl_wait_refresh_timeout = DEFAULT, duckdb_grouped_spelling = DEFAULT,
+    duckdb_offload_float_aggregates = DEFAULT,
+    duckdb_offload_ungrouped_columns = DEFAULT, duckdb_offload_min_rows = DEFAULT;
+}
+if (!$hint_applies)
+{
+  --error ER_SECONDARY_ENGINE_PLUGIN
+  SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM hh;
+  GET DIAGNOSTICS CONDITION 2 @m = MESSAGE_TEXT;
+  if (`SELECT @m NOT LIKE '%use SET SESSION duckdb_history_scope%'`)
+  {
+    --die unexpected refusal (see @m)
+  }
+  --error ER_SECONDARY_ENGINE_PLUGIN
+  PREPARE s FROM 'SELECT /*+ SET_VAR(duckdb_offload_min_rows = 0) */ COUNT(*) FROM hh';
+}
+--enable_result_log
+--enable_query_log
+--echo # applied or refused, never ignored
+
+--echo # 4. A hint the variable's check refuses: never ignored either
+CREATE USER hint_u@localhost;
+GRANT SELECT ON test.* TO hint_u@localhost;
+--connect (con_u, localhost, hint_u,,)
+SET SESSION duckdb_history_scope = LIVE;
+# Without DUCKDB_HISTORY_READER SET fails, on both servers
+--error ER_SPECIFIC_ACCESS_DENIED_ERROR
+SET SESSION duckdb_history_scope = FULL;
+# On Percona Server the hint reaches the check, which refuses it, and the
+# server would then run the query on live rows: the guard stops it. On
+# MySQL the hint is refused at parse (section 3).
+--disable_query_log
+--disable_result_log
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM hh;
+GET DIAGNOSTICS CONDITION 2 @m = MESSAGE_TEXT;
+if ($hint_applies)
+{
+  if (`SELECT @m NOT LIKE '%needs the DUCKDB_HISTORY_READER privilege%'`)
+  {
+    --die unexpected refusal (see @m)
+  }
+}
+--enable_result_log
+--enable_query_log
+--echo # refused: without the privilege the hint would read live rows
+--echo # the same query without the hint reads live rows
+SELECT COUNT(*) FROM hh;
+--disconnect con_u
+--connection con_h
+# A wrong value: refused (Percona Server: when the hint is applied; MySQL:
+# at parse)
+--disable_query_log
+--disable_result_log
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT /*+ SET_VAR(duckdb_history_scope = 'FOOL') */ COUNT(*) FROM hh;
+GET DIAGNOSTICS CONDITION 2 @m = MESSAGE_TEXT;
+if ($hint_applies)
+{
+  if (`SELECT @m NOT LIKE '%SET_VAR could not set duckdb_history_scope%'`)
+  {
+    --die unexpected refusal (see @m)
+  }
+}
+--enable_result_log
+--enable_query_log
+--echo # refused: a wrong value
+--echo # the session value is unchanged, and SET SESSION works on both servers
+SELECT @@SESSION.duckdb_history_scope;
+SET SESSION duckdb_history_scope = FULL;
+SELECT COUNT(*) FROM hh;
+SET SESSION duckdb_history_scope = LIVE;
+SELECT COUNT(*) FROM hh;
+
+--disconnect con_h
+--connection default
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP USER hint_u@localhost;
+--disable_query_log
+--disable_warnings
+DROP TABLE hh;
+--source ../include/wait_applier.inc
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.hh';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_warnings
+--enable_query_log

@@ -2587,11 +2587,17 @@ plugin. No account has it until it is granted, root included (see
 <a href="../../reference/privileges/">Privileges</a>):</p>
 <div class="highlight"><pre><span></span><code><span class="k">GRANT</span><span class="w"> </span><span class="n">DUCKDB_HISTORY_READER</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="o">*</span><span class="p">.</span><span class="o">*</span><span class="w"> </span><span class="k">TO</span><span class="w"> </span><span class="s1">'analyst'</span><span class="o">@</span><span class="s1">'%'</span><span class="p">;</span>
 <span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">FULL</span><span class="p">;</span>
-<span class="k">SELECT</span><span class="w"> </span><span class="cm">/*+ SET_VAR(duckdb_history_scope = FULL) */</span><span class="w"> </span><span class="p">...;</span><span class="w">   </span><span class="c1">-- per query</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="cm">/*+ SET_VAR(duckdb_history_scope = FULL) */</span><span class="w"> </span><span class="p">...;</span><span class="w">   </span><span class="c1">-- per query (Percona Server)</span>
 </code></pre></div>
-<p>Without the privilege, <code>SET</code> fails with error 1227, and the hint gives a
-warning and is ignored. The hint is the MySQL <code>SET_VAR</code> optimizer hint; see
-<a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">Optimizer hints</a>.</p>
+<p>Without the privilege, <code>SET</code> fails with error 1227. With the hint the server
+would only warn and run the query on live rows: the plugin refuses the
+query instead, so a query never returns live rows when it asked for
+<code>FULL</code>. The hint is the MySQL <code>SET_VAR</code> optimizer hint; see
+<a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">Optimizer hints</a>.
+It works on Percona Server only: MySQL does not let <code>SET_VAR</code> set plugin
+variables, and there the statement is refused instead of running on live
+rows; use <code>SET SESSION</code> (<a href="../queries/#set_var-on-percona-server-and-mysql">SET_VAR on Percona Server and
+MySQL</a>).</p>
 <div class="admonition warning">
 <p class="admonition-title">On a replica</p>
 <p>The <code>GRANT</code> must run on the replica itself, with <code>SET sql_log_bin = 0</code>.

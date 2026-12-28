@@ -23,7 +23,7 @@ SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM hu WHERE id <= 3;
 SET gtid_next = 'AUTOMATIC';
 # 2 live rows, 6 archived
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+SELECT id, v, s, e FROM h ORDER BY id;
 id	v	s	e
 1	1	Row1	x
 2	2	row2	y
@@ -50,7 +50,7 @@ request 2: 1 rows updated
 SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM h WHERE id = 7;
 SET gtid_next = 'AUTOMATIC';
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+SELECT id, v, s, e FROM h ORDER BY id;
 id	v	s	e
 5	500	Row5	x
 6	6	row6	y
@@ -67,7 +67,7 @@ SHOW WARNINGS;
 Level	Code	Message
 Warning	3877	different in the copy: id = 5, archived at TIME
 SET SESSION duckdb_history_check_only = OFF;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+SELECT id, v, s, e FROM h ORDER BY id;
 id	v	s	e
 5	500	Row5	x
 6	6	row6	y
@@ -82,7 +82,7 @@ Warning	3877	different in the copy: id = 5, archived at TIME
 SHOW WARNINGS;
 Level	Code	Message
 Warning	3877	different in the copy: id = 5, archived at TIME
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+SELECT id, v, s, e FROM h ORDER BY id;
 id	v	s	e
 1	1	Row1	x
 2	2	row2	y
@@ -93,10 +93,10 @@ id	v	s	e
 7	7	Row7	x
 8	8	row8	y
 # The hidden columns came with the rows: a _ci comparison offloaded
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ROW1';
+SELECT id FROM h WHERE s = 'ROW1';
 id
 1
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ e, COUNT(*) FROM h GROUP BY e ORDER BY e;
+SELECT e, COUNT(*) FROM h GROUP BY e ORDER BY e;
 e	COUNT(*)
 x	4
 y	4
@@ -112,7 +112,7 @@ result
 request 5: 0 archived rows restored, 5 already present, 1 different (replaced)
 Warnings:
 Warning	3877	replaced in the copy: id = 5, archived at TIME
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+SELECT id, v, s, e FROM h ORDER BY id;
 id	v	s	e
 1	1	Row1	x
 2	2	row2	y
@@ -134,7 +134,7 @@ SELECT duckdb_history_restore('test.h', 'b1/repository.duckdb',
 '{"archived_from": "2000-01-01", "archived_to": "2100-01-01"}') AS result;
 result
 request 8: 2 archived rows restored, 4 already present, 0 different
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v, s, e FROM h ORDER BY id;
+SELECT id, v, s, e FROM h ORDER BY id;
 id	v	s	e
 1	1	Row1	x
 2	2	row2	y
@@ -175,7 +175,7 @@ SELECT duckdb_history_update('UPDATE hu SET v = 300 WHERE id = 3', FALSE) AS res
 result
 request 12: 1 rows updated; undo skipped (session: duckdb_history_undo = OFF)
 SET SESSION duckdb_history_undo = ON;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+SELECT id, v FROM hu ORDER BY id;
 id	v
 3	300
 4	4
@@ -184,7 +184,7 @@ result
 request <n>: 2 archived rows restored, 0 already present, 1 different (replaced); undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
 Warnings:
 Warning	3877	replaced in the copy: id = 3, archived at TIME
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+SELECT id, v FROM hu ORDER BY id;
 id	v
 1	1
 2	2
@@ -197,7 +197,7 @@ SELECT duckdb_history_undo(RID) AS result;
 result
 request RID undone: 2 restored rows removed, 1 replaced rows given their values back
 # back to the state before the restore
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+SELECT id, v FROM hu ORDER BY id;
 id	v
 3	300
 4	4
@@ -224,7 +224,7 @@ result
 request RID is final: 2 undo rows dropped
 SELECT duckdb_history_undo(RID);
 ERROR HY000: duckdb_history_undo UDF failed; request RID is final (purge)
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, v FROM hu ORDER BY id;
+SELECT id, v FROM hu ORDER BY id;
 id	v
 1	1
 2	2
