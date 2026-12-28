@@ -1175,6 +1175,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="When MySQL uses DuckDB: changing the thresholds">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#set_var-on-percona-server-and-mysql" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SET_VAR on Percona Server and MySQL
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2508,6 +2525,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="When MySQL uses DuckDB: changing the thresholds">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#set_var-on-percona-server-and-mysql" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SET_VAR on Percona Server and MySQL
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2764,6 +2798,34 @@ table (duckdb_offload_min_rows)", the table and the cost.</p>
 <p>The <code>SET_VAR</code> hint is described in
 <a href="https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html">Optimizer hints</a>
 in the MySQL manual.</p>
+<h3 id="set_var-on-percona-server-and-mysql">SET_VAR on Percona Server and MySQL<a class="headerlink" href="#set_var-on-percona-server-and-mysql" title="Permanent link">&para;</a></h3>
+<p>Percona Server lets <code>SET_VAR</code> set plugin variables, so every session
+<code>duckdb_</code> variable marked "SET_VAR: Yes" in the
+<a href="../../reference/variables/">variable reference</a> works as a hint there.
+MySQL never lets <code>SET_VAR</code> set a plugin variable: it would ignore the hint
+with warning 3637 and run the statement with the session value, for
+example live rows only where the hint asked for
+<code>duckdb_history_scope = FULL</code>. The plugin does not let that happen: a
+<code>SET_VAR</code> on a <code>duckdb_</code> variable either applies or the statement fails.
+On MySQL the guard refuses the statement before it runs (also a <code>PREPARE</code>
+or a <code>CREATE PROCEDURE</code> with such a hint):</p>
+<div class="highlight"><pre><span></span><code>ERROR 3877 (HY000): SET_VAR cannot set duckdb_history_scope on this server
+(MySQL does not let SET_VAR set plugin variables): the statement would run
+with the session value; use SET SESSION duckdb_history_scope = ... before
+the statement
+</code></pre></div>
+<p>There, set the variable for the session around the statement:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">FULL</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">LIVE</span><span class="p">;</span>
+</code></pre></div>
+<p>The server's own variables (<code>secondary_engine_cost_threshold</code>,
+<code>use_secondary_engine</code>) work as hints on both servers. A misspelled
+<code>duckdb_</code> name in <code>SET_VAR</code> (<code>duckdb_histroy_scope</code>) is refused on both
+servers, since the server would ignore it as well. On Percona Server so is a
+hint the variable refuses when it is applied: a wrong value, or
+<code>duckdb_history_scope = FULL</code> without the <code>DUCKDB_HISTORY_READER</code>
+privilege.</p>
 <div class="admonition note">
 <p class="admonition-title">Below the threshold there is no refusal</p>
 <p>A query below <code>secondary_engine_cost_threshold</code> that does not meet rule
