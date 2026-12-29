@@ -609,6 +609,13 @@ void BinlogReader::notify_committed(const char *file, my_off_t pos) {
   }
 }
 
+bool BinlogReader::committed_position(BinlogPos *pos) {
+  std::lock_guard<std::mutex> lk(m_mutex);
+  if (!m_running || m_committed.empty()) return false;
+  *pos = m_committed;
+  return true;
+}
+
 // Lag: the oldest transaction committed in MySQL and not in DuckDB.
 BinlogReader::TableApply BinlogReader::table_apply(const std::string &db,
                                                   const std::string &table,

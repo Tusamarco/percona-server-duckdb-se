@@ -182,6 +182,17 @@ class BinlogReader {
     committed. It only records the position and wakes the reader.
   */
   void notify_committed(const char *file, my_off_t pos);
+  /**
+    The end of the last transaction committed in the binary log (notified by
+    after_commit, or the binary log end when the reader started); false when
+    the reader is not running or knows none. A rotation (FLUSH BINARY LOGS,
+    max_binlog_size) moves the binary log end into a file that holds only
+    headers, which the reader reads only with the next commit: a wait for
+    that end would never finish. Every commit acknowledged to its client
+    has been notified, so this position covers whatever a session can know
+    is committed.
+  */
+  bool committed_position(BinlogPos *pos);
   Status status();
   /** Bytes of binary log between the applied position and the end of the
       binary log, across files (file sizes from the binary log directory); 0
