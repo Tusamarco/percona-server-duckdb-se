@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) committed 2026-12-28, sysbench confirmation to run; 24b clustering at load (`cluster_by`) coded 2026-12-28, release-build measurement to run — Target: Beta
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) committed 2026-12-28, sysbench confirmation to run; 24b clustering at load (`cluster_by`, sorted runs) committed 2026-12-28, release-build measurement to run; 24c exactness on clustered copies (requirement 4) done 2026-12-28 — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -301,6 +301,29 @@ Still to do: a release-build measurement of the load cost of the sort and
 of a date range on a table whose key is not in time order (the spike
 measured 3.8 ms against 200 ms in DuckDB alone, 100M rows, and 115-131 s
 to sort them).
+
+## 24c: a layout never changes a result (requirement 4, 2026-12-28)
+
+Requirement 4 asks that every query of the offload tests run with and
+without a layout. Until 24b the offload tests ran on copies in primary key
+order only.
+
+- Debug point `duckdb_load_cluster_auto` (`load_table_into_lake()`): a
+  table without `cluster_by` is clustered by its first non-key column that
+  can be sorted, through the same code as the attribute.
+- The 45 `offload_*` tests run with it (`--mysqld=--debug=d,...`), every
+  load verified clustered in the error log ("sorted by ..."). One
+  difference, in the test, none in a result: `offload_date_fn` printed the
+  warnings of a whole-table `STR_TO_DATE` in the order DuckDB reads the
+  rows, which follows the layout (InnoDB guarantees no order either). The
+  test now compares their count there (it already compares the texts row
+  by row). All 45 pass on clustered copies.
+- Kept in the suite: `offload_window`, `offload_aggregates` (GROUP_CONCAT,
+  joins), `offload_ungrouped` (ANY_VALUE, LIMIT), `offload_join_distinct`
+  and `offload_lateral` have a `.combinations` file (`key_order`,
+  `clustered` with `loose-debug=d,duckdb_load_cluster_auto`) and run both
+  ways against the same result file (10 runs, all pass). The command for
+  the whole set is in the suite README.
 
 ## Spike results (2026-12-05)
 

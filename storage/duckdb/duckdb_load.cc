@@ -1492,6 +1492,22 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   // SECONDARY_LOAD with a column it cannot use is refused; a refresh after
   // DDL (the applier, which must not fail for a setting) loads the copy in
   // primary key order and says why.
+  // MTR (DWL#24 24c): a table without "cluster_by" is clustered by its first
+  // non-key column that can be sorted, so the offload tests run on copies
+  // whose row order is not the primary key's (a layout never changes a
+  // result).
+  DBUG_EXECUTE_IF("duckdb_load_cluster_auto", {
+    if (cluster_spec.empty())
+      for (Field *f : fields) {
+        if (f->is_flag_set(PRI_KEY_FLAG) ||
+            f->real_type() == MYSQL_TYPE_JSON ||
+            f->real_type() == MYSQL_TYPE_GEOMETRY ||
+            f->real_type() == MYSQL_TYPE_VECTOR)
+          continue;
+        cluster_spec = f->field_name;
+        break;
+      }
+  });
   Field *cluster_field = nullptr;
   if (!cluster_spec.empty()) {
     std::string why;

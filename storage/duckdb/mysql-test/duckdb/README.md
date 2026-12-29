@@ -28,11 +28,26 @@ the last full run (2026-12-26: 102 tests, `--parallel=2`) took about 60
 minutes of wall time, mostly loads and DuckDB commits. On a busy machine a test can exceed MTR's
 default 15-minute limit: add `--testcase-timeout=45`.
 
+Row order of the copies (DWL-24 24c): a layout never changes a result.
+`offload_window`, `offload_aggregates`, `offload_ungrouped`,
+`offload_join_distinct` and `offload_lateral` have a `.combinations` file
+and run twice, `key_order` (copies in primary key order) and `clustered`
+(debug point `duckdb_load_cluster_auto`: every copy without `cluster_by`
+sorted by its first non-key column that can be sorted), against the same
+result file. The whole offload set on clustered copies, on a debug build
+(about 45 minutes):
+
+```bash
+./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb --parallel=2 --force \
+  --mysqld=--debug=d,duckdb_load_cluster_auto $(cd <source>/storage/duckdb/mysql-test/duckdb/t && ls offload_*.test | sed 's/\.test$//')
+```
+
 ## Layout
 
 | File | Content |
 |---|---|
 | `my.cnf`, `t/suite.opt` | server options, plugin |
+| `t/<test>.combinations` | the five offload tests run with copies in key order and clustered (DWL-24 24c) |
 | `include/have_duckdb.inc` | skips without the plugin; suppressions for the plugin's expected warnings |
 | `include/wait_applier.inc` | waits until the applier is idle at the binary log end (a debug build's DuckDB commit can exceed the freshness wait) |
 | `include/duckdb_compare.inc` | `$query` with OFF and FORCED: results compared (`--diff_files`), the FORCED run must have run in DuckDB |

@@ -1,0 +1,7 @@
+# DWL#24 24c: run with copies in primary key order and with copies
+# clustered by another column (debug point duckdb_load_cluster_auto);
+# the results must be the same.
+[key_order]
+
+[clustered]
+loose-debug=d,duckdb_load_cluster_auto
