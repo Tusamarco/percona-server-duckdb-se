@@ -1552,7 +1552,7 @@ the reference instance: `mill1` loaded after DWL-11 (reload it, section 17),
 `log_error_verbosity = 3`. For the backlog we may set `sync_binlog = 0` and
 `innodb_flush_log_at_trx_commit = 2` (section 0) and set them back to 1
 afterwards. Sustained load and lag curves on the release build are in
-`perf/DWL-11-apply-test-plan.md` (runs R1-R6, `perf/apply_sample.sh`).
+`DWL-11-apply-test-plan.md` (runs R1-R6, `perf/apply_sample.sh`).
 
 The counters used below (one query, repeated):
 
@@ -1766,7 +1766,7 @@ COUNT(*) FROM shop.orders`; `LIVE` is `SELECT COUNT(*) FROM shop.orders`;
 | 12 | stop it; put back only `repository.duckdb` of the backup (no segment); start | `duckdb_apply_reader_state` is `error: the DuckDB copy is a backup taken at ... but the lake directory has no binary log segment ...`; queries run on InnoDB |
 | 13 | on the original server: a backup in the wrong order: begin into `/backups/b2/duckdb`, end, then 20 seconds of load, then XtraBackup into `/backups/b2/innodb`; restore it as in step 8 | applier in `error: ... its binary log segment reaches no binary log of this server exactly (...: the segment ends before that set ...)` |
 | 14 | on the original server: begin into `/backups/b3/duckdb`; `ALTER TABLE shop.orders ADD COLUMN note INT`; end | refused: `a table with a DuckDB copy was changed by DDL ...` or `DDL on a table with a DuckDB copy during the backup: ...`; `duckdb_backup_state` empty |
-| 15 | sysbench-tpcc with history tables (the DWL-11 R6 setup: `--duckdb_history=orders,order_line,history`, `--enable_purge=yes --purge_tag=on`, aged schema), steps 3-8 during its `run`; then `sysbench ./tpcc_duckdb.lua $O --threads=1 duckdb_check` against the restored server | `duckdb_check PASSED` (live tables identical, archived rows equal to the purge log) |
+| 15 | sysbench-tpcc with history tables (the DWL-11 R6 setup: `--duckdb_history=orders,order_line,history`, `--enable_purge=yes --purge_tag=on`, aged schema), steps 3-8 during its `run`; then `sysbench ./tpcc_duckdb.lua $O --threads=1 duckdb_check` against the restored server (since 2026-12-29 in `DWL-14-backup-import-test-plan.md`, section 2.1) | `duckdb_check PASSED` (live tables identical, archived rows equal to the purge log) |
 
 ## 54. New replica with CLONE (DWL-14 step 14d, 2026-12-23)
 

@@ -384,7 +384,7 @@ flight at load start.
 
 ## Test Plan
 
-Manual commands for step 3a: `manual-test-plan.md`, sections 5 to 9.
+Manual commands for step 3a: `tests_to_run/manual-test-plan.md`, sections 5 to 9.
 
 MTR suite `duckdb` (3b), using include files that create the `mill` table
 definition and fill it with deterministic data:

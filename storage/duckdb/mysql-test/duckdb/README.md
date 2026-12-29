@@ -64,7 +64,7 @@ result file. The whole offload set on clustered copies, on a debug build
 
 ## Tests
 
-| Test | Covers (manual-test-plan.md) |
+| Test | Covers (project_duckdb/tests_to_run/manual-test-plan.md) |
 |---|---|
 | `duckdb_plugin` | plugins, engine, variables, load / unload, refused load (sections 1-10) |
 | `applier` | DML of every type, large transaction in pieces, DDL refresh, RENAME, TRUNCATE (12-17) |
@@ -166,7 +166,7 @@ result file. The whole offload set on clustered copies, on a debug build
 | `history_request_wait` | DWL-08 phase 4 (debug build): `duckdb_history_request_wait_timeout` with the applier held: a replicated request returns `pending` and is applied when the applier goes on; a local one times out with an error, nothing changed (2026-11-29) |
 | `history_request_rpl` | DWL-08 phase 4, a source and a replica (`history_request_rpl.cnf`), each with its own lake: the replica applies the replicated requests with the same values and not the local one, records a request for a table it has no copy of as failed and goes on; undo on the replica leaves the source as it is (2026-11-29) |
 
-Not in MTR (manual-test-plan.md): restarts with special options and long
+Not in MTR (project_duckdb/tests_to_run/manual-test-plan.md): restarts with special options and long
 runs: startup failures (11), replica with a source (18), the applier
 waiting for the InnoDB commit with semi-sync (24), moving the repository file (31),
 performance (29).

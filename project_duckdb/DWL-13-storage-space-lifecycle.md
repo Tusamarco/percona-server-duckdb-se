@@ -20,7 +20,7 @@ checkpoints, but the file never shrinks. The size has not been measured
 under continuous changes (design document, "Production readiness": to
 measure). The lake size is not exposed.
 
-Measurements: the test plan `perf/DWL-13-space-test-plan.md` (tests A to
+Measurements: the test plan `tests_to_run/DWL-13-space-test-plan.md` (tests A to
 E, every step written out), run on Marco's bench; results go to
 `perf/results-<date>-dwl13-space.txt` and are summarized under Results
 below.

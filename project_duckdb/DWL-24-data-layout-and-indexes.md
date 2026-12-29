@@ -233,7 +233,8 @@ log line: present exactly in those cases.
 Still to confirm, as decided: a sysbench run where batches touch few
 leading values far apart (sysbench-tpcc with many warehouses and few
 threads), and that the usual runs (tpcc at scale 2, oltp_write_only) do
-not get slower.
+not get slower. Plan: `tests_to_run/DWL-24a-in-list-test-plan.md`
+(2026-12-29).
 
 ## 24b: clustering at load, `cluster_by` (2026-12-28)
 
@@ -297,7 +298,8 @@ to InnoDB. MTR `cluster_by_runs_debug` (debug point
 then a resync with 1000 live rows (1 run) and archived rows in 3 runs;
 `CLUSTER_RUNS` equals the runs counted in the export.
 
-Still to do: a release-build measurement of the load cost of the sort and
+Still to do (plan: `tests_to_run/DWL-24b-cluster-by-test-plan.md`,
+2026-12-29): a release-build measurement of the load cost of the sort and
 of a date range on a table whose key is not in time order (the spike
 measured 3.8 ms against 200 ms in DuckDB alone, 100M rows, and 115-131 s
 to sort them).

@@ -1,6 +1,6 @@
 # DWL#14: Backup, restore and replica provisioning
 
-Affects: Percona Server 9.7 — Status: Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): 14a, 14b, 14c, 14d procedure, 14f, 14g-1 to 14g-3; 14e waits for the XtraBackup team; 14h on hold; manual test 53 step 15 not run; `gtid_set` in the export manifest done 2026-12-26 (branch `duckdb-beta-dwl14X`): a server provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1` (MTR `export`, `export_gtid_debug`, hand test 58g) ( design note agreed 2026-12-21; created 2026-11-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): 14a, 14b, 14c, 14d procedure, 14f, 14g-1 to 14g-3; 14e waits for the XtraBackup team; 14h on hold; manual test 53 step 15 not run (now section 2.1 of `tests_to_run/DWL-14-backup-import-test-plan.md`, the bench plan of every procedure, 2026-12-29); `gtid_set` in the export manifest done 2026-12-26 (branch `duckdb-beta-dwl14X`): a server provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1` (MTR `export`, `export_gtid_debug`, hand test 58g) ( design note agreed 2026-12-21; created 2026-11-28) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -949,6 +949,9 @@ Manual: Import and export, "Replicate from the exporting server".
   rows all present.
 - A replica built from the backup applies the source's changes, history
   included.
+- On the bench, every procedure under sysbench-tpcc with history tables,
+  with the crash cases and the documented errors:
+  `tests_to_run/DWL-14-backup-import-test-plan.md` (2026-12-29).
 
 ## Open points
 
