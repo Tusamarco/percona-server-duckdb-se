@@ -24,7 +24,7 @@ the server has no HNSW vector index.
 `t/suite.opt` loads `ha_duckdb.so` from `<build>/plugin_output_directory`
 (`$MTR_BINDIR`, set by the build's `mtr` wrapper); `my.cnf` sets the binlog
 options the engine needs and a small DuckDB (512M, 2 threads). On a debug build
-the last full run (2026-12-26: 102 tests, `--parallel=2`) took about 60
+the last full run (2026-12-29: 108 tests, 114 runs with the combinations, `--parallel=2`) took about 70
 minutes of wall time, mostly loads and DuckDB commits. On a busy machine a test can exceed MTR's
 default 15-minute limit: add `--testcase-timeout=45`.
 

@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) committed 2026-12-28, sysbench confirmation to run; 24b clustering at load (`cluster_by`, sorted runs) committed 2026-12-28, release-build measurement to run; 24c exactness on clustered copies (requirement 4) done 2026-12-28 — Target: Beta
+Affects: Percona Server 9.7 — Status: code steps merged into `duckdb-beta` on 2026-12-29 (b4eab97c00c, full MTR suite 108 tests and unit tests 54 passed); measurements and question S7 open. Branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) committed 2026-12-28, sysbench confirmation to run; 24b clustering at load (`cluster_by`, sorted runs) committed 2026-12-28, release-build measurement to run; 24c exactness on clustered copies (requirement 4) done 2026-12-28 — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 
