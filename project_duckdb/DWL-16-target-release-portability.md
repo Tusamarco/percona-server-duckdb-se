@@ -183,7 +183,7 @@ Decided with Marco (2026-12-28): only a self-managed DUCKDB_SE server as a
 replica of an Amazon RDS for MySQL or Aurora MySQL source; nothing of ours
 runs inside AWS. The work runs in parallel with the Beta and GA plan:
 a documentation analysis and a step-by-step test plan
-(`DWL-16-rds-source-test-plan.md`) that Marco runs when he has time; we
+(`tests_to_run/DWL-16-rds-source-test-plan.md`) that Marco runs when he has time; we
 decide after his results. From the documentation (not checked on an
 instance yet):
 

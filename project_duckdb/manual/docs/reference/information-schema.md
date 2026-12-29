@@ -32,6 +32,8 @@ SELECT TABLE_SCHEMA, TABLE_NAME, STATE, RETAIN_HISTORY, PRIMARY_KEY
 | `RETAIN_HISTORY` | VARCHAR(3) | `YES` for history tables, `NO` otherwise. |
 | `PRIMARY_KEY` | VARCHAR(2048), NULL | Primary key columns, `a, b`. NULL for copies loaded before the key was recorded (the applier fills it). |
 | `WEIGHT_COLUMNS` | VARCHAR(2048), NULL | Columns with a hidden weight column (non-binary collations; see [Collations](../architecture/collations.md)). NULL if none, or for a copy loaded before weights existed. |
+| `CLUSTER_BY` | VARCHAR(64), NULL | The column the rows were sorted by at the load ([`cluster_by`](../using/tables.md#cluster-by)); follows a rename made in place. NULL: primary key order. |
+| `CLUSTER_RUNS` | BIGINT UNSIGNED, NULL | Sorted runs the load wrote (1: fully sorted; more for tables larger than a quarter of `duckdb_memory_limit`, and for archived rows). NULL when not clustered. |
 | `LOAD_BINLOG_FILE` | VARCHAR(512), NULL | Binary log file at load time. |
 | `LOAD_BINLOG_POSITION` | BIGINT UNSIGNED, NULL | Binary log position at load time. |
 | `LOAD_GTID_SET` | VARCHAR(65535), NULL | GTID set at load time. With the two columns above: the applier skips what the load already contains. |

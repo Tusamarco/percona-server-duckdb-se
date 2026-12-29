@@ -1,0 +1,152 @@
+call mtr.add_suppression("Plugin duckdb reported: '.*cluster_by: the table has no column");
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+# Sorted by a DATE column (named in another case), NULLs last
+CREATE TABLE c (id INT PRIMARY KEY, d DATE, v INT) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "D"}';
+INSERT INTO c VALUES (1, '2026-03-01', 10), (2, NULL, 20), (3, '2026-01-01', 30),
+(4, '2026-02-01', 40), (5, '2026-01-01', 50);
+ALTER TABLE c SECONDARY_LOAD;
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+c	d	1
+SELECT duckdb_export('{"dir": "c1", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+id,d,v
+3,2026-01-01,30
+5,2026-01-01,50
+4,2026-02-01,40
+1,2026-03-01,10
+2,,20
+SELECT duckdb_check_copy('c') LIKE '%identical%' AS identical;
+identical
+1
+# Rows the applier writes are appended; a reload sorts them again
+INSERT INTO c VALUES (6, '2025-12-31', 60);
+ALTER TABLE c SECONDARY_UNLOAD;
+ALTER TABLE c SECONDARY_LOAD;
+SELECT duckdb_export('{"dir": "c2", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+id,d,v
+6,2025-12-31,60
+3,2026-01-01,30
+5,2026-01-01,50
+4,2026-02-01,40
+1,2026-03-01,10
+2,,20
+# Column changes in place: a rename follows, the attribute is fixed
+ALTER TABLE c RENAME COLUMN d TO d2;
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+c	d2	1
+ALTER TABLE c SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "d2"}';
+# A rebuild after DDL (new primary key) sorts the copy again
+INSERT INTO c VALUES (7, '2025-06-01', 70);
+ALTER TABLE c DROP PRIMARY KEY, ADD PRIMARY KEY (id, v);
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+c	d2	1
+SELECT duckdb_export('{"dir": "c3", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+id,d2,v
+7,2025-06-01,70
+6,2025-12-31,60
+3,2026-01-01,30
+5,2026-01-01,50
+4,2026-02-01,40
+1,2026-03-01,10
+2,,20
+SELECT duckdb_check_copy('c') LIKE '%identical%' AS identical;
+identical
+1
+# Dropping the column clears it; a later rebuild loads in key order
+ALTER TABLE c DROP COLUMN d2;
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+c	NULL	NULL
+ALTER TABLE c DROP PRIMARY KEY, ADD PRIMARY KEY (id);
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+c	NULL	NULL
+SELECT duckdb_check_copy('c') LIKE '%identical%' AS identical;
+identical
+1
+# the same table loaded explicitly is refused
+ALTER TABLE c SECONDARY_UNLOAD;
+ALTER TABLE c SECONDARY_LOAD;
+ERROR HY000: cluster_by: the table has no column 'd2'
+# A collation compared by weights: sorted by the weight column
+CREATE TABLE w (id INT PRIMARY KEY, s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci)
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "s"}';
+INSERT INTO w VALUES (1, 'b'), (2, 'A'), (3, 'C'), (4, 'a'), (5, 'é'), (6, 'E');
+ALTER TABLE w SECONDARY_LOAD;
+SELECT TABLE_NAME, WEIGHT_COLUMNS, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'w';
+TABLE_NAME	WEIGHT_COLUMNS	CLUSTER_BY	CLUSTER_RUNS
+w	s	s	1
+SELECT duckdb_export('{"dir": "w1", "tables": ["test.w"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+id,s
+2,A
+4,a
+1,b
+3,C
+5,é
+6,E
+SELECT COUNT(*) FROM w WHERE s = 'a';
+COUNT(*)
+2
+# Refused at an explicit load
+CREATE TABLE r (id INT PRIMARY KEY, j JSON, g GEOMETRY) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "nope"}';
+ALTER TABLE r SECONDARY_LOAD;
+ERROR HY000: cluster_by: the table has no column 'nope'
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "j"}';
+ALTER TABLE r SECONDARY_LOAD;
+ERROR HY000: cluster_by: column 'j' is JSON, spatial or VECTOR: its values have no useful order for the copy
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "g"}';
+ALTER TABLE r SECONDARY_LOAD;
+ERROR HY000: cluster_by: column 'g' is JSON, spatial or VECTOR: its values have no useful order for the copy
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": 1}';
+ALTER TABLE r SECONDARY_LOAD;
+ERROR HY000: unknown or invalid SECONDARY_ENGINE_ATTRIBUTE key 'cluster_by'
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": ""}';
+ALTER TABLE r SECONDARY_LOAD;
+ERROR HY000: unknown or invalid SECONDARY_ENGINE_ATTRIBUTE key 'cluster_by'
+# History copy: live rows sorted, archived rows a second sorted run
+CREATE TABLE h (id INT PRIMARY KEY, k INT) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "cluster_by": "k"}';
+INSERT INTO h VALUES (1, 50), (2, 40), (3, 30), (4, 20), (5, 10), (6, 45), (7, 35);
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (2, 4, 6);
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO h VALUES (8, 5);
+# a resync: live rows from InnoDB, archived rows copied sorted
+ALTER TABLE h SECONDARY_LOAD;
+SELECT duckdb_export('{"dir": "h1", "tables": ["test.h"], "format": "csv", "scope": "full"}') IS NOT NULL AS exported;
+exported
+1
+id,k,__archived_at
+8,5,
+5,10,
+3,30,
+7,35,
+1,50,
+4,20,ARCHIVED_AT
+2,40,ARCHIVED_AT
+6,45,ARCHIVED_AT
+SELECT duckdb_check_copy('h') LIKE '%identical%' AS identical;
+identical
+1
+SELECT COUNT(*) AS all_rows FROM h;
+all_rows
+8
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE c, w, r;
+DROP TABLE h;
+Warnings:
+Warning	3877	DuckDB copy of test.h kept and marked stale: it holds archived rows

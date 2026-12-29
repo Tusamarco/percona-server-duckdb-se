@@ -1,0 +1,46 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+SET SESSION cte_max_recursion_depth = 10000;
+SET SESSION debug = '+d,duckdb_load_small_runs';
+CREATE TABLE r (id INT PRIMARY KEY, k INT) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "cluster_by": "k"}';
+INSERT INTO r WITH RECURSIVE s(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM s WHERE n < 4999)
+SELECT n, (n * 7919) % 5003 FROM s;
+ALTER TABLE r SECONDARY_LOAD;
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'r';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+r	k	3
+SELECT duckdb_export('{"dir": "r1", "tables": ["test.r"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+# runs in the export: a new run starts where k goes down
+rows 5000, sorted runs 3
+SELECT duckdb_check_copy('r') LIKE '%identical%' AS identical;
+identical
+1
+# Purges, then a resync: archived rows copied in runs of the old copy
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM r WHERE id % 5 <> 0;
+SET gtid_next = 'AUTOMATIC';
+ALTER TABLE r SECONDARY_LOAD;
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'r';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+r	k	4
+SELECT duckdb_export('{"dir": "r2", "tables": ["test.r"], "format": "csv", "scope": "full"}') IS NOT NULL AS exported;
+exported
+1
+rows 5000, sorted runs 4, live rows after archived rows 0
+SELECT duckdb_check_copy('r') LIKE '%identical%' AS identical;
+identical
+1
+SELECT COUNT(*) AS live FROM r;
+live
+1000
+SELECT COUNT(*) AS all_rows FROM r;
+all_rows
+5000
+SET SESSION debug = '-d,duckdb_load_small_runs';
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE r;
+Warnings:
+Warning	3877	DuckDB copy of test.r kept and marked stale: it holds archived rows

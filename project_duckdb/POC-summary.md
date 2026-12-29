@@ -221,5 +221,5 @@ each:
 | `project_duckdb/tpch/README.md` | TPC-H check, HammerDB, spill check script |
 | `project_duckdb/monitoring/README.md` | PMM dashboard and custom queries |
 | `project_duckdb/docker/README.md` | Container image |
-| `storage/duckdb/mysql-test/duckdb/README.md`, `project_duckdb/manual-test-plan.md` | Automated and manual tests |
+| `storage/duckdb/mysql-test/duckdb/README.md`, `project_duckdb/tests_to_run/manual-test-plan.md` | Automated and manual tests |
 | `project_duckdb/perf/` | Raw performance results |

@@ -127,8 +127,8 @@ The steps for RDS for MySQL 8.4 come first; for Aurora 8.4 (optional, step
    replica on an EC2 instance in the same region.
 2. **The replica**: a Percona Server 9.7 release build of `duckdb-beta`
    with the plugin, configured as in the manual's
-   [Server configuration](manual/docs/config/server.md) and
-   [Replicas](manual/docs/config/replicas.md) pages: the binary log options,
+   [Server configuration](../manual/docs/config/server.md) and
+   [Replicas](../manual/docs/config/replicas.md) pages: the binary log options,
    `log_replica_updates = ON`, its own `server_id`,
    `super_read_only = ON`. It must reach the source on port 3306 (security
    group and network ACL rule for its IP address).
