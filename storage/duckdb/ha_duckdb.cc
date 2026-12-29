@@ -43,6 +43,7 @@
 #include "sql/sql_plugin.h"   // plugin_lock_by_name, plugin_ref_to_int
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
+#include "storage/duckdb/duckdb_binlog_disk.h"
 #include "storage/duckdb/duckdb_backup.h"
 #include "storage/duckdb/duckdb_files.h"
 #include "storage/duckdb/duckdb_check.h"
@@ -145,6 +146,13 @@ unsigned long srv_apply_gap_action = 0;  // STOP
 
 const char *gap_action_names[] = {"STOP", "FIRST_AVAILABLE", nullptr};
 TYPELIB gap_action_typelib = {2, "", gap_action_names, nullptr};
+
+// DWL#13 step 3: the binary log disk running short while we hold logs.
+unsigned long srv_binlog_disk_action = kBinlogDiskActionStop;
+unsigned int srv_binlog_disk_min_free = 10;
+const char *binlog_disk_action_names[] = {"STOP", "NONE", nullptr};
+TYPELIB binlog_disk_action_typelib = {2, "", binlog_disk_action_names,
+                                      nullptr};
 
 // Status variables.
 bool status_enabled = false;
@@ -339,11 +347,20 @@ bool open_engine(std::string *err) {
     lake.close();
     return true;
   }
+  // DWL#13 step 3. Without the watch the copies still work: we warn.
+  set_binlog_disk_action(srv_binlog_disk_action);
+  set_binlog_disk_min_free(srv_binlog_disk_min_free);
+  std::string watch_err;
+  if (binlog_disk_watch_start(static_cast<size_t>(srv_executor_stack_size),
+                              &watch_err))
+    DUCKDB_LOG_WARNING("%s: duckdb_binlog_disk_action has no effect",
+                       watch_err.c_str());
   return false;
 }
 
 // Stops the binlog reader and closes the lake; the caller holds the lake mutex.
 void close_engine() {
+  binlog_disk_watch_stop();
   BinlogReader::instance().stop();
   Lake::instance().close();
 }
@@ -959,6 +976,38 @@ MYSQL_SYSVAR_STR(discard_stale_copy, srv_discard_stale_copy,
                  "as empty.",
                  check_discard_stale_copy, nullptr, "");
 
+void update_binlog_disk_action(MYSQL_THD, SYS_VAR *, void *var_ptr,
+                              const void *save) {
+  const unsigned long v = *static_cast<const unsigned long *>(save);
+  *static_cast<unsigned long *>(var_ptr) = v;
+  set_binlog_disk_action(v);
+}
+
+void update_binlog_disk_min_free(MYSQL_THD, SYS_VAR *, void *var_ptr,
+                                 const void *save) {
+  const unsigned v = *static_cast<const unsigned *>(save);
+  *static_cast<unsigned *>(var_ptr) = v;
+  set_binlog_disk_min_free(v);
+}
+
+MYSQL_SYSVAR_ENUM(binlog_disk_action, srv_binlog_disk_action,
+                  PLUGIN_VAR_RQCMDARG,
+                  "What the DuckDB engine does when the file system of the "
+                  "binary logs runs short (below duckdb_binlog_disk_min_free) "
+                  "while the applier holds binary logs the copies need: STOP "
+                  "(a source becomes super_read_only, a replica stops its "
+                  "replication receiver; the DBA undoes it) or NONE (nothing, "
+                  "a full disk then meets binlog_error_action).",
+                  nullptr, update_binlog_disk_action, kBinlogDiskActionStop,
+                  &binlog_disk_action_typelib);
+
+MYSQL_SYSVAR_UINT(binlog_disk_min_free, srv_binlog_disk_min_free,
+                  PLUGIN_VAR_RQCMDARG,
+                  "Percent of the binary log file system that must stay free "
+                  "while the DuckDB applier holds binary logs; below it "
+                  "duckdb_binlog_disk_action applies, below twice it we warn.",
+                  nullptr, update_binlog_disk_min_free, 10, 1, 90, 0);
+
 MYSQL_SYSVAR_ENUM(apply_gap_action, srv_apply_gap_action, PLUGIN_VAR_RQCMDARG,
                   "What the DuckDB binlog applier does when binary logs it "
                   "needs were purged and loaded tables miss their changes: "
@@ -1060,6 +1109,8 @@ SYS_VAR *duckdb_system_variables[] = {MYSQL_SYSVAR(enable),
                                       MYSQL_SYSVAR(apply_batch_max_trx),
                                       MYSQL_SYSVAR(apply_batch_max_rows),
                                       MYSQL_SYSVAR(apply_batch_max_bytes),
+                                      MYSQL_SYSVAR(binlog_disk_action),
+                                      MYSQL_SYSVAR(binlog_disk_min_free),
                                       MYSQL_SYSVAR(apply_batch_max_delay_ms),
                                       MYSQL_SYSVAR(apply_start_position),
                                       MYSQL_SYSVAR(apply_gap_action),
@@ -1235,6 +1286,19 @@ int show_held_binlog_bytes(THD *, SHOW_VAR *var, char *buff) {
   } catch (...) {
   }
   return show_number(var, buff, bytes);
+}
+
+int show_binlog_disk_free(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, binlog_disk_free_bytes());
+}
+
+int show_binlog_disk_stop(THD *, SHOW_VAR *var, char *buff) {
+  // ON / OFF as duckdb_enabled: mysqld_exporter reads it as 1 / 0.
+  var->type = SHOW_BOOL;
+  var->scope = SHOW_SCOPE_GLOBAL;
+  var->value = buff;
+  *reinterpret_cast<bool *>(buff) = binlog_disk_stop_in_force();
+  return 0;
 }
 
 int show_temp_spill(THD *, SHOW_VAR *var, char *buff) {
@@ -1640,6 +1704,11 @@ SHOW_VAR duckdb_status_variables[] = {
     {"duckdb_apply_binlog_held_bytes",
      reinterpret_cast<char *>(&show_held_binlog_bytes), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
+    {"duckdb_binlog_disk_free_bytes",
+     reinterpret_cast<char *>(&show_binlog_disk_free), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_binlog_disk_stop", reinterpret_cast<char *>(&show_binlog_disk_stop),
+     SHOW_FUNC, SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_archived_rows",
      reinterpret_cast<char *>(&show_archived_rows), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},

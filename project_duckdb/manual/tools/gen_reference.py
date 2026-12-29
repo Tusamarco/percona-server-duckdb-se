@@ -296,6 +296,9 @@ def build(args):
         if show == "SHOW_BOOL":
             return "Boolean"
         v = sstatus.get(n, [""])[0]
+        # A SHOW_FUNC that sets SHOW_BOOL itself (duckdb_binlog_disk_stop).
+        if v in ("ON", "OFF"):
+            return "Boolean"
         return "Integer" if re.fullmatch(r"-?\d+", v or "0") else "String"
 
     out = ["# Status variables", "",

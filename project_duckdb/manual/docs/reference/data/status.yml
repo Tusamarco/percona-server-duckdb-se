@@ -56,6 +56,14 @@ duckdb_apply_binlog_held_bytes:
     the applier is behind or stuck; 0 when the applier works in the current file
     or is stopped (a stopped applier holds nothing). A file stays held until the
     first commit after it rotates.
+duckdb_binlog_disk_free_bytes:
+  description: 'Free bytes of the file system that holds the binary logs (what
+    a non-root process can still write), checked every 5 seconds while the applier
+    runs; 0 before the first check.'
+duckdb_binlog_disk_stop:
+  description: '`ON` while a stop made by `duckdb_binlog_disk_action = STOP` is
+    in force (the server `super_read_only`, or the replica''s receiver stopped);
+    `OFF` once the DBA undid it. [Troubleshooting](../operations/troubleshooting.md#binlog-disk).'
 duckdb_apply_lag_seconds:
   description: 'Age of the oldest transaction committed in MySQL and not yet in
     DuckDB (0 when everything is applied). Per table: `INFORMATION_SCHEMA.DUCKDB_TABLES.APPLY_LAG_SECONDS`.'

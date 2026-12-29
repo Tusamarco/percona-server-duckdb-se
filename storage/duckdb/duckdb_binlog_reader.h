@@ -203,6 +203,9 @@ class BinlogReader {
       file before the current one (the server never purges the current
       one). 0 when the applier is stopped or works in the current file. */
   unsigned long long held_binlog_bytes();
+  /** DWL#13 step 3: the oldest binary log file the applier protects, or
+      empty when it protects none. */
+  std::string held_binlog_file();
   /** DWL#11 11f: the applier's view of one copy, for
       INFORMATION_SCHEMA.DUCKDB_TABLES. */
   struct TableApply {

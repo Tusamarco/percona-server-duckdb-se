@@ -3022,6 +3022,11 @@ void BinlogReader::sample_memory() {
   }
 }
 
+std::string BinlogReader::held_binlog_file() {
+  std::lock_guard<std::mutex> guard_lock(m_guard_mutex);
+  return m_purge_guard_file;
+}
+
 unsigned long long BinlogReader::held_binlog_bytes() {
   std::string from;
   {

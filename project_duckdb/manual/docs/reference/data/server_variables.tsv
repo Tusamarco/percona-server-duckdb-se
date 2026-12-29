@@ -5,6 +5,8 @@ duckdb_apply_batch_max_trx	1	1000000	1000
 duckdb_apply_debug_log	0	0	OFF
 duckdb_apply_gap_action	0	0	STOP
 duckdb_apply_start_position	0	0	
+duckdb_binlog_disk_action	0	0	STOP
+duckdb_binlog_disk_min_free	1	90	10
 duckdb_checkpoint_threshold	1048576	68719476736	268435456
 duckdb_data_path	0	0	
 duckdb_ddl_wait_refresh	0	0	ON

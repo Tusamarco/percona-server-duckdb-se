@@ -47,6 +47,8 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_apply_time_write_us`](#duckdb_apply_time_write_us) | Integer | Global |
 | [`duckdb_apply_transactions_read`](#duckdb_apply_transactions_read) | Integer | Global |
 | [`duckdb_backup_state`](#duckdb_backup_state) | Integer | Global |
+| [`duckdb_binlog_disk_free_bytes`](#duckdb_binlog_disk_free_bytes) | Integer | Global |
+| [`duckdb_binlog_disk_stop`](#duckdb_binlog_disk_stop) | Boolean | Global |
 | [`duckdb_enabled`](#duckdb_enabled) | Boolean | Global |
 | [`duckdb_executor_queue_length`](#duckdb_executor_queue_length) | Integer | Global |
 | [`duckdb_executor_queue_wait_us`](#duckdb_executor_queue_wait_us) | Integer | Global |
@@ -327,6 +329,18 @@ Transactions read that change loaded tables.
 Type: Integer. Scope: Global.
 
 An online backup begun with `duckdb_backup_begin` and not ended yet: `begun <time> into <directory>, binary logs held from <file>`; empty when none is pending ([Backup and restore](../operations/backup.md#xtrabackup)).
+
+### `duckdb_binlog_disk_free_bytes` {#duckdb_binlog_disk_free_bytes}
+
+Type: Integer. Scope: Global.
+
+Free bytes of the file system that holds the binary logs (what a non-root process can still write), checked every 5 seconds while the applier runs; 0 before the first check.
+
+### `duckdb_binlog_disk_stop` {#duckdb_binlog_disk_stop}
+
+Type: Boolean. Scope: Global.
+
+`ON` while a stop made by `duckdb_binlog_disk_action = STOP` is in force (the server `super_read_only`, or the replica's receiver stopped); `OFF` once the DBA undid it. [Troubleshooting](../operations/troubleshooting.md#binlog-disk).
 
 ### `duckdb_enabled` {#duckdb_enabled}
 

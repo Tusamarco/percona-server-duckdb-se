@@ -2835,7 +2835,7 @@ for custom queries, dashboards and alert rules in general.</p>
 <tr>
 <td>Storage space</td>
 <td>The lake file's size and the used and free space inside it; the binary logs held for the applier against those not applied yet; the size of the largest 10 copies</td>
-<td><code>duckdb_lake_file_bytes</code>, <code>duckdb_lake_used_bytes</code>, <code>duckdb_lake_free_bytes</code>, <code>duckdb_apply_binlog_held_bytes</code>, <code>duckdb_apply_lag_bytes</code>, <code>mysql_duckdb_table_size_data_bytes</code></td>
+<td><code>duckdb_lake_file_bytes</code>, <code>duckdb_lake_used_bytes</code>, <code>duckdb_lake_free_bytes</code>, <code>duckdb_apply_binlog_held_bytes</code>, <code>duckdb_apply_lag_bytes</code>, <code>duckdb_binlog_disk_free_bytes</code>, <code>duckdb_binlog_disk_stop</code>, <code>mysql_duckdb_table_size_data_bytes</code></td>
 </tr>
 <tr>
 <td>Executor</td>
@@ -2888,6 +2888,10 @@ for custom queries, dashboards and alert rules in general.</p>
 <td><code>mysql_global_status_duckdb_apply_binlog_held_bytes &gt; 10e9</code> (choose the threshold from the free disk of the binary log directory)</td>
 </tr>
 <tr>
+<td>Writes stopped for the binary log disk</td>
+<td><code>mysql_global_status_duckdb_binlog_disk_stop == 1</code> (<a href="../troubleshooting/#binlog-disk">Troubleshooting</a>)</td>
+</tr>
+<tr>
 <td>DuckDB memory near the limit</td>
 <td><code>mysql_global_status_duckdb_memory_used_bytes / mysql_global_variables_duckdb_memory_limit &gt; 0.9</code></td>
 </tr>
@@ -2930,6 +2934,10 @@ older build, the panels whose metrics do not exist yet stay empty or at 0:</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2026-12-29 (DWL-13 binary log disk)</td>
+<td><code>duckdb_binlog_disk_free_bytes</code>, <code>duckdb_binlog_disk_stop</code>.</td>
+</tr>
 <tr>
 <td>2026-12-28 (DWL-13 space)</td>
 <td><code>duckdb_lake_file_bytes</code>, <code>duckdb_lake_used_bytes</code>, <code>duckdb_lake_free_bytes</code>, <code>duckdb_apply_binlog_held_bytes</code>; <code>DUCKDB_TABLES.DATA_BYTES</code>, so the query <code>mysql_duckdb_table_size</code> fails (install <code>queries-duckdb-low.yml</code> only with this build).</td>

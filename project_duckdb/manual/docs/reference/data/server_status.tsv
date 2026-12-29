@@ -37,11 +37,13 @@ duckdb_apply_time_wait_commit_us	0
 duckdb_apply_time_write_us	0
 duckdb_apply_transactions_read	0
 duckdb_backup_state	
+duckdb_binlog_disk_free_bytes	571031277568
+duckdb_binlog_disk_stop	OFF
 duckdb_enabled	ON
 duckdb_executor_queue_length	0
 duckdb_executor_queue_wait_us	0
 duckdb_executor_queue_waits	0
-duckdb_executor_tasks	13
+duckdb_executor_tasks	10
 duckdb_executor_threads_busy	0
 duckdb_guard_forced	0
 duckdb_guard_rejected	0
@@ -79,5 +81,5 @@ duckdb_query_waits	0
 duckdb_query_waits_heavy	0
 duckdb_query_waits_short	0
 duckdb_temp_spill_bytes	0
-duckdb_version	0.1 (commit duckdb-poc-369330-gb2f6e42c640a-dirty, DuckDB v2.0.1)
-duckdb_wal_bytes	3232
+duckdb_version	0.1 (commit duckdb-poc-369340-ge6ce959a05e9-dirty, DuckDB v2.0.1)
+duckdb_wal_bytes	3526

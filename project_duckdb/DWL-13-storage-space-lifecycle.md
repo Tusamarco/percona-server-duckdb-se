@@ -1,6 +1,6 @@
 # DWL#13: Storage space lifecycle
 
-Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl13` (created 2026-11-28; tests A and B recorded 2026-12-27; step 2, space visible, coded 2026-12-28) — Target: Beta (must-have)
+Affects: Percona Server 9.7 — Status: in progress, branch `duckdb-beta-dwl13` (created 2026-11-28; tests A and B recorded 2026-12-27; step 2, space visible, coded 2026-12-28; step 3, binary log disk short, coded 2026-12-29) — Target: Beta (must-have)
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -114,62 +114,83 @@ Agreed with Marco 2026-12-27/28 (`DATA_BYTES` as a column, after checking
   file they are 0.
 - The policy when the binary log disk runs short (requirement 6):
   decided 2026-12-28, keep the logs and stop with a clear error; designed
-  as step 3 below.
+  as step 3 below (stop or ignore, `duckdb_binlog_disk_action`).
 
-### Step 3: binary log disk short, stop with super_read_only (requirement 6), design 2026-12-29
+### Step 3: binary log disk short, stop writes (requirement 6), design and code 2026-12-29
 
-Decided by Marco: keep the binary logs the copies need (2026-12-28) and,
-when the disk runs short, set `super_read_only` (2026-12-29), so the
-server keeps running and nothing is lost. Without a stop, a full binary
-log disk meets `binlog_error_action = ABORT_SERVER` (the default) and the
-server shuts down.
+Decided by Marco: keep the binary logs the copies need (2026-12-28); the
+aim is to lose no data and not crash the server (2026-12-29). Without a
+stop, a full binary log disk meets `binlog_error_action = ABORT_SERVER`
+(the default) and the server shuts down. When the disk runs short the
+plugin stops what writes binary logs: a source becomes read-only, a
+replica stops receiving. A variable lets the user choose to stop or to
+ignore the problem.
 
-- When we act: only when the plugin holds binary logs
-  (`duckdb_apply_binlog_held_bytes` > 0) and the free space of the file
-  system that holds them falls below the limit. A short disk we do not
-  cause gets a warning, never a stop.
+- New variable `duckdb_binlog_disk_action` (global, dynamic): `STOP`
+  (default) or `NONE`. `NONE`: we ignore the problem (no warning, no
+  action; the status variables still report the free space).
 - New variable `duckdb_binlog_disk_min_free` (global, dynamic): percent
-  of the binary log file system, default 10, 0 = never stop (warnings
-  only). Free space from `statvfs()` on the directory of
-  `log_bin_basename` (`f_bavail`, what a non-root process can still
-  write).
+  of the binary log file system, default 10, from 1 to 90. Free space
+  from `statvfs()` on the directory of `log_bin_basename` (`f_bavail`,
+  what a non-root process can still write).
+- When we act (`STOP`): only when the plugin holds binary logs
+  (`duckdb_apply_binlog_held_bytes` > 0) and the free space falls below
+  the limit. A short disk we do not cause gets a warning, never a stop.
 - New status variables: `duckdb_binlog_disk_free_bytes` (sampled) and
-  `duckdb_binlog_disk_stop` (ON while the stop we set is in force).
-- Warnings in the error log, at most one a minute, while we hold logs and
-  the free space is below twice the limit: held bytes, oldest held file,
-  free bytes, and why the applier is behind (stopped and why, or the
-  table and the batch it is on).
-- The stop: `SET GLOBAL super_read_only = ON` through an internal session,
-  and an error log entry with the same facts and the two ways out:
-  1. fix the applier (it catches up, the logs are released, the DBA sets
-     `super_read_only = OFF`);
-  2. `SET GLOBAL duckdb_enable = OFF`: the guard is released and the
-     server may purge, the copies become stale; a history copy then
-     misses the changes of the purged logs (the DBA's explicit choice).
-  Our internal sessions already pass `super_read_only` (they write only to
-  DuckDB), so the applier keeps working while writes are stopped.
-- We never set `super_read_only = OFF` ourselves: the DBA does, after
-  checking. If the DBA turns it off while the disk is still short, we do
-  not set it again until the free space has risen above the limit and
-  fallen below it again (the DBA decided; we keep warning).
+  `duckdb_binlog_disk_stop` (ON while a stop we made is in force).
+- Warnings in the error log (`STOP` only), at most one a minute, while we
+  hold logs and the free space is below twice the limit: held bytes,
+  oldest held file, free bytes, and why the applier is behind (stopped and
+  why, or the table and the batch it is on).
+- The stop, through an internal session, with an error log entry giving
+  the same facts and the ways out:
+  - not a replica (no replication channel): `SET GLOBAL super_read_only
+    = ON`. Our internal sessions already pass `super_read_only` (they
+    write only to DuckDB), so the applier keeps working;
+  - a replica (at least one channel): `STOP REPLICA IO_THREAD` (all
+    channels). The replica falls behind its source and loses nothing.
+    The SQL thread keeps running (Marco, 2026-12-29): it applies the relay
+    log and removes the files it applied. A replica with copies has
+    `log_replica_updates = ON` (required for its copies, manual
+    Replicas), so its binary logs grow by what it applies while the relay
+    log shrinks by the same: about even when both are on the same file
+    system. With the relay log on another file system, the backlog moves to
+    the binary log disk: the limit must leave room for it (manual);
+  - ways out: fix the applier (it catches up and releases the logs; the
+    DBA then sets `super_read_only = OFF` or runs `START REPLICA
+    IO_THREAD`), or `SET GLOBAL duckdb_enable = OFF`: the guard is
+    released and the server may purge, the copies become stale, and a
+    history copy misses the changes of the purged logs (the DBA's explicit
+    choice).
+- We never undo a stop ourselves: the DBA does, after checking. If the
+  DBA undoes it while the disk is still short, we do not stop again until
+  the free space has risen above the limit and fallen below it again (the
+  DBA decided; we keep warning).
 - The thread: the check must run when the applier is stuck, so not on
   the applier's threads. A small watch thread wakes every 5 s, makes no
   DuckDB call (`statvfs()`, the held bytes from the purge guard file and
-  `my_stat()`), and runs the `SET GLOBAL` on its own: `super_read_only`
-  waits for running commits, which must not block anything of ours.
-- On a replica, `super_read_only` does not stop the replication applier
-  threads, and with `log_replica_updates` they keep writing binary logs.
-  Open point for Marco: also `STOP REPLICA SQL_THREAD` on a replica (the
-  replica then falls behind its source but loses nothing), or document it.
-- MTR `binlog_disk_stop` (debug build): a debug point that reports a
-  small free space; with the committer held and logs held: the warning,
-  then `super_read_only` ON and the status variable, a write refused, the
-  applier still applying when released; OFF by hand with the disk still
-  short: not set again; free space back and short again: set again;
-  `duckdb_binlog_disk_min_free = 0`: warnings only; nothing held: warning,
-  no stop.
-- Manual: Configuration (the variable), Monitoring (the status variables
-  and warnings), Troubleshooting (the stop and its two ways out).
+  `my_stat()`), and runs the stop on its own: `super_read_only` waits for
+  running commits, which must not block anything of ours.
+- MTR `binlog_disk_stop` (debug build): a debug point reports a small free
+  space; with the committer held and logs held: the warning, then
+  `super_read_only` ON and the status variable, a write refused, the
+  applier still applying when released; undone by hand with the disk still
+  short: no new stop; free space back and short again: stop again;
+  `NONE`: nothing happens; nothing held: warning, no stop. MTR
+  `binlog_disk_stop_rpl`: on a replica the IO thread stops, the SQL thread
+  and the copies go on, `START REPLICA IO_THREAD` resumes.
+- Manual: Configuration (the variables), Monitoring (the status variables
+  and warnings), Troubleshooting (the stop and its ways out).
+- Coded 2026-12-29 (`duckdb_binlog_disk.cc`, the watch started and
+  stopped with the binlog reader; `duckdb_binlog_disk_stop` a boolean as
+  `duckdb_enabled`). Manual: the two variables, the two status variables,
+  Troubleshooting "The binary log disk runs short", Monitoring (panel row,
+  alert, older builds). Bug fixed first (found by the test, own commit):
+  a session's first offloaded query after a rotation with no commit since
+  waited `duckdb_offload_wait_timeout_ms` and ran on InnoDB (its freshness
+  target was the end of the new binary log file, which the reader reads
+  only with the next commit); now the last commit the reader was told
+  about (MTR `offload_wait_rotation`).
 
 ### Results
 

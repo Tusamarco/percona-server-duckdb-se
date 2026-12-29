@@ -1,0 +1,103 @@
+call mtr.add_suppression("binary log disk short");
+call mtr.add_suppression("binary log disk running short");
+# 1. Variables and status variables
+SELECT @@global.duckdb_binlog_disk_action, @@global.duckdb_binlog_disk_min_free;
+@@global.duckdb_binlog_disk_action	@@global.duckdb_binlog_disk_min_free
+STOP	10
+SET GLOBAL duckdb_binlog_disk_action = 'SOMETIMES';
+ERROR 42000: Variable 'duckdb_binlog_disk_action' can't be set to the value of 'SOMETIMES'
+SET GLOBAL duckdb_binlog_disk_min_free = 0;
+Warnings:
+Warning	1292	Truncated incorrect duckdb_binlog_disk_min_free value: '0'
+SELECT @@global.duckdb_binlog_disk_min_free AS clipped_to_1;
+clipped_to_1
+1
+SET GLOBAL duckdb_binlog_disk_min_free = 1;
+SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop';
+VARIABLE_NAME	VARIABLE_VALUE
+duckdb_binlog_disk_stop	OFF
+CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(20)) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 'a');
+ALTER TABLE t SECONDARY_LOAD;
+INSERT INTO t VALUES (2, 'b');
+# 2. Short disk, nothing held: a warning, no stop
+SELECT VARIABLE_VALUE AS held FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+held
+0
+SET GLOBAL debug = '+d,duckdb_binlog_disk_short';
+SELECT @@global.super_read_only AS read_only_after_warning,
+(SELECT VARIABLE_VALUE FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop') AS stop;
+read_only_after_warning	stop
+0	OFF
+# error log: 'DuckDB holds no binary log' found
+# 3. Logs held, disk short: super_read_only
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO t VALUES (3, 'c');
+FLUSH BINARY LOGS;
+INSERT INTO t VALUES (4, 'd');
+FLUSH BINARY LOGS;
+SELECT @@global.super_read_only AS read_only_by_stop;
+read_only_by_stop
+1
+# error log: 'We ran 'SET GLOBAL super_read_only = ON'' found
+INSERT INTO t VALUES (5, 'e');
+ERROR HY000: The MySQL server is running with the --super-read-only option so it cannot execute this statement
+# The applier still applies while writes are stopped
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM t;
+COUNT(*)	SUM(id)
+4	10
+# 4. The DBA undoes the stop with the disk still short: no new stop
+SELECT VARIABLE_VALUE > 0 AS still_held FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+still_held
+1
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+SELECT @@global.super_read_only AS read_only_after_undo;
+read_only_after_undo
+0
+INSERT INTO t VALUES (5, 'e');
+# 5. Free space back, then short again: a new stop
+SET GLOBAL debug = '-d,duckdb_binlog_disk_short';
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO t VALUES (6, 'f');
+FLUSH BINARY LOGS;
+INSERT INTO t VALUES (7, 'g');
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,duckdb_binlog_disk_short';
+SELECT @@global.super_read_only AS read_only_again;
+read_only_again
+1
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+INSERT INTO t VALUES (8, 'h');
+# 6. NONE: logs held, disk short, nothing happens
+SET GLOBAL duckdb_binlog_disk_action = NONE;
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO t VALUES (9, 'i');
+FLUSH BINARY LOGS;
+INSERT INTO t VALUES (10, 'j');
+FLUSH BINARY LOGS;
+SELECT @@global.super_read_only AS read_only_with_none,
+(SELECT VARIABLE_VALUE FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop') AS stop;
+read_only_with_none	stop
+0	OFF
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+INSERT INTO t VALUES (11, 'k');
+# Cleanup
+SET GLOBAL debug = '-d,duckdb_binlog_disk_short';
+SET GLOBAL duckdb_binlog_disk_action = DEFAULT;
+SET GLOBAL duckdb_binlog_disk_min_free = DEFAULT;
+SELECT COUNT(*), SUM(id) FROM t;
+COUNT(*)	SUM(id)
+11	66
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM t;
+COUNT(*)	SUM(id)
+11	66
+DROP TABLE t;
