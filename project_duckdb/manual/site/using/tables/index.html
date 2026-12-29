@@ -2939,6 +2939,13 @@ DuckDB reads only those.</p>
   <code>CLUSTER_BY</code>.</li>
 <li>Changing only the attribute does not reload the copy: it applies at the
   next load.</li>
+<li>A top-N (<code>ORDER BY created DESC LIMIT 10</code>) on a number or a date is
+  fast without <code>cluster_by</code> when the values are spread over the table:
+  DuckDB reads the row groups by their minimum and maximum and stops
+  early. Clustering helps it when the LIMIT is large, with an OFFSET, a
+  second ORDER BY column or a range filter (about 10x on 30 million
+  rows). A top-N on a string column reads every row group, clustered or
+  not.</li>
 <li>The sort costs time at the load. Each run is staged in a temporary
   table in memory and committed into the copy being built, so neither
   <a href="../../reference/variables/#duckdb_tmp_path"><code>duckdb_tmp_path</code></a> nor the

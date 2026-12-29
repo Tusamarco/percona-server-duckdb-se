@@ -222,6 +222,13 @@ CREATE TABLE orders (id BIGINT PRIMARY KEY, created DATE, ...)
   `CLUSTER_BY`.
 - Changing only the attribute does not reload the copy: it applies at the
   next load.
+- A top-N (`ORDER BY created DESC LIMIT 10`) on a number or a date is
+  fast without `cluster_by` when the values are spread over the table:
+  DuckDB reads the row groups by their minimum and maximum and stops
+  early. Clustering helps it when the LIMIT is large, with an OFFSET, a
+  second ORDER BY column or a range filter (about 10x on 30 million
+  rows). A top-N on a string column reads every row group, clustered or
+  not.
 - The sort costs time at the load. Each run is staged in a temporary
   table in memory and committed into the copy being built, so neither
   [`duckdb_tmp_path`](../reference/variables.md#duckdb_tmp_path) nor the
