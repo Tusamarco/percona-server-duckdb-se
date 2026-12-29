@@ -83,7 +83,7 @@ operation.
 
 ## Testing
 
-The MTR suite (`storage/duckdb/mysql-test/duckdb`, 103 tests) covers the
+The MTR suite (`storage/duckdb/mysql-test/duckdb`, 108 tests) covers the
 features, replication from a source to a replica included (the `*_rpl`
 tests). Restarts with special options, semi-synchronous replication and
 performance are tested by hand.

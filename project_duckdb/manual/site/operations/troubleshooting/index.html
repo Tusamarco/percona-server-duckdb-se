@@ -2793,6 +2793,14 @@ columns are described in
 <td>The columns that have a hidden weight column (non-binary collations, see <a href="../../using/tables/#collations">Collations</a>). NULL if none, or if the copy was loaded before weight columns existed.</td>
 </tr>
 <tr>
+<td><code>CLUSTER_BY</code></td>
+<td>The column the rows were sorted by at the load (<code>cluster_by</code>, see <a href="../../using/tables/#cluster-by">Row order</a>). NULL: primary key order.</td>
+</tr>
+<tr>
+<td><code>CLUSTER_RUNS</code></td>
+<td>Sorted runs the load wrote (1: fully sorted). NULL when not clustered.</td>
+</tr>
+<tr>
 <td><code>LOAD_BINLOG_FILE</code>, <code>LOAD_BINLOG_POSITION</code>, <code>LOAD_GTID_SET</code></td>
 <td>The binary log position and GTID set at load time: the applier skips what the load already contains.</td>
 </tr>

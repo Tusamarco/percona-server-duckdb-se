@@ -122,7 +122,12 @@ SET SESSION use_secondary_engine = OFF;
 SELECT COUNT(STR_TO_DATE(s, f)) AS parsed FROM sd;
 SELECT @@warning_count AS innodb_warnings;
 SET SESSION use_secondary_engine = FORCED;
+# The warnings come in the order DuckDB reads the rows, which follows the
+# copy's layout (DWL#24 24c): we compare their count here, their texts
+# row by row below.
+--disable_warnings
 SELECT COUNT(STR_TO_DATE(s, f)) AS parsed FROM sd;
+--enable_warnings
 SELECT @@warning_count AS duckdb_warnings;
 let $i= 6;
 while ($i <= 17)

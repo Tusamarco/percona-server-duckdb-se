@@ -1,0 +1,140 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#24 24b: SECONDARY_ENGINE_ATTRIBUTE '{"cluster_by": "<column>"}' sorts
+# the live rows of the copy by that column, then the primary key, at every
+# load and rebuild; archived rows follow as a second sorted run. We check
+# the physical order through duckdb_export (CSV, written in scan order),
+# the column INFORMATION_SCHEMA.DUCKDB_TABLES.CLUSTER_BY, the refusals of an
+# explicit load, column changes in place (rename follows, drop clears),
+# a rebuild after DDL, and that the copy stays identical to InnoDB.
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: '.*cluster_by: the table has no column");
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+
+--echo # Sorted by a DATE column (named in another case), NULLs last
+CREATE TABLE c (id INT PRIMARY KEY, d DATE, v INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "D"}';
+INSERT INTO c VALUES (1, '2026-03-01', 10), (2, NULL, 20), (3, '2026-01-01', 30),
+  (4, '2026-02-01', 40), (5, '2026-01-01', 50);
+ALTER TABLE c SECONDARY_LOAD;
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+SELECT duckdb_export('{"dir": "c1", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+--cat_file $fdir/c1/test.c.csv
+SELECT duckdb_check_copy('c') LIKE '%identical%' AS identical;
+
+--echo # Rows the applier writes are appended; a reload sorts them again
+INSERT INTO c VALUES (6, '2025-12-31', 60);
+--source ../include/wait_applier.inc
+ALTER TABLE c SECONDARY_UNLOAD;
+ALTER TABLE c SECONDARY_LOAD;
+SELECT duckdb_export('{"dir": "c2", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+--cat_file $fdir/c2/test.c.csv
+
+--echo # Column changes in place: a rename follows, the attribute is fixed
+ALTER TABLE c RENAME COLUMN d TO d2;
+--source ../include/wait_applier.inc
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+ALTER TABLE c SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "d2"}';
+--source ../include/wait_applier.inc
+
+--echo # A rebuild after DDL (new primary key) sorts the copy again
+INSERT INTO c VALUES (7, '2025-06-01', 70);
+ALTER TABLE c DROP PRIMARY KEY, ADD PRIMARY KEY (id, v);
+--source ../include/wait_applier.inc
+--let $wait_condition= SELECT COUNT(*) = 1 FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c' AND STATE = 'LOADED' AND PRIMARY_KEY = 'id, v'
+--source include/wait_condition.inc
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+SELECT duckdb_export('{"dir": "c3", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+--cat_file $fdir/c3/test.c.csv
+SELECT duckdb_check_copy('c') LIKE '%identical%' AS identical;
+
+--echo # Dropping the column clears it; a later rebuild loads in key order
+ALTER TABLE c DROP COLUMN d2;
+--source ../include/wait_applier.inc
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+ALTER TABLE c DROP PRIMARY KEY, ADD PRIMARY KEY (id);
+--source ../include/wait_applier.inc
+--let $wait_condition= SELECT COUNT(*) = 1 FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c' AND STATE = 'LOADED' AND PRIMARY_KEY = 'id'
+--source include/wait_condition.inc
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+SELECT duckdb_check_copy('c') LIKE '%identical%' AS identical;
+--echo # the same table loaded explicitly is refused
+ALTER TABLE c SECONDARY_UNLOAD;
+--error ER_SECONDARY_ENGINE_PLUGIN
+ALTER TABLE c SECONDARY_LOAD;
+
+--echo # A collation compared by weights: sorted by the weight column
+CREATE TABLE w (id INT PRIMARY KEY, s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci)
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "s"}';
+INSERT INTO w VALUES (1, 'b'), (2, 'A'), (3, 'C'), (4, 'a'), (5, 'é'), (6, 'E');
+ALTER TABLE w SECONDARY_LOAD;
+SELECT TABLE_NAME, WEIGHT_COLUMNS, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'w';
+SELECT duckdb_export('{"dir": "w1", "tables": ["test.w"], "format": "csv"}') IS NOT NULL AS exported;
+--cat_file $fdir/w1/test.w.csv
+SELECT COUNT(*) FROM w WHERE s = 'a';
+
+--echo # Refused at an explicit load
+CREATE TABLE r (id INT PRIMARY KEY, j JSON, g GEOMETRY) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "nope"}';
+--error ER_SECONDARY_ENGINE_PLUGIN
+ALTER TABLE r SECONDARY_LOAD;
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "j"}';
+--error ER_SECONDARY_ENGINE_PLUGIN
+ALTER TABLE r SECONDARY_LOAD;
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "g"}';
+--error ER_SECONDARY_ENGINE_PLUGIN
+ALTER TABLE r SECONDARY_LOAD;
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": 1}';
+--error ER_SECONDARY_ENGINE_PLUGIN
+ALTER TABLE r SECONDARY_LOAD;
+ALTER TABLE r SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": ""}';
+--error ER_SECONDARY_ENGINE_PLUGIN
+ALTER TABLE r SECONDARY_LOAD;
+
+--echo # History copy: live rows sorted, archived rows a second sorted run
+CREATE TABLE h (id INT PRIMARY KEY, k INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "cluster_by": "k"}';
+INSERT INTO h VALUES (1, 50), (2, 40), (3, 30), (4, 20), (5, 10), (6, 45), (7, 35);
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (2, 4, 6);
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO h VALUES (8, 5);
+--source ../include/wait_applier.inc
+--echo # a resync: live rows from InnoDB, archived rows copied sorted
+--disable_warnings
+ALTER TABLE h SECONDARY_LOAD;
+--enable_warnings
+SELECT duckdb_export('{"dir": "h1", "tables": ["test.h"], "format": "csv", "scope": "full"}') IS NOT NULL AS exported;
+--replace_regex /,20[0-9-]+ [0-9:.]+\+00:00/,ARCHIVED_AT/
+--cat_file $fdir/h1/test.h.csv
+SELECT duckdb_check_copy('h') LIKE '%identical%' AS identical;
+let $full_query = SELECT COUNT(*) AS all_rows FROM h;
+--source ../include/full_scope.inc
+
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE c, w, r;
+DROP TABLE h;
+--source ../include/wait_applier.inc
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.h';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--force-rmdir $fdir

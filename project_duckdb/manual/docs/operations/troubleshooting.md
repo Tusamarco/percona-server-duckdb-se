@@ -31,6 +31,8 @@ columns are described in
 | `RETAIN_HISTORY` | `YES` for history tables. |
 | `PRIMARY_KEY` | The primary key columns, as `a, b`. NULL for copies loaded before the key was recorded (the applier fills it). |
 | `WEIGHT_COLUMNS` | The columns that have a hidden weight column (non-binary collations, see [Collations](../using/tables.md#collations)). NULL if none, or if the copy was loaded before weight columns existed. |
+| `CLUSTER_BY` | The column the rows were sorted by at the load (`cluster_by`, see [Row order](../using/tables.md#cluster-by)). NULL: primary key order. |
+| `CLUSTER_RUNS` | Sorted runs the load wrote (1: fully sorted). NULL when not clustered. |
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | The binary log position and GTID set at load time: the applier skips what the load already contains. |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | While `REFRESHING`: rows copied so far and InnoDB's estimate of the total. NULL otherwise. |
 | `HISTORY_UNDO_DAYS` | The table's `history_undo_days` (0: no undo; capped at the global maximum). |

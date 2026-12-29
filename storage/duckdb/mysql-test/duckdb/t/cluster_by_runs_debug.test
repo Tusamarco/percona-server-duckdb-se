@@ -1,0 +1,97 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#24 24b, debug build: a clustered copy is sorted in runs (at most a
+# quarter of duckdb_memory_limit each, one DuckDB transaction each, so the
+# temporary directory never holds the table). The debug point
+# duckdb_load_small_runs makes a run one vector (2048 rows), so a small
+# table has several. We check, through duckdb_export CSV (scan order), that
+# every run is sorted and that the count of runs is CLUSTER_RUNS: live rows
+# (5000: 3 runs), then a history resync with archived rows copied in runs
+# over rowid ranges of the old copy; every copy equal to InnoDB.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+--let $fdir= $MYSQLTEST_VARDIR/tmp/duckdb_files
+--mkdir $fdir
+SET SESSION cte_max_recursion_depth = 10000;
+SET SESSION debug = '+d,duckdb_load_small_runs';
+
+CREATE TABLE r (id INT PRIMARY KEY, k INT) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "cluster_by": "k"}';
+INSERT INTO r WITH RECURSIVE s(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM s WHERE n < 4999)
+  SELECT n, (n * 7919) % 5003 FROM s;
+ALTER TABLE r SECONDARY_LOAD;
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'r';
+SELECT duckdb_export('{"dir": "r1", "tables": ["test.r"], "format": "csv"}') IS NOT NULL AS exported;
+
+--echo # runs in the export: a new run starts where k goes down
+--let CSV= $fdir/r1/test.r.csv
+--perl
+open(my $f, '<', $ENV{CSV}) or die "cannot open $ENV{CSV}";
+<$f>;
+my ($runs, $prev, $rows) = (0, undef, 0);
+while (<$f>) {
+  chomp; my ($id, $k) = split /,/;
+  $runs++ if !defined $prev || $k < $prev;
+  $prev = $k; $rows++;
+}
+close $f;
+print "rows $rows, sorted runs $runs\n";
+EOF
+SELECT duckdb_check_copy('r') LIKE '%identical%' AS identical;
+
+--echo # Purges, then a resync: archived rows copied in runs of the old copy
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM r WHERE id % 5 <> 0;
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+--disable_warnings
+ALTER TABLE r SECONDARY_LOAD;
+--enable_warnings
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'r';
+SELECT duckdb_export('{"dir": "r2", "tables": ["test.r"], "format": "csv", "scope": "full"}') IS NOT NULL AS exported;
+--let CSV= $fdir/r2/test.r.csv
+--perl
+open(my $f, '<', $ENV{CSV}) or die "cannot open $ENV{CSV}";
+<$f>;
+my ($runs, $prev, $rows, $live_after_archived, $seen_archived) = (0, undef, 0, 0, 0);
+while (<$f>) {
+  chomp; my ($id, $k, $at) = split /,/, $_, 3;
+  my $archived = defined $at && $at ne '';
+  $live_after_archived++ if !$archived && $seen_archived;
+  $seen_archived = 1 if $archived;
+  $runs++ if !defined $prev || $k < $prev;
+  $prev = $k; $rows++;
+}
+close $f;
+print "rows $rows, sorted runs $runs, live rows after archived rows $live_after_archived\n";
+EOF
+SELECT duckdb_check_copy('r') LIKE '%identical%' AS identical;
+SELECT COUNT(*) AS live FROM r;
+let $full_query = SELECT COUNT(*) AS all_rows FROM r;
+--source ../include/full_scope.inc
+
+SET SESSION debug = '-d,duckdb_load_small_runs';
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+DROP TABLE r;
+--source ../include/wait_applier.inc
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.r';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--force-rmdir $fdir

@@ -24,7 +24,7 @@ them. Since step 2 (2026-12-28) the file size, its used and free blocks,
 the size of each copy and the binary logs held for the applier are
 visible while the server runs.
 
-Measurements: the test plan `perf/DWL-13-space-test-plan.md` (tests A to
+Measurements: the test plan `tests_to_run/DWL-13-space-test-plan.md` (tests A to
 E, every step written out), run on Marco's bench; results go to
 `perf/results-<date>-dwl13-space.txt` and are summarized under Results
 below.

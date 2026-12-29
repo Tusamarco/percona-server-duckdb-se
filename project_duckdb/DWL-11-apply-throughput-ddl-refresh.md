@@ -593,7 +593,7 @@ change; the dashboard (`monitoring/make_dashboard.py`) has two new panels
 in "Binlog applier": the applier's busy time by part, and write / commit
 milliseconds per batch.
 
-Run procedure for thebeast (Marco): `perf/DWL-11-apply-test-plan.md`
+Run procedure for thebeast (Marco): `tests_to_run/DWL-11-apply-test-plan.md`
 (six runs: 64 and 512 threads, three batch sizes, one with purges; what
 to send back; how we read it).
 

@@ -25,4 +25,4 @@ MYSQL="$MYSQL" ./duckdb_offload_compare.sh offload_queries/duckdb_offload_6a_que
 EXPECT=refused MYSQL="$MYSQL" ./duckdb_offload_compare.sh offload_queries/duckdb_offload_6b_refusals.sql
 ```
 
-Results and expected counts are in `manual-test-plan.md` (sections 21 to 42).
+Results and expected counts are in `../tests_to_run/manual-test-plan.md` (sections 21 to 42).

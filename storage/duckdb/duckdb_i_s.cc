@@ -46,6 +46,8 @@ enum Column {
   RETAIN_HISTORY,
   PRIMARY_KEY,
   WEIGHT_COLUMNS,
+  CLUSTER_BY,
+  CLUSTER_RUNS,
   LOAD_BINLOG_FILE,
   LOAD_BINLOG_POSITION,
   LOAD_GTID_SET,
@@ -65,6 +67,13 @@ ST_FIELD_INFO fields[] = {
     {"PRIMARY_KEY", 2048, MYSQL_TYPE_STRING, 0, MY_I_S_MAYBE_NULL, nullptr, 0},
     {"WEIGHT_COLUMNS", 2048, MYSQL_TYPE_STRING, 0, MY_I_S_MAYBE_NULL, nullptr,
      0},
+    // DWL#24 24b: the column the live rows were sorted by at the load
+    // ("cluster_by"); NULL: primary key order.
+    {"CLUSTER_BY", NAME_CHAR_LEN, MYSQL_TYPE_STRING, 0, MY_I_S_MAYBE_NULL,
+     nullptr, 0},
+    // Sorted runs the load wrote (1: fully sorted); NULL when not clustered.
+    {"CLUSTER_RUNS", 21, MYSQL_TYPE_LONGLONG, 0,
+     MY_I_S_MAYBE_NULL | MY_I_S_UNSIGNED, nullptr, 0},
     {"LOAD_BINLOG_FILE", FN_REFLEN, MYSQL_TYPE_STRING, 0, MY_I_S_MAYBE_NULL,
      nullptr, 0},
     {"LOAD_BINLOG_POSITION", 21, MYSQL_TYPE_LONGLONG, 0,
@@ -165,6 +174,14 @@ int fill_rows(THD *thd, TABLE *table) {
     store(table, RETAIN_HISTORY, l.state.retain_history ? "YES" : "NO");
     store_or_null(table, PRIMARY_KEY, list_text(l.state.pk_columns));
     store_or_null(table, WEIGHT_COLUMNS, list_text(l.state.weight_columns));
+    store_or_null(table, CLUSTER_BY, l.state.cluster_by);
+    if (l.state.cluster_by.empty()) {
+      table->field[CLUSTER_RUNS]->set_null();
+    } else {
+      table->field[CLUSTER_RUNS]->set_notnull();
+      table->field[CLUSTER_RUNS]->store(
+          static_cast<longlong>(l.state.cluster_runs), true);
+    }
     if (l.state.load_position.empty()) {
       table->field[LOAD_BINLOG_FILE]->set_null();
       table->field[LOAD_BINLOG_POSITION]->set_null();

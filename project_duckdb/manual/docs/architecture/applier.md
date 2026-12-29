@@ -413,6 +413,13 @@ The committer writes a batch in one DuckDB transaction:
       `__archived_at IS NULL`);
     - the keys whose old row is archived get one `UPDATE` that sets
       `__archived_at`;
+    - both statements find their rows with a join on those keys. When the
+      leftmost column of the primary key is an integer and the batch has at
+      most 16 distinct values in it, they also filter on those values
+      (`IN (...)`), so DuckDB reads only the row groups that can hold
+      them: this helps when a batch touches a few tenants or warehouses
+      out of many (since 2026-12-28; the join still decides which rows
+      match);
     - the new rows (live rows, and rows inserted and purged in the batch)
       are appended with the DuckDB Appender, with their hidden weight and
       ENUM / SET index columns.

@@ -1169,6 +1169,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="SECONDARY_ENGINE_ATTRIBUTE">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cluster-by" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Row order (cluster_by)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -2559,6 +2576,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="SECONDARY_ENGINE_ATTRIBUTE">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cluster-by" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Row order (cluster_by)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -2854,9 +2888,62 @@ that unloading or discarding the copy needs an explicit confirmation
 <td>string <code>"db.table"</code> or <code>"table"</code></td>
 <td>At the next <code>SECONDARY_LOAD</code>, take over the stale history copy of another table (see <a href="../detach-reattach/#adopt-history-from">Detach and reattach</a>). Requires <code>retain_history</code>.</td>
 </tr>
+<tr>
+<td><code>cluster_by</code></td>
+<td>string, a column name</td>
+<td>Sort the copy's rows by this column at every load (see <a href="#cluster-by">Row order</a>).</td>
+</tr>
 </tbody>
 </table>
 <p>Any other key is an error at load time.</p>
+<h3 id="cluster-by">Row order (cluster_by)<a class="headerlink" href="#cluster-by" title="Permanent link">&para;</a></h3>
+<p>DuckDB keeps the minimum and maximum of every column for each group of
+about 122,880 rows, and a scan skips the groups a filter cannot match. A
+copy is written in primary key order, so a filter on another column (a
+date range, a customer) usually finds matching rows in every group and
+skips nothing. With <code>cluster_by</code> the load sorts the rows by that column,
+then by the primary key: the rows of a range sit in a few groups and
+DuckDB reads only those.</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">orders</span><span class="w"> </span><span class="p">(</span><span class="n">id</span><span class="w"> </span><span class="nb">BIGINT</span><span class="w"> </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="p">,</span><span class="w"> </span><span class="n">created</span><span class="w"> </span><span class="nb">DATE</span><span class="p">,</span><span class="w"> </span><span class="p">...)</span>
+<span class="w">  </span><span class="n">SECONDARY_ENGINE</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">duckdb</span>
+<span class="w">  </span><span class="n">SECONDARY_ENGINE_ATTRIBUTE</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'{"cluster_by": "created"}'</span><span class="p">;</span>
+</code></pre></div>
+<ul>
+<li>The order is made by the load: <code>SECONDARY_LOAD</code>, a reload, and the
+  rebuild of the copy after a DDL. Rows the applier writes later are
+  appended in commit order, so the order degrades with changes until the
+  next load.</li>
+<li>NULLs come last. A column whose collation DuckDB cannot compare is
+  sorted by its hidden weight column, which is the order MySQL uses.</li>
+<li>Large tables are sorted in runs. A run holds at most a quarter of
+  <a href="../../reference/variables/#duckdb_memory_limit"><code>duckdb_memory_limit</code></a>
+  (estimated from InnoDB's mean row length), so its sort never spills to
+  disk and the temporary directory never has to hold the table. A table
+  that fits in one run is fully sorted. With several runs, a filter on the
+  column reads about one row group (122,880 rows) per run instead of every
+  row group: for example 10 billion rows in runs of 10 million read about
+  1,000 of 81,000 row groups for a narrow range.
+  <a href="../../reference/information-schema/"><code>DUCKDB_TABLES.CLUSTER_RUNS</code></a> shows
+  the number of runs (1: fully sorted). A larger memory limit gives fewer,
+  longer runs.</li>
+<li>History copies: the live rows are sorted, and the archived rows follow,
+  sorted in runs of their own (by the value).</li>
+<li>An explicit <code>SECONDARY_LOAD</code> refuses a column that does not exist and
+  JSON, spatial and VECTOR columns. A rebuild after a DDL (for example the
+  column was dropped) never fails for this: it loads the copy in primary
+  key order and writes a warning to the error log.</li>
+<li>Renaming the column with a change made in place keeps the order and
+  <a href="../../reference/information-schema/"><code>DUCKDB_TABLES.CLUSTER_BY</code></a> shows
+  the new name; update the attribute too, or the next load refuses (or,
+  for a rebuild, loads in primary key order). Dropping the column clears
+  <code>CLUSTER_BY</code>.</li>
+<li>Changing only the attribute does not reload the copy: it applies at the
+  next load.</li>
+<li>The sort costs time at the load. Each run is staged in a temporary
+  table in memory and committed into the copy being built, so neither
+  <a href="../../reference/variables/#duckdb_tmp_path"><code>duckdb_tmp_path</code></a> nor the
+  lake file holds a second copy of the table.</li>
+</ul>
 
 
 
