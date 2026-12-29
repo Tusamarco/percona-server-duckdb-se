@@ -2563,6 +2563,16 @@ in the MySQL manual for how these tables work in general.</p>
 <td>Columns with a hidden weight column (non-binary collations; see <a href="../../architecture/collations/">Collations</a>). NULL if none, or for a copy loaded before weights existed.</td>
 </tr>
 <tr>
+<td><code>CLUSTER_BY</code></td>
+<td>VARCHAR(64), NULL</td>
+<td>The column the rows were sorted by at the load (<a href="../../using/tables/#cluster-by"><code>cluster_by</code></a>); follows a rename made in place. NULL: primary key order.</td>
+</tr>
+<tr>
+<td><code>CLUSTER_RUNS</code></td>
+<td>BIGINT UNSIGNED, NULL</td>
+<td>Sorted runs the load wrote (1: fully sorted; more for tables larger than a quarter of <code>duckdb_memory_limit</code>, and for archived rows). NULL when not clustered.</td>
+</tr>
+<tr>
 <td><code>LOAD_BINLOG_FILE</code></td>
 <td>VARCHAR(512), NULL</td>
 <td>Binary log file at load time.</td>
