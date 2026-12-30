@@ -1,0 +1,24 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+CREATE TABLE k (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb;
+INSERT INTO k VALUES (1, 'a'), (2, 'b'), (3, 'c');
+ALTER TABLE k SECONDARY_LOAD;
+SELECT duckdb_export('{"dir": "k", "tables": ["test.k"]}') AS result;
+result
+exported 1 table(s), 3 rows (parquet, scope LIVE) to k: manifest.json
+DELETE FROM k;
+# con1 sends a query to DuckDB: its position is now its last commit
+SET SESSION use_secondary_engine = FORCED;
+SELECT COUNT(*) FROM k;
+COUNT(*)
+0
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+# the import's chunks reach InnoDB; the applier holds them
+SELECT duckdb_import('{"dir": "k", "tables": ["test.k"]}') AS result;
+result
+test.k: 3 live rows inserted
+# con1's next DuckDB query waits for them (before the fix: 0 rows at once)
+SELECT COUNT(*) FROM k;
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+COUNT(*)
+3
+DROP TABLE k;

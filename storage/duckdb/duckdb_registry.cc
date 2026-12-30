@@ -69,6 +69,12 @@ const char *const *Registry::migration_sql() {
       // column_signature()).
       "ALTER TABLE lake.__mysql.tables ADD COLUMN IF NOT EXISTS "
       "column_defs VARCHAR",
+      // DWL#24 24b (2026-12-28): the column the live rows were sorted by at
+      // the load ("cluster_by"); NULL or empty: primary key order.
+      "ALTER TABLE lake.__mysql.tables ADD COLUMN IF NOT EXISTS "
+      "cluster_by VARCHAR",
+      "ALTER TABLE lake.__mysql.tables ADD COLUMN IF NOT EXISTS "
+      "cluster_runs UBIGINT",
       nullptr};
   return statements;
 }
@@ -79,7 +85,8 @@ bool Registry::reload(duckdb_connection con, std::string *err) {
                    "SELECT db, tbl, retain_history, state, load_gtid_set, "
                    "load_binlog_file, load_binlog_pos, pending_renames, "
                    "pk_columns, weight_columns, coalesce(undo_days, 0), "
-                   "pending_from FROM lake.__mysql.tables",
+                   "pending_from, coalesce(cluster_by, ''), "
+                   "coalesce(cluster_runs, 0) FROM lake.__mysql.tables",
                    &res) == DuckDBError) {
     const char *msg = duckdb_result_error(&res);
     *err = msg != nullptr ? msg : "cannot read lake.__mysql.tables";
@@ -118,6 +125,10 @@ bool Registry::reload(duckdb_connection con, std::string *err) {
     char *wc = duckdb_value_varchar(&res, 9, r);
     t.weight_columns = wc != nullptr ? wc : "";
     duckdb_free(wc);
+    char *cb = duckdb_value_varchar(&res, 12, r);
+    t.cluster_by = cb != nullptr ? cb : "";
+    duckdb_free(cb);
+    t.cluster_runs = duckdb_value_uint64(&res, 13, r);
     t.load_gtid_set = gtids != nullptr ? gtids : "";
     if (duckdb_value_is_null(&res, 5, r)) {
       t.load_position = BinlogPos();
@@ -157,7 +168,9 @@ void Registry::add(const std::string &db, const std::string &table,
                    bool retain_history, const std::string &load_gtid_set,
                    const BinlogPos &load_position,
                    const std::string &pk_columns,
-                   const std::string &weight_columns, unsigned undo_days) {
+                   const std::string &weight_columns, unsigned undo_days,
+                   const std::string &cluster_by,
+                   unsigned long long cluster_runs) {
   std::lock_guard<std::mutex> guard(m_mutex);
   LoadedTable &t = m_tables[Key(db, table)];
   t.present = true;
@@ -172,6 +185,8 @@ void Registry::add(const std::string &db, const std::string &table,
   t.pending_from.clear();
   t.pk_columns = pk_columns;
   t.weight_columns = weight_columns;
+  t.cluster_by = cluster_by;
+  t.cluster_runs = cluster_runs;
   t.load_gtid_set = load_gtid_set;
   t.load_position = load_position;
 }
@@ -192,6 +207,8 @@ bool Registry::snapshot(const std::string &db, const std::string &table,
   state->pending_from = t->pending_from;
   state->pk_columns = t->pk_columns;
   state->weight_columns = t->weight_columns;
+  state->cluster_by = t->cluster_by;
+  state->cluster_runs = t->cluster_runs;
   state->load_position = t->load_position;
   return true;
 }
@@ -216,6 +233,8 @@ std::vector<Registry::Listed> Registry::list() {
     l.state.pending_from = t.pending_from;
     l.state.pk_columns = t.pk_columns;
     l.state.weight_columns = t.weight_columns;
+    l.state.cluster_by = t.cluster_by;
+    l.state.cluster_runs = t.cluster_runs;
     l.state.load_position = t.load_position;
     l.load_gtid_set = t.load_gtid_set;
     out.push_back(std::move(l));
@@ -307,6 +326,8 @@ bool Registry::rename(const std::string &db, const std::string &table,
   to.pending_from = from->pending_from;
   to.pk_columns = from->pk_columns;
   to.weight_columns = from->weight_columns;
+  to.cluster_by = from->cluster_by;
+  to.cluster_runs = from->cluster_runs;
   to.load_gtid_set = from->load_gtid_set;
   to.load_position = from->load_position;
   from->present = false;
@@ -350,6 +371,21 @@ void Registry::set_weight_columns(const std::string &db,
   std::lock_guard<std::mutex> guard(m_mutex);
   if (LoadedTable *t = live(Key(db, table)); t != nullptr)
     t->weight_columns = weight_columns;
+}
+
+void Registry::set_cluster_by(const std::string &db, const std::string &table,
+                              const std::string &cluster_by) {
+  std::lock_guard<std::mutex> guard(m_mutex);
+  if (LoadedTable *t = live(Key(db, table)); t != nullptr) {
+    t->cluster_by = cluster_by;
+    if (cluster_by.empty()) t->cluster_runs = 0;
+  }
+}
+
+void Registry::set_cluster_runs(const std::string &db, const std::string &table,
+                                unsigned long long runs) {
+  std::lock_guard<std::mutex> guard(m_mutex);
+  if (LoadedTable *t = live(Key(db, table)); t != nullptr) t->cluster_runs = runs;
 }
 
 void Registry::remove(const std::string &db, const std::string &table) {

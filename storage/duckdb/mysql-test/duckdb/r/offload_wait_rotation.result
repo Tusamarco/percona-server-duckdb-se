@@ -1,0 +1,23 @@
+CREATE TABLE t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 10), (2, 20);
+ALTER TABLE t SECONDARY_LOAD;
+INSERT INTO t VALUES (3, 30);
+# A rotation, nothing committed since
+FLUSH BINARY LOGS;
+FLUSH BINARY LOGS;
+# A new session's first query: no wait timeout, the answer from DuckDB
+SET SESSION duckdb_offload_wait_timeout_ms = 3000;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+COUNT(*)	SUM(v)
+3	60
+new_timeouts
+0
+# A commit after the rotation is still waited for
+INSERT INTO t VALUES (4, 40);
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+COUNT(*)	SUM(v)
+4	100
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+COUNT(*)	SUM(v)
+4	100
+DROP TABLE t;

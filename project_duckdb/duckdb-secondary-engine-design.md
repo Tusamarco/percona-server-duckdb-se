@@ -2,7 +2,7 @@
 
 **Design and Implementation Plan**
 
-Status: v0.7, 2026-12-26: the POC and the beta worklogs DWL#9 (SQL coverage), DWL#10 (crash safety), DWL#11 (apply throughput), DWL#12 (resource governance) and DWL#14 (backup, restore and provisioning, Beta steps) are implemented, and the design below describes the code of the `duckdb-beta` branch (decisions taken during development are marked with their date). Owner: Marco. Target: Percona Server for MySQL; built on Percona Server 9.7.4-4 since 2026-12-12 (the POC on 9.7.2-2; final target release still open, see Open questions). Step by step status: `worklog-index.md`; user guides: the reference manual (https://tusamarco.github.io/percona-server-duckdb-se/, source in `manual/`) and `TUTORIAL.md`.
+Status: v0.7, 2026-12-26: the POC and the beta worklogs DWL#9 (SQL coverage), DWL#10 (crash safety), DWL#11 (apply throughput), DWL#12 (resource governance) and DWL#14 (backup, restore and provisioning, Beta steps) are implemented, and the design below describes the code of the `duckdb-beta` branch (decisions taken during development are marked with their date). Owner: Marco. Target: Percona Server for MySQL; built on Percona Server 9.7.4-4 since 2026-12-12 (the POC on 9.7.2-2); target release 9.7, Percona Server and upstream MySQL, with the 8.4 port as the last step of GA (decided 2026-12-28, DWL#16). Step by step status: `worklog-index.md`; user guides: the reference manual (https://tusamarco.github.io/percona-server-duckdb-se/, source in `manual/`) and `TUTORIAL.md`.
 
 Changes from v0.6 (2026-12-17 to 2026-12-26):
 
@@ -10,7 +10,8 @@ Changes from v0.6 (2026-12-17 to 2026-12-26):
 - Backup, restore and provisioning (DWL#14, merged 2026-12-26 as 130cfeb7d33): `duckdb_backup_begin` / `duckdb_backup_end` around XtraBackup, quiesced (14a) and online with the binary log segment (14b); point-in-time recovery with `mysqlbinlog` (14c); a new replica with CLONE as a procedure around the two functions (14d); `duckdb_history_restore` of one table's history from a backup, local or replicated, with undo (14f, `duckdb_restore_path`); `duckdb_export`, `duckdb_history_import` and `duckdb_import` of batches of Parquet, CSV or JSON files (14g, `duckdb_files_path`). Section Durability of the history.
 - `duckdb_offload_ungrouped_columns` (REFUSE | ANY_VALUE, 2026-12-26): columns neither grouped nor aggregated without `ONLY_FULL_GROUP_BY`, offloaded on request (SQL coverage tracker).
 - Bug fixes: the applier refuses a binary log the copies do not follow (2026-12-23, MTR `applier_foreign_binlog`); the reader starts only once the server is operating, so `gtid_executed` is complete after a crash (2026-12-26); a KILL during a loadable function's DuckDB task reports `interrupted` (2026-12-25).
-- MTR suite: 102 tests; unit tests: 54; 40 variables; 79 status variables; four plugins in the library.
+- Data layout (DWL#24, merged 2026-12-29 as b4eab97c00c): the applier adds the leftmost primary key column's values as an IN list to its key joins (24a); the table attribute `cluster_by` stores a copy sorted by one column, in sorted runs of at most a quarter of `duckdb_memory_limit` (24b, `DUCKDB_TABLES.CLUSTER_BY` / `CLUSTER_RUNS`); the offload tests also run on clustered copies (24c). Section Initial load.
+- MTR suite: 114 tests (119 runs with the clustered combinations); unit tests: 54; 42 variables; 85 status variables; four plugins in the library.
 
 Changes from v0.5 (2026-11-27 to 2026-12-17):
 
@@ -152,7 +153,7 @@ The library `ha_duckdb.so` contains four plugins:
 - `DUCKDB_TABLES`: an INFORMATION_SCHEMA plugin, `INFORMATION_SCHEMA.DUCKDB_TABLES`, one row per copy in the lake (state, including `REFRESHING` with its progress, history flag, primary key, weight columns, load position, and since DWL#11 11f `APPLY_LAG_SECONDS` and `APPLIED_ROWS`).
 - `DUCKDB_HISTORY_REQUESTS`: an INFORMATION_SCHEMA plugin, `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`, the history maintenance requests applied on this server (DWL#8).
 
-The library also registers loadable functions when it is loaded: `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, `duckdb_history_undo`, `duckdb_history_undo_purge` (DWL#8), `duckdb_check_copy` (DWL#10), `duckdb_backup_begin` and `duckdb_backup_end` (DWL#14 14a, 14b), `duckdb_history_restore` (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import` (14g).
+The library also registers loadable functions when it is loaded: `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, `duckdb_history_undo`, `duckdb_history_undo_purge` (DWL#8), `duckdb_check_copy` (DWL#10), `duckdb_backup_begin` and `duckdb_backup_end` (DWL#14 14a, 14b), `duckdb_history_restore` (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import` (14g), `duckdb_rewrite_copy` and `duckdb_compact_lake` (DWL#13 step 4).
 
 ## Paths through the code
 
@@ -624,6 +625,7 @@ We start from a copy of storage/secondary_engine_mock into `storage/duckdb/`. We
 - `NOT SECONDARY` columns are honored through the table read set.
 - The load records the binlog position and GTID set it represents; the applier skips events for that table up to that point.
 - For a retain_history table that already has a copy, SECONDARY_LOAD never discards it: it reattaches a stale copy, resyncs a current one (live rows replaced from InnoDB, archived rows kept) or adopts another table's stale copy (`adopt_history_from`), after a strict structure check (DWL#3 step 3b).
+- Row order (DWL#24 24b, 2026-12-28): with the attribute `"cluster_by": "<column>"` the load sorts by the column (its weight column for collations compared by weights), then the primary key, NULLs last, in runs of at most a quarter of `duckdb_memory_limit` (whole row groups), so no sort spills and the temporary directory never holds the table (Marco: terabyte tables must not fill the volume). Each live run is appended to a temporary table, written sorted to the build table and committed: DuckDB keeps a temporary table dropped inside a transaction until the commit, so T1 of a clustered load is one transaction per run (the build table is private until T2, and a leftover is dropped when the lake opens). Archived rows copied in T2 follow, sorted in runs over rowid ranges of the old copy. `DUCKDB_TABLES.CLUSTER_RUNS` counts the runs. Every load sorts: SECONDARY_LOAD, reload, resync, the rebuild after DDL. The registry keeps the column (`cluster_by`, shown in `DUCKDB_TABLES.CLUSTER_BY`); a rename in place follows, a drop clears it. An explicit load refuses a missing, JSON, spatial or VECTOR column; a rebuild after DDL loads in key order with a warning instead.
 
 ### Change propagation: binlog reader in the plugin
 
@@ -794,7 +796,7 @@ clustered delete). Phase 4 done 2026-11-29: the replicated mode.
 - DDL on a loaded table: renamed, changed in place or rebuilt on the refresh worker without stopping the other tables (Change propagation); history copies keep their archived rows (Durability of the history).
 - Observability (implemented): 79 status variables (applier state and position, applied position and GTID, batches, changes, pieces, purges and archived rows, DDL in place / refreshes / renames / failures, the refresh queue, the batch scale and largest batch, the time split read / write / commit / refresh and the wait for the committer, offloaded and refused queries with the last reason, guard counters, executor pool, DuckDB memory, spill and WAL size, a backup begun and not ended), `INFORMATION_SCHEMA.DUCKDB_TABLES` (state, refresh progress, lag and rows applied per table) and `DUCKDB_HISTORY_REQUESTS`; Performance Schema stages with progress; the optimizer trace and EXPLAIN notes for offload; a PMM / Grafana dashboard with custom queries (`monitoring/`). Still to do (DWL#20): refusal reasons aggregated (not only the last), lake size on disk.
 - Consistency and crashes: `duckdb_check_copy()` after any incident (Durability of the history); a restart needs nothing (the applier resumes from its position, an interrupted load leaves no copy, an interrupted refresh runs again).
-- Testing (implemented): MTR suite `duckdb` (102 tests on 2026-12-26, some with a source and a replica: plugin, startup and repository checks, load, applier, DDL in place and refresh worker, history and history requests, backup and restore, history restore, export and import, guard, super_read_only, foreign keys, transactions, crash points, binlog safety and gaps, apply overlap and lag, DECIMAL overflow, collations, window functions, ROLLUP / CUBE, functions, time zones, INFORMATION_SCHEMA, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (54, `duckdb_apply-t`); manual tests for restarts, replicas, semi-sync and performance (`manual-test-plan.md`); `crash_loop.sh` for kill -9 under load.
+- Testing (implemented): MTR suite `duckdb` (114 tests on 2026-12-30, some with a source and a replica: plugin, startup and repository checks, load, applier, DDL in place and refresh worker, history and history requests, backup and restore, history restore, export and import, guard, super_read_only, foreign keys, transactions, crash points, binlog safety and gaps, apply overlap and lag, DECIMAL overflow, collations, window functions, ROLLUP / CUBE, functions, time zones, INFORMATION_SCHEMA, offload rules, the offload query and refusal lists, types); every query runs with use_secondary_engine OFF and FORCED and results are compared; unit tests (54, `duckdb_apply-t`); manual tests for restarts, replicas, semi-sync and performance (`tests_to_run/manual-test-plan.md`); `crash_loop.sh` for kill -9 under load.
 
 ## Build and source integration
 
@@ -1077,10 +1079,10 @@ here is a summary of `worklog-index.md`, which wins.
 | Crash safety and consistency check | DWL#10 | done, merged 2026-12-13 (`crash_*` tests, `duckdb_check_copy()`, `crash_loop.sh`); hours of the crash loop on a release build still to run |
 | Apply throughput and refresh after DDL | DWL#11 | done, merged 2026-12-17 (committer thread, growing batches, refresh worker, DDL in place, lag per table); lag targets left to the beta users' workloads |
 | Resource governance | DWL#12 | done 2026-12-21 (merged into `duckdb-beta`): design 2026-12-17; lanes for short and heavy queries done 2026-12-18; out of memory (queries refused with a reason, applier retries) done 2026-12-19; memory gate measured and parked (DWL#26); `duckdb_checkpoint_threshold` (default 256 MiB, measured) and `duckdb_wal_bytes` done 2026-12-19, a checkpoint thread measured and parked (DWL#26); batch byte cap `duckdb_apply_batch_max_bytes` (default 1 GiB, measured) and the retry of large transactions out of memory done 2026-12-20; CPUs available from the CPU affinity and the cgroup CPU quota done 2026-12-20; full suite 91 of 91 and library check (DuckDB v2.0.1, the latest) 2026-12-21 |
-| Storage space | DWL#13 | planned (Beta); measurements running on Marco's bench (`perf/DWL-13-space-test-plan.md`) |
+| Storage space | DWL#13 | in progress (Beta): test A (2026-12-22 to 12-25, 3 days of updates and plain deletes) kept the file at the same size, blocks reused, 40.5% of it free at the end; test B (2026-12-27): unload and reload reuse free blocks (`perf/results-2026-12-25-dwl13-space.txt`); tests C-E (history, compaction) next |
 | Backup, restore, provisioning; Parquet import and export | DWL#14 | Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): quiesced and online backup with XtraBackup, point-in-time recovery, CLONE procedure, restore of one table's history, export, history import, live import; 14e waits for the XtraBackup team, 14h (mydumper) on hold, manual test 53 step 15 (sysbench) not run; `gtid_set` in the export manifest done 2026-12-26 (branch `duckdb-beta-dwl14X`): a server provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1` (MTR `export`, `export_gtid_debug`, hand test 58g) |
 | CI and quality gates | DWL#15 | planned (GA; moved from Beta 2026-12-24) |
-| Target release | DWL#16 | planned (decision for the Beta) |
+| Target release | DWL#16 | in progress: upstream MySQL 9.7.4 built and tested, SET_VAR difference handled (2026-12-27); 9.7 is the target, the 8.4 port is the last step of GA (decided 2026-12-28) |
 | History retention completion | DWL#17 | planned (GA) |
 | Table and type coverage | DWL#18 | planned (GA) |
 | Security, encryption | DWL#19 | planned (GA) |
@@ -1123,7 +1125,7 @@ Decided during development (kept for the record):
 Open:
 
 - How to expose the separate history name (orders_history) without core changes, if at all.
-- Which release we target in the end: 9.7 (current base, 9.7.4-4) or 8.4 LTS (DWL#16), where the external executor hook, `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`, the SQL-layer foreign keys and the secondary-only statement mechanism must be confirmed.
+- Which release we target in the end: decided 2026-12-28, 9.7 (Percona Server and upstream MySQL); the 8.4 port is the last step of GA (DWL#16 16c: the interfaces are there, the query generator and the temporal conversion need a compatibility layer, 8.4 has no SQL-layer foreign keys).
 - How to handle tables without a primary key (excluded for now).
 - DuckDB database encryption of the lake file (WAL, spill files, key rotation) and the crypto library before implementing encryption.
 - Packaging: separate package or part of the server packages (everything in one tarball either way).
@@ -1286,7 +1288,8 @@ reference instance; the SQL coverage tracker is updated).
    offloads nothing), load the copies, power run with InnoDB and with the
    plugin, identical results, timings in `perf/`.
 5. **Target release decision: 9.7 or 8.4 LTS**, before more code depends
-   on 9.7 interfaces. For 8.4, confirm the external executor hook,
+   on 9.7 interfaces. Decided 2026-12-28: 9.7 (Percona Server and MySQL),
+   the 8.4 port as the last step of GA (DWL#16 16c). For 8.4, confirm the external executor hook,
    `HTON_SECONDARY_ENGINE_SUPPORTS_DDL`, the SQL-layer foreign keys (and
    that cascades are binlogged) and the secondary-only statement mechanism
    used by the guard.
@@ -1537,7 +1540,7 @@ Must-have before any customer use:
 |---|---|---|---|
 | Crash safety | Kill mysqld at every applier stage (mid batch, mid DuckDB commit, during a refresh after DDL, during SECONDARY_LOAD); compare the copy with InnoDB row by row after restart | The copy must never silently diverge | missing (DWL#10) |
 | Consistency check | An operator command (checksum per table or per range, InnoDB vs DuckDB, at the applied position) | Proof for operators and support; detects divergence after incidents | missing (DWL#10) |
-| Disk space | Lake file size under continuous updates and after dropped copies (since 2026-11-25 native storage: DuckDB reuses freed space at checkpoints, the file does not shrink; DuckLake snapshot expiry and compaction no longer apply) | A lake that keeps growing is the risk most likely to hit a user within weeks | to measure (DWL#13) |
+| Disk space | Lake file size under continuous updates and after dropped copies (since 2026-11-25 native storage: DuckDB reuses freed space at checkpoints, the file does not shrink; DuckLake snapshot expiry and compaction no longer apply) | A lake that keeps growing is the risk most likely to hit a user within weeks | measuring (DWL#13): under updates and plain deletes the file stays the same size once the data is level (test A, 2026-12-25), 40.5% free at the end; an unload and a load reuse free blocks (test B, 2026-12-27); after a large history delete and compaction: tests C-E |
 | Apply lag under write load | Sustained OLTP load (sysbench or HammerDB TPROC-C) next to the analytics; batch tuning; decide on the deferred parallel prepare workers | Freshness target and capacity planning | missing (DWL#11) |
 | Resource governance | Memory and thread limit per offloaded query, a cap on concurrent offloaded queries, DuckDB out-of-memory becomes an error or an InnoDB fallback, never a crash | DuckDB runs inside mysqld: a runaway query affects OLTP | partial (`duckdb_memory_limit`, `duckdb_threads`, `duckdb_max_concurrent_queries` with lanes for short and heavy queries, out of memory: reason `out_of_memory` and InnoDB fallback, applier retries (MTR `query_out_of_memory`), `duckdb_tmp_path`, KILL, `max_execution_time`); per-query memory limit impossible in DuckDB; a memory gate was measured and parked (DWL#26) |
 | Backup and restore | XtraBackup integration, or a documented procedure that keeps the lake, its applied position and the InnoDB backup consistent | For history tables the lake is the only copy of purged rows | partial: online backup with XtraBackup and the binary log segment, restore replayed to InnoDB's point (DWL#14 14a, 14b, MTR `backup_restore`, `backup_restore_debug`); CLONE with the same functions and the copy moved by hand (14d); point-in-time recovery with mysqlbinlog (14c); logical backup of history tables missing (14h, proposal to the mydumper maintainers) |

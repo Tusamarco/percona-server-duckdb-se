@@ -205,7 +205,7 @@ Headers: `duckdb.h`, `duckdb_static_extension.h`.
 
 ## Test Plan
 
-Manual commands: `manual-test-plan.md`, section 1.
+Manual commands: `tests_to_run/manual-test-plan.md`, section 1.
 
 1. Configure and build the server from a clean build directory with GCC; the
    plugin target builds DuckDB, DuckLake and CRoaring first.

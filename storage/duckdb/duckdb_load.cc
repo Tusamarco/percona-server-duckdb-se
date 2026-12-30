@@ -56,6 +56,7 @@
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_history_requests.h"
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_offload.h"  // memory_limit_bytes
 #include "storage/duckdb/duckdb_session.h"  // is_internal_session
 #include "storage/duckdb/duckdb_progress.h"
 #include "storage/duckdb/duckdb_registry.h"
@@ -137,13 +138,15 @@ bool check_binlog_settings(THD *thd, bool retain_history, std::string *err) {
 
 // SECONDARY_ENGINE_ATTRIBUTE: a JSON object with retain_history (boolean),
 // adopt_history_from ("db.table" or "table", DWL#3 step 3b) and
-// history_undo_days (a positive integer, DWL#8 undo).
+// history_undo_days (a positive integer, DWL#8 undo) and cluster_by (a
+// column name, DWL#24 24b).
 bool parse_attributes(const TABLE_SHARE &share, bool *retain_history,
                       std::string *adopt_from, unsigned *undo_days,
-                      std::string *err) {
+                      std::string *cluster_by, std::string *err) {
   *retain_history = false;
   adopt_from->clear();
   *undo_days = 0;
+  cluster_by->clear();
   const LEX_CSTRING &attr = share.secondary_engine_attribute;
   if (attr.length == 0) return false;
   rapidjson::Document doc;
@@ -162,6 +165,9 @@ bool parse_attributes(const TABLE_SHARE &share, bool *retain_history,
     } else if (key == "history_undo_days" && it->value.IsUint() &&
                it->value.GetUint() > 0) {
       *undo_days = it->value.GetUint();
+    } else if (key == "cluster_by" && it->value.IsString() &&
+               it->value.GetStringLength() > 0) {
+      *cluster_by = it->value.GetString();
     } else {
       *err = "unknown or invalid SECONDARY_ENGINE_ATTRIBUTE key '" + key + "'";
       return true;
@@ -240,6 +246,8 @@ bool mysql_table_exists(THD *thd, const std::string &db,
 // Suffix of the table a load builds before its swap (T1); a leftover one
 // (crash between T1 and T2) is dropped when the lake opens.
 constexpr const char *kBuildSuffix = "__duckdb_build";
+// DWL#13 step 4: the table duckdb_rewrite_copy() builds.
+constexpr const char *kRewriteSuffix = "__duckdb_rewrite";
 
 // Refresh requests from the binlog reader (DWL#4 step 4d).
 std::mutex g_refresh_mutex;
@@ -366,7 +374,11 @@ std::string cascading_foreign_key(const TABLE_SHARE &share) {
 // renames), converted with CAST to the new types; columns new to the table
 // are NULL in archived rows (they did not exist then). A value that cannot be
 // converted is an error: the refresh fails and nothing changes. The old copy
-// may be in another schema (adopt_history_from).
+// may be in another schema (adopt_history_from). order_by: an ORDER BY clause
+// over the select list, for a clustered copy (DWL#24 24b), or "". A
+// clustered copy is sorted in runs of run_rows rows of the old copy (rowid
+// ranges), so no sort needs more than a run of memory; *runs: the runs that
+// had archived rows.
 bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
                         const std::string &old_table, const std::string &db,
                         const std::string &new_table,
@@ -374,7 +386,10 @@ bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
                             &new_columns,
                         const ColumnRenames &renames, size_t weight_columns,
                         const std::vector<Field *> &indexed,
+                        const std::string &order_by,
+                        unsigned long long run_rows, unsigned long long *runs,
                         std::string *err) {
+  if (runs != nullptr) *runs = 0;
   std::set<std::string> old_columns;
   if (lake_columns(c, old_db, old_table, &old_columns, err)) return true;
   std::string select;
@@ -411,11 +426,32 @@ bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
       return true;
     select += ", " + idx;
   }
-  return run_sql(c,
-                 "INSERT INTO " + lake_table(db, new_table) + " SELECT " +
-                     select + " FROM " + lake_table(old_db, old_table) +
-                     " AS t WHERE t.\"__archived_at\" IS NOT NULL",
-                 err);
+  const std::string insert = "INSERT INTO " + lake_table(db, new_table) +
+                             " SELECT " + select + " FROM " +
+                             lake_table(old_db, old_table) +
+                             " AS t WHERE t.\"__archived_at\" IS NOT NULL";
+  if (order_by.empty() || run_rows == 0) return run_sql(c, insert, err);
+  std::string max_rowid, count;
+  const std::string run = "(t.rowid // " + std::to_string(run_rows) + ")";
+  if (query_value_sql(c,
+                      "SELECT max(rowid) FROM " +
+                          lake_table(old_db, old_table),
+                      &max_rowid, err) ||
+      query_value_sql(c,
+                      "SELECT count(DISTINCT " + run + ") FROM " +
+                          lake_table(old_db, old_table) +
+                          " AS t WHERE t.\"__archived_at\" IS NOT NULL",
+                      &count, err))
+    return true;
+  if (runs != nullptr && !count.empty()) *runs = std::stoull(count);
+  if (max_rowid.empty()) return false;  // the old copy is empty
+  const unsigned long long last = std::stoull(max_rowid) / run_rows;
+  for (unsigned long long r = 0; r <= last; r++)
+    if (run_sql(c,
+                insert + " AND " + run + " = " + std::to_string(r) + order_by,
+                err))
+      return true;
+  return false;
 }
 
 // The weight columns of the archived rows (DWL#6 step A1), from their values:
@@ -788,9 +824,12 @@ void append_innodb_rows(THD *thd, const TABLE &table,
                         const std::vector<Field *> &indexed,
                         bool retain_history,
                         std::vector<duckdb_logical_type> &types,
-                        Lake::Connection &con, duckdb_appender app,
+                        Lake::Connection &con, duckdb_appender &app,
                         const std::function<void(unsigned long long)> &on_rows,
-                        unsigned long long *rows_out, std::string *err_out) {
+                        unsigned long long *rows_out, std::string *err_out,
+                        unsigned long long run_rows = 0,
+                        const std::function<bool(std::string *)> &end_run =
+                            nullptr) {
   std::string err;
   duckdb_data_chunk chunk =
       duckdb_create_data_chunk(types.data(), types.size());
@@ -815,6 +854,7 @@ void append_innodb_rows(THD *thd, const TABLE &table,
   };
   handler *file = table.file;
   unsigned long long rows = 0;
+  unsigned long long run_start = 0;  // DWL#24 24b: first row of the run
   int rc = file->ha_rnd_init(true);
   while (rc == 0 && err.empty()) {
     rc = file->ha_rnd_next(table.record[0]);
@@ -831,6 +871,12 @@ void append_innodb_rows(THD *thd, const TABLE &table,
     if (row == capacity) {
       if (flush()) break;
       on_rows(rows);
+      // A clustered load: the run is full, the caller sorts it into the
+      // copy and gives us a new appender.
+      if (run_rows > 0 && rows - run_start >= run_rows) {
+        if (end_run(&err)) break;
+        run_start = rows;
+      }
     }
   }
   file->ha_rnd_end();
@@ -1306,10 +1352,23 @@ InPlace change_in_place(THD *thd, const TABLE &table, const std::string &db,
   // the statement, the defaults, the registry row. A failure leaves the copy
   // as it was and we rebuild.
   bool history = false;
+  std::string cluster_by;  // DWL#24 24b: follows a rename, cleared by a drop
   {
     TableState state;
-    if (Registry::instance().snapshot(db, name, &state))
+    if (Registry::instance().snapshot(db, name, &state)) {
       history = state.retain_history;
+      cluster_by = state.cluster_by;
+    }
+  }
+  for (const ColumnOp &op : ops) {
+    if (cluster_by.empty() ||
+        my_strcasecmp(system_charset_info, op.name.c_str(),
+                      cluster_by.c_str()) != 0)
+      continue;
+    if (op.kind == ColumnOp::Kind::RENAME)
+      cluster_by = op.new_name;
+    else if (op.kind == ColumnOp::Kind::DROP)
+      cluster_by.clear();
   }
   std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
   std::string fail;
@@ -1335,7 +1394,11 @@ InPlace change_in_place(THD *thd, const TABLE &table, const std::string &db,
                                ", pk_columns = " +
                                quote_literal(join_names(pk_names)) +
                                ", weight_columns = " +
-                               quote_literal(weight_names) + where,
+                               quote_literal(weight_names) +
+                               ", cluster_by = " + quote_literal(cluster_by) +
+                               (cluster_by.empty() ? ", cluster_runs = 0"
+                                                   : "") +
+                               where,
                            e) ||
                    crash_point("duckdb_crash_in_place") ||
                    run_sql(c, "COMMIT", e);
@@ -1358,6 +1421,7 @@ InPlace change_in_place(THD *thd, const TABLE &table, const std::string &db,
   }
   Registry::instance().set_pk_columns(db, name, join_names(pk_names));
   Registry::instance().set_weight_columns(db, name, weight_names);
+  Registry::instance().set_cluster_by(db, name, cluster_by);
   {
     std::lock_guard<std::mutex> guard(g_refresh_mutex);
     g_in_place_done.insert({db, name});
@@ -1391,8 +1455,9 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   bool retain_history;
   std::string adopt_spec;
   unsigned undo_days = 0;
+  std::string cluster_spec;  // DWL#24 24b
   if (parse_attributes(*table.s, &retain_history, &adopt_spec, &undo_days,
-                       &err))
+                       &cluster_spec, &err))
     return report(err);
   if (!adopt_spec.empty() && !retain_history)
     return report("adopt_history_from requires \"retain_history\": true");
@@ -1423,6 +1488,55 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
       weighted.push_back(*f);
     if (!index_column_type(**f).empty()) indexed.push_back(*f);
   }
+  // DWL#24 24b: "cluster_by" sorts the live rows of the copy by one column
+  // (then the primary key), so the row groups of a range of its values are
+  // few and DuckDB skips the others by their min/max. An explicit
+  // SECONDARY_LOAD with a column it cannot use is refused; a refresh after
+  // DDL (the applier, which must not fail for a setting) loads the copy in
+  // primary key order and says why.
+  // MTR (DWL#24 24c): a table without "cluster_by" is clustered by its first
+  // non-key column that can be sorted, so the offload tests run on copies
+  // whose row order is not the primary key's (a layout never changes a
+  // result).
+  DBUG_EXECUTE_IF("duckdb_load_cluster_auto", {
+    if (cluster_spec.empty())
+      for (Field *f : fields) {
+        if (f->is_flag_set(PRI_KEY_FLAG) ||
+            f->real_type() == MYSQL_TYPE_JSON ||
+            f->real_type() == MYSQL_TYPE_GEOMETRY ||
+            f->real_type() == MYSQL_TYPE_VECTOR)
+          continue;
+        cluster_spec = f->field_name;
+        break;
+      }
+  });
+  Field *cluster_field = nullptr;
+  if (!cluster_spec.empty()) {
+    std::string why;
+    for (Field *f : fields)
+      if (my_strcasecmp(system_charset_info, f->field_name,
+                        cluster_spec.c_str()) == 0)
+        cluster_field = f;
+    if (cluster_field == nullptr) {
+      why = "the table has no column '" + cluster_spec + "'";
+    } else if (cluster_field->real_type() == MYSQL_TYPE_JSON ||
+               cluster_field->real_type() == MYSQL_TYPE_GEOMETRY ||
+               cluster_field->real_type() == MYSQL_TYPE_VECTOR) {
+      why = "column '" + std::string(cluster_field->field_name) +
+            "' is JSON, spatial or VECTOR: its values have no useful order "
+            "for the copy";
+      cluster_field = nullptr;
+    }
+    if (!why.empty()) {
+      if (!is_internal_session(thd))
+        return report("cluster_by: " + why);
+      DUCKDB_LOG_WARNING("%s.%s: cluster_by: %s; the copy is loaded in "
+                         "primary key order",
+                         db.c_str(), name.c_str(), why.c_str());
+    }
+  }
+  const std::string cluster_column =
+      cluster_field != nullptr ? cluster_field->field_name : "";
   // JSON columns: partial JSON updates in the binary log (only the changed
   // part of a value) make the copy stale; the global setting is the
   // default of new sessions (a session can still set it).
@@ -1450,6 +1564,33 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   std::vector<std::string> weighted_names;
   for (Field *f : weighted) weighted_names.emplace_back(f->field_name);
   const std::string weight_names = join_names(weighted_names);
+  // The sort of a clustered copy: the column (its weight column when its
+  // collation is compared by weights, so the min/max DuckDB keeps are those
+  // the offloaded comparisons use), then the primary key. Archived rows are
+  // copied after the live ones as a second sorted run; their weights are
+  // computed after the copy, so they are sorted by the value.
+  std::string live_order, archived_order;
+  if (cluster_field != nullptr) {
+    const bool by_weight =
+        std::find(weighted.begin(), weighted.end(), cluster_field) !=
+        weighted.end();
+    live_order = " ORDER BY " +
+                 quote_ident(by_weight ? std::string(kWeightPrefix) +
+                                             cluster_column
+                                       : cluster_column) +
+                 " ASC NULLS LAST";
+    for (const std::string &k : pk_names) live_order += ", " + quote_ident(k);
+    auto position = [&](const std::string &column) {
+      for (size_t i = 0; i < column_types.size(); i++)
+        if (column_types[i].first == column) return std::to_string(i + 1);
+      return std::string();
+    };
+    archived_order = " ORDER BY " + position(cluster_column) + " ASC NULLS LAST";
+    for (const std::string &k : pk_names) {
+      const std::string p = position(k);
+      if (!p.empty()) archived_order += ", " + p;
+    }
+  }
 
   // A consistency check asked by duckdb_check_copy() (DWL#10 step 10c):
   // compare, never load.
@@ -1654,20 +1795,79 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                                 binlog_info.pos};
 
   duckdb_appender app = nullptr;
+  const std::string target = lake_table(db, build_name);
+  // A clustered copy (DWL#24 24b) is sorted in runs: the rows of a run are
+  // appended to a temporary table, then written to the build table sorted,
+  // and the run is committed. A run holds at most a quarter of
+  // duckdb_memory_limit (estimated from InnoDB's mean row length, at least
+  // the in-memory size of the copy's values), so its sort never spills and
+  // the temporary directory never holds the table: DuckDB keeps a temporary
+  // table dropped inside a transaction until the commit, so each run is a
+  // transaction of its own. Runs are whole row groups (122,880 rows): a row
+  // group holds rows of one run only. The build table is private until T2,
+  // and a leftover is dropped when the lake opens, so committing it in
+  // pieces changes nothing for readers or after a crash.
+  const bool clustered = cluster_field != nullptr;
+  const std::string stage = "temp.main." + quote_ident(build_name);
+  handler *file = table.file;
+  file->info(HA_STATUS_VARIABLE | HA_STATUS_NO_LOCK);
+  unsigned long long run_rows = 0;
+  if (clustered) {
+    constexpr unsigned long long kRowGroup = 122880;
+    const unsigned long long row_bytes = std::max<unsigned long long>(
+        file->stats.mean_rec_length, 16ULL * types.size());
+    run_rows = memory_limit_bytes() / 4 / row_bytes / kRowGroup * kRowGroup;
+    if (run_rows < kRowGroup) run_rows = kRowGroup;
+    // MTR (DWL#24 24b): runs of one vector, to test several runs on a small
+    // table.
+    DBUG_EXECUTE_IF("duckdb_load_small_runs", run_rows = duckdb_vector_size(););
+  }
+  unsigned long long archived_runs = 0;
   // The rollback must run even after a KILL: otherwise the appender keeps the
-  // DuckDB transaction alive.
+  // DuckDB transaction alive. Runs already committed are dropped with the
+  // build table.
   auto rollback = [&](const std::string &msg) {
     std::string ignored;
     con->execute_cleanup(
         [&](duckdb_connection c, std::string *e) {
           if (app != nullptr) duckdb_appender_destroy(&app);
-          return run_sql(c, "ROLLBACK", e);
+          run_sql(c, "ROLLBACK", e);
+          if (!clustered) return false;
+          run_sql(c, "DROP TABLE IF EXISTS " + stage, e);
+          return run_sql(c, "DROP TABLE IF EXISTS " + target, e);
         },
         &ignored);
     return report("SECONDARY_LOAD of " + db + "." + name + " failed: " + msg);
   };
+  // Clustered: a new run (stage table and its appender).
+  auto open_run = [&](duckdb_connection c, std::string *e) {
+    if (run_sql(c,
+                "CREATE TEMP TABLE " + quote_ident(build_name) + " (" +
+                    columns + ")",
+                e))
+      return true;
+    if (duckdb_appender_create_ext(c, "temp", "main", build_name.c_str(),
+                                   &app) == DuckDBError) {
+      *e = duckdb_appender_error(app);
+      return true;
+    }
+    return false;
+  };
+  // Clustered: the run's rows into the build table, sorted.
+  auto close_run = [&](duckdb_connection c, std::string *e) {
+    if (duckdb_appender_close(app) == DuckDBError) {
+      *e = duckdb_appender_error(app);
+      return true;
+    }
+    duckdb_appender_destroy(&app);
+    app = nullptr;
+    return run_sql(c,
+                   "INSERT INTO " + target + " SELECT * FROM " + stage +
+                       live_order,
+                   e) ||
+           run_sql(c, "DROP TABLE " + stage, e);
+  };
 
-  const std::string target = lake_table(db, build_name);
   if (con->execute(
           [&](duckdb_connection c, std::string *e) {
             if (ensure_lake_schema(c, db, e) ||
@@ -1676,6 +1876,9 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                 run_sql(c, "DROP TABLE IF EXISTS " + target, e) ||
                 run_sql(c, "CREATE TABLE " + target + " (" + columns + ")", e))
               return true;
+            if (clustered)
+              return run_sql(c, "DROP TABLE IF EXISTS " + stage, e) ||
+                     open_run(c, e);
             if (duckdb_appender_create_ext(c, "lake", db.c_str(),
                                            build_name.c_str(),
                                            &app) == DuckDBError) {
@@ -1689,16 +1892,21 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
 
   // Full scan of the primary (InnoDB) table, opened by the server; each row
   // converted as the copy stores it (append_innodb_rows()).
-  handler *file = table.file;
   unsigned long long rows = 0;
   // Progress (SHOW PROCESSLIST, Performance Schema stage, error log; a DDL
   // waiting for this refresh shows it too), against InnoDB's estimate.
-  file->info(HA_STATUS_VARIABLE | HA_STATUS_NO_LOCK);
   LoadTracker progress(thd, db, name, ddl_refresh, file->stats.records);
-  append_innodb_rows(thd, table, fields, weighted, indexed, retain_history,
-                     types, *con, app,
-                     [&](unsigned long long n) { progress.rows(n); }, &rows,
-                     &err);
+  append_innodb_rows(
+      thd, table, fields, weighted, indexed, retain_history, types, *con, app,
+      [&](unsigned long long n) { progress.rows(n); }, &rows, &err, run_rows,
+      [&](std::string *e) {
+        return con->execute(
+            [&](duckdb_connection c, std::string *e2) {
+              return close_run(c, e2) || run_sql(c, "COMMIT", e2) ||
+                     run_sql(c, "BEGIN TRANSACTION", e2) || open_run(c, e2);
+            },
+            e);
+      });
   if (!err.empty()) return rollback(err);
 
   // DWL#11 11c-1: a refresh after DDL of a history copy. Rows purged after
@@ -1709,6 +1917,16 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   // blocked during the load, so nothing after load_position concerns it.
   std::vector<BinlogReader::PurgedRows> purged;
   size_t purged_count = 0;
+  // Sorted runs in the copy (DWL#24 24b): live runs, the purged rows read
+  // back from the binary log (appended as they come: one run), the archived
+  // runs.
+  auto cluster_runs = [&]() -> unsigned long long {
+    if (!clustered) return 0;
+    const unsigned long long live =
+        rows == 0 ? 0 : (rows + run_rows - 1) / run_rows;
+    return std::max<unsigned long long>(
+        1, live + (purged_count > 0 ? 1 : 0) + archived_runs);
+  };
   if (ddl_refresh && retain_history && !refresh_from.empty()) {
     progress.phase("reading purges from the binary log");
     std::vector<TableName> names = refresh_from.names;
@@ -1725,17 +1943,23 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
 
   progress.rows(rows);
   progress.phase("committing");
-  // T1: close the appender, check the count, commit the build table.
+  // T1: close the appender (clustered: sort the last run), check the
+  // count, commit the build table.
   if (con->execute(
           [&](duckdb_connection c, std::string *e) {
-            if (duckdb_appender_close(app) == DuckDBError) {
-              *e = duckdb_appender_error(app);
-              return true;
+            if (clustered) {
+              if (close_run(c, e)) return true;
+            } else {
+              if (duckdb_appender_close(app) == DuckDBError) {
+                *e = duckdb_appender_error(app);
+                return true;
+              }
+              duckdb_appender_destroy(&app);
+              app = nullptr;
             }
-            duckdb_appender_destroy(&app);
-            app = nullptr;
             std::string count;
-            if (query_value_sql(c, "SELECT count(*) FROM " + target, &count, e))
+            if (query_value_sql(c, "SELECT count(*) FROM " + target, &count,
+                                e))
               return true;
             if (count != std::to_string(rows)) {
               *e = "row count mismatch: InnoDB " + std::to_string(rows) +
@@ -1826,7 +2050,9 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
               if ((keep_archived &&
                    (copy_archived_rows(c, src_db, src_table, db, build_name,
                                        column_types, column_renames,
-                                       weighted.size(), indexed, e) ||
+                                       weighted.size(), indexed,
+                                       archived_order, run_rows,
+                                       &archived_runs, e) ||
                     backfill_archived_weights(c, db, build_name, weighted,
                                               e))) ||
                   run_sql(c, "DROP TABLE " + lake_table(src_db, src_table),
@@ -1851,8 +2077,8 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                            "INSERT INTO lake.__mysql.tables (db, tbl, "
                            "retain_history, state, load_gtid_set, loaded_at, "
                            "load_binlog_file, load_binlog_pos, pk_columns, "
-                           "weight_columns, undo_days, column_defs) "
-                           "VALUES (" +
+                           "weight_columns, undo_days, column_defs, "
+                           "cluster_by, cluster_runs) VALUES (" +
                                quote_literal(db) + ", " + quote_literal(name) +
                                ", " + (retain_history ? "true" : "false") +
                                ", 'loaded', " + quote_literal(gtids) +
@@ -1864,7 +2090,8 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                                std::to_string(undo_days) + ", " +
                                quote_literal(
                                    join_column_defs(fields, signatures)) +
-                               ")",
+                               ", " + quote_literal(cluster_column) + ", " +
+                               std::to_string(cluster_runs()) + ")",
                            e) ||
                    crash_point("duckdb_crash_load_t2") ||
                    run_sql(c, "COMMIT", e);
@@ -1875,7 +2102,8 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   // A refresh updates the entry in place: handlers keep its lock.
   if (adopt) Registry::instance().remove(src_db, src_table);
   Registry::instance().add(db, name, retain_history, gtids, load_position,
-                           join_names(pk_names), weight_names, undo_days);
+                           join_names(pk_names), weight_names, undo_days,
+                           cluster_column, cluster_runs());
   // DWL#8 undo: the column of the rows marked by an undoable delete, added
   // after the swap (the load appends whole chunks of the other columns;
   // adding a column is metadata only in DuckDB).
@@ -1898,9 +2126,14 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
                                 ")"
                           : resync ? "resynced" : takeover ? "reattached"
                                                            : "loaded";
-  DUCKDB_LOG_INFO("%s %s %s the lake: %llu rows in %.1f s%s%s",
+  DUCKDB_LOG_INFO("%s %s %s the lake: %llu rows in %.1f s%s%s%s",
                   action.c_str(), full.c_str(), replace ? "in" : "into", rows,
                   secs, retain_history ? " (retain_history)" : "",
+                  clustered ? (", sorted by " + cluster_column + " in " +
+                               std::to_string(cluster_runs()) + " run" +
+                               (cluster_runs() > 1 ? "s" : ""))
+                                  .c_str()
+                            : "",
                   purged_count > 0
                       ? (", " + std::to_string(purged_count) +
                          " rows purged since the DDL kept as archived rows")
@@ -2107,6 +2340,197 @@ bool mark_stale_in_lake(Lake::Connection &con, const std::string &db,
   return con.run("UPDATE lake.__mysql.tables SET state = 'stale'" +
                      registry_where(db, table),
                  err);
+}
+
+// DWL#13 step 4: duckdb_rewrite_copy(). The copy is rebuilt from itself
+// (DuckDB to DuckDB: every hidden column, weights and __archived_at included,
+// is already there, so the rows stay exactly as they are) in the order a load
+// gives: the live rows by cluster_by (its weight column when it has one) or
+// by the primary key, then for a history copy the archived rows, by
+// cluster_by or else by __archived_at, so LIVE queries skip them again. We
+// hold apply_mutex from the start: the applier waits (its binary logs are
+// held) and no change can be missed; writes on InnoDB never wait. Sorted
+// runs of at most a quarter of duckdb_memory_limit, one transaction each, as
+// the clustered load (DWL#24 24b: a temporary table dropped inside a
+// transaction keeps its space until COMMIT); the swap is one more
+// transaction. A crash leaves a <table>__duckdb_rewrite table, dropped when
+// the lake opens.
+bool rewrite_copy(THD *thd, const std::string &db, const std::string &name,
+                  std::string *summary, std::string *err) {
+  const std::string full = db + "." + name;
+  TableState state;
+  if (!Registry::instance().snapshot(db, name, &state)) {
+    *err = full + " has no DuckDB copy";
+    return true;
+  }
+  if (state.stale || state.refresh_pending || state.refreshing) {
+    *err = "the copy of " + full +
+           " is stale or waiting for its refresh after DDL: nothing to "
+           "rewrite";
+    return true;
+  }
+  // Undo marks are never carried through a rebuild (DWL#8), as for a load.
+  if (history_finalize_table(db, name, "rewrite", err)) {
+    *err = "cannot make the pending history requests final: " + *err;
+    return true;
+  }
+  auto con = Lake::instance().connect(thd, err);
+  if (!con) return true;
+
+  const std::vector<std::string> pk = split_names(state.pk_columns);
+  const std::vector<std::string> weighted = split_names(state.weight_columns);
+  const std::string &cluster = state.cluster_by;
+  // A column with a weight string sorts by its weights, as in the load.
+  std::string cluster_key;
+  if (!cluster.empty()) {
+    const bool by_weight =
+        std::find(weighted.begin(), weighted.end(), cluster) != weighted.end();
+    cluster_key = quote_ident(
+        by_weight ? std::string(kWeightPrefix) + cluster : cluster);
+  }
+  std::string live_order = " ORDER BY ";
+  if (!cluster.empty()) live_order += cluster_key + " ASC NULLS LAST";
+  std::string keys;
+  for (const std::string &k : pk) keys += (keys.empty() ? "" : ", ") + quote_ident(k);
+  if (keys.empty()) keys = "rowid";  // never: every copy has a primary key
+  live_order += cluster.empty() ? keys : ", " + keys;
+  const std::string archived_order =
+      " ORDER BY " +
+      (cluster.empty() ? std::string("\"__archived_at\" ASC")
+                       : cluster_key + " ASC NULLS LAST") +
+      ", " + keys;
+
+  const std::string source = lake_table(db, name);
+  const std::string build = lake_table(db, name + kRewriteSuffix);
+  LoadTracker progress(thd, db, name, false, 0, "duckdb_rewrite_copy");
+  progress.phase("waiting for the binlog applier");
+  std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
+
+  unsigned long long live_runs = 0, archived_runs = 0, rows = 0;
+  const auto start = std::chrono::steady_clock::now();
+  auto drop_build = [&]() {
+    std::string ignored;
+    con->execute_cleanup(
+        [&](duckdb_connection c, std::string *e) {
+          run_sql(c, "ROLLBACK", e);
+          return run_sql(c, "DROP TABLE IF EXISTS " + build, e);
+        },
+        &ignored);
+  };
+  if (con->execute(
+          [&](duckdb_connection c, std::string *e) {
+            std::string max_rowid, ncols, before;
+            if (run_sql(c, "DROP TABLE IF EXISTS " + build, e) ||
+                run_sql(c,
+                        "CREATE TABLE " + build + " AS SELECT * FROM " +
+                            source + " LIMIT 0",
+                        e) ||
+                query_value_sql(c,
+                                "SELECT COALESCE(max(rowid), -1) FROM " +
+                                    source,
+                                &max_rowid, e) ||
+                query_value_sql(c,
+                                "SELECT count(*) FROM duckdb_columns() WHERE "
+                                "database_name = 'lake' AND schema_name = " +
+                                    quote_literal(db) + " AND table_name = " +
+                                    quote_literal(name),
+                                &ncols, e) ||
+                query_value_sql(c, "SELECT count(*) FROM " + source, &before,
+                                e))
+              return true;
+            // The run: a quarter of the memory limit, 32 bytes a column as
+            // the estimate of a row in memory, whole row groups.
+            const unsigned long long row_bytes =
+                std::max<unsigned long long>(32ULL * std::stoull(ncols), 64);
+            const unsigned long long group = 122880;
+            unsigned long long run_rows = memory_limit_bytes() / 4 / row_bytes;
+            run_rows = std::max<unsigned long long>(run_rows / group, 1) * group;
+            DBUG_EXECUTE_IF("duckdb_load_small_runs",
+                            run_rows = duckdb_vector_size(););
+            const long long last = std::stoll(max_rowid);
+            auto pass = [&](const std::string &where, const std::string &order,
+                            unsigned long long *runs) {
+              for (long long from = 0; from <= last;
+                   from += static_cast<long long>(run_rows)) {
+                std::string n;
+                const std::string range =
+                    "rowid >= " + std::to_string(from) + " AND rowid < " +
+                    std::to_string(from + static_cast<long long>(run_rows));
+                if (run_sql(c, "BEGIN TRANSACTION", e) ||
+                    // An INSERT returns the rows it inserted.
+                    query_value_sql(c,
+                                    "INSERT INTO " + build + " SELECT * FROM " +
+                                        source + " WHERE " + where + range +
+                                        order,
+                                    &n, e) ||
+                    run_sql(c, "COMMIT", e))
+                  return true;
+                if (n != "0") {
+                  ++*runs;
+                  rows += std::stoull(n);
+                  progress.rows(rows);
+                }
+              }
+              return false;
+            };
+            progress.phase("rewriting the live rows");
+            if (pass(state.retain_history ? "\"__archived_at\" IS NULL AND " : "",
+                     live_order, &live_runs))
+              return true;
+            if (state.retain_history) {
+              progress.phase("rewriting the archived rows");
+              if (pass("\"__archived_at\" IS NOT NULL AND ", archived_order,
+                       &archived_runs))
+                return true;
+            }
+            if (std::to_string(rows) != before) {
+              *e = "row count mismatch: " + before + " in the copy, " +
+                   std::to_string(rows) + " rewritten";
+              return true;
+            }
+            crash_point("duckdb_crash_rewrite_between");
+            progress.phase("swapping the copy");
+            const unsigned long long runs =
+                cluster.empty() ? 0
+                                : std::max<unsigned long long>(
+                                      live_runs + archived_runs, 1);
+            return run_sql(c, "BEGIN TRANSACTION", e) ||
+                   run_sql(c, "DROP TABLE " + source, e) ||
+                   run_sql(c,
+                           "ALTER TABLE " + build + " RENAME TO " +
+                               quote_ident(name),
+                           e) ||
+                   run_sql(c,
+                           "UPDATE lake.__mysql.tables SET cluster_runs = " +
+                               std::to_string(runs) + registry_where(db, name),
+                           e) ||
+                   run_sql(c, "COMMIT", e);
+          },
+          err)) {
+    drop_build();
+    *err = "rewriting the copy of " + full + " failed: " + *err;
+    return true;
+  }
+  if (!cluster.empty())
+    Registry::instance().set_cluster_runs(
+        db, name, std::max<unsigned long long>(live_runs + archived_runs, 1));
+  const double secs =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+  char text[512];
+  snprintf(text, sizeof(text),
+           "rewrote %s: %llu rows in %.1f s, live rows in %llu run(s) by %s%s",
+           full.c_str(), rows, secs, live_runs,
+           cluster.empty() ? "primary key" : cluster.c_str(),
+           state.retain_history
+               ? (", archived rows in " + std::to_string(archived_runs) +
+                  " run(s) by " +
+                  (cluster.empty() ? std::string("__archived_at") : cluster))
+                     .c_str()
+               : "");
+  *summary = text;
+  DUCKDB_LOG_INFO("%s", text);
+  return false;
 }
 
 }  // namespace duckdb_se

@@ -2657,7 +2657,7 @@ is a command variable: setting it to <code>'db.table'</code> removes that copy.<
 structure is the same.</p>
 <h2 id="disk-space">Disk space<a class="headerlink" href="#disk-space" title="Permanent link">&para;</a></h2>
 <p>DuckDB reuses the space freed in <code>repository.duckdb</code> at checkpoints. The
-file does not shrink by itself. See <a href="../../config/lake/">The lake on disk</a>.</p>
+file does not shrink by itself: <a href="../../reference/functions/#duckdb_compact_lake"><code>duckdb_compact_lake</code></a> gives the space back. See <a href="../../config/lake/">The lake on disk</a>.</p>
 
 
 

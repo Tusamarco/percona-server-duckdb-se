@@ -423,7 +423,7 @@ earlier measurements in [`project_duckdb/perf`](/project_duckdb/perf).
 | [Reference manual](https://tusamarco.github.io/percona-server-duckdb-se/) | Installation, configuration, use, architecture piece by piece, variables, status, refusal codes, limitations ([source](/project_duckdb/manual)) |
 | [Tutorial](/project_duckdb/TUTORIAL.md) | A first session, step by step |
 | [Worklogs](/project_duckdb/worklog-index.md) | DWL-01 … DWL-08 (POC), DWL-09 … DWL-26 (beta, GA and beyond), the work item by item |
-| [Manual test plan](/project_duckdb/manual-test-plan.md) | Scenarios run by hand, with results |
+| [Manual test plan](/project_duckdb/tests_to_run/manual-test-plan.md) | Scenarios run by hand, with results |
 | [MTR suite](/storage/duckdb/mysql-test/duckdb) | Automated tests |
 | [TPC-H check](/project_duckdb/tpch/README.md) | Query-by-query status |
 | [Container image](/project_duckdb/docker/README.md) | Dockerfile: build and run the server with the plugin |

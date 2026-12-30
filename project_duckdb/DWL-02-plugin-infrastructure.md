@@ -341,7 +341,7 @@ code is not added (no core change).
 
 ## Test Plan
 
-Manual commands until the MTR suite exists: `manual-test-plan.md`, sections 2,
+Manual commands until the MTR suite exists: `tests_to_run/manual-test-plan.md`, sections 2,
 3, 4, 10 and 11.
 
 MTR suite `duckdb`:

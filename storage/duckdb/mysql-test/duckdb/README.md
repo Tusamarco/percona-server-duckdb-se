@@ -16,18 +16,38 @@ MTR_SHUTDOWN_TIMEOUT=120 ./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb
 ./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb guard history     # some tests
 ```
 
+The suite runs on Percona Server and on upstream MySQL 9.7 with the same
+result files (DWL-16). Tests set `duckdb_` variables for the session, never
+with `SET_VAR` (except `hint_guard`); `vector_table_applier` is skipped where
+the server has no HNSW vector index.
+
 `t/suite.opt` loads `ha_duckdb.so` from `<build>/plugin_output_directory`
 (`$MTR_BINDIR`, set by the build's `mtr` wrapper); `my.cnf` sets the binlog
 options the engine needs and a small DuckDB (512M, 2 threads). On a debug build
-the last full run (2026-12-26: 102 tests, `--parallel=2`) took about 60
+the last full run (2026-12-30: 114 tests, 119 runs with the combinations, `--parallel=2`) took about 82
 minutes of wall time, mostly loads and DuckDB commits. On a busy machine a test can exceed MTR's
 default 15-minute limit: add `--testcase-timeout=45`.
+
+Row order of the copies (DWL-24 24c): a layout never changes a result.
+`offload_window`, `offload_aggregates`, `offload_ungrouped`,
+`offload_join_distinct` and `offload_lateral` have a `.combinations` file
+and run twice, `key_order` (copies in primary key order) and `clustered`
+(debug point `duckdb_load_cluster_auto`: every copy without `cluster_by`
+sorted by its first non-key column that can be sorted), against the same
+result file. The whole offload set on clustered copies, on a debug build
+(about 45 minutes):
+
+```bash
+./mtr --suite=<source>/storage/duckdb/mysql-test/duckdb --parallel=2 --force \
+  --mysqld=--debug=d,duckdb_load_cluster_auto $(cd <source>/storage/duckdb/mysql-test/duckdb/t && ls offload_*.test | sed 's/\.test$//')
+```
 
 ## Layout
 
 | File | Content |
 |---|---|
 | `my.cnf`, `t/suite.opt` | server options, plugin |
+| `t/<test>.combinations` | the five offload tests run with copies in key order and clustered (DWL-24 24c) |
 | `include/have_duckdb.inc` | skips without the plugin; suppressions for the plugin's expected warnings |
 | `include/wait_applier.inc` | waits until the applier is idle at the binary log end (a debug build's DuckDB commit can exceed the freshness wait) |
 | `include/duckdb_compare.inc` | `$query` with OFF and FORCED: results compared (`--diff_files`), the FORCED run must have run in DuckDB |
@@ -37,15 +57,29 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `include/tables_*.inc` | test tables (as `project_duckdb/offload_queries/duckdb_offload_setup.sql`) |
 | `include/cleanup.inc` | drops the test tables, discards stale history copies |
 | `include/duckdb_plan_shape.inc` | the shape of the DuckDB statement for `$query` (EXPLAIN notes): cross product, DISTINCT derived table, NOT EXISTS, LATERAL |
+| `include/full_scope.inc` | runs `$full_query` with `duckdb_history_scope = FULL` set for the session around it (DWL-16: MySQL does not let `SET_VAR` set plugin variables, so the tests use the session; the hint is covered by `hint_guard`) |
+| `include/session_var_set.inc`, `include/session_var_restore.inc` | set `$session_var` to `$session_value` for the session and put the old value back (the same reason) |
+| `include/hint_applies.inc` | Percona Server: a `SET_VAR` hint on `$hint_var` applies for the statement and leaves the session value (`hint_guard`) |
 | `include/crash_cycle.inc` | debug build, one crash cycle: records the applied position, arms `$crash_point`, runs `$crash_statement`, restarts mysqld, waits for the applier, checks the position did not go back (the `crash_*` tests) |
 
 ## Tests
 
-| Test | Covers (manual-test-plan.md) |
+| Test | Covers (project_duckdb/tests_to_run/manual-test-plan.md) |
 |---|---|
 | `duckdb_plugin` | plugins, engine, variables, load / unload, refused load (sections 1-10) |
 | `applier` | DML of every type, large transaction in pieces, DDL refresh, RENAME, TRUNCATE (12-17) |
 | `history` | purge with the tag, LIVE / FULL, unload confirmation, stale copy, structure check, check only, reattach (19, 20) |
+| `live_import_wait_debug` | debug build: after `duckdb_import` (chunks committed in an internal session) the caller's next DuckDB query waits for the imported rows, also when the session had sent a query to DuckDB before (applier held with `duckdb_hold_committer`; before the fix: 0 rows) (2026-12-27) |
+| `lake_space` | debug build, DWL-13 step 2: `duckdb_lake_file_bytes` / `_used_` / `_free_`, `DUCKDB_TABLES.DATA_BYTES` (computed only when read), unload frees blocks and a load reuses them (restarts make the checkpoints), `duckdb_apply_binlog_held_bytes` with the committer held and a refused purge (2026-12-28) |
+| `binlog_disk_stop` | debug build, DWL-13 step 3: the binary log disk short (debug point `duckdb_binlog_disk_short`, 0 bytes free): nothing held, a warning only; logs held (committer held, two rotations), `super_read_only` set, `duckdb_binlog_disk_stop` ON, a write refused, the applier still applying; the DBA undoes it with the disk still short: no new stop; free space back and short again: a new stop; `NONE`: nothing (2026-12-29) |
+| `binlog_disk_stop_rpl` | debug build, DWL-13 step 3 on a replica: its receiver stops (`STOP REPLICA IO_THREAD`), the SQL thread goes on, `super_read_only` untouched, the source's new rows wait; `START REPLICA IO_THREAD` and the copies catch up (2026-12-29) |
+| `offload_wait_rotation` | bug fix 2026-12-29: a session's first offloaded query after a binary log rotation with no commit since does not wait for `duckdb_offload_wait_timeout_ms` (its freshness target is the last commit, not the end of the new file); a later commit is still waited for |
+| `rewrite_copy` | DWL-13 step 4: `duckdb_rewrite_copy` on a history copy with scattered archived rows (live rows by primary key, then archived ones by `__archived_at`, seen through `duckdb_export` CSV), the applier writing into the new table; a clustered copy sorted again after appends; the copy's own order key kept when only the attribute changed; a case-insensitive string key sorted by weights; refusals (2026-12-29) |
+| `compact_lake` | debug build, DWL-13 step 4: `duckdb_compact_lake()` after an unload: the file under half its size, no `.old` / `.compact` left, the copy identical and the applier going on, writes made during the compaction applied after it; crash after the copy (the `.compact` file removed at restart) and between the renames (`.old` put back); refusals (arguments, transaction, BACKUP_ADMIN, repository closed) (2026-12-29) |
+| `cluster_by` | DWL-24 24b: the copy sorted by the `cluster_by` column at load, reload, resync and rebuild after DDL (row order read through `duckdb_export` CSV), NULLs last, weights for `utf8mb4_0900_ai_ci`, archived rows a second sorted run, `DUCKDB_TABLES.CLUSTER_BY` following a rename in place and cleared by a drop, refusals (missing, JSON, spatial column, invalid value); copies equal to InnoDB (2026-12-28) |
+| `cluster_by_runs_debug` | DWL-24 24b, debug build: a clustered load in runs (debug point `duckdb_load_small_runs`, 2048 rows a run): every run sorted, `CLUSTER_RUNS` equal to the runs in the export, archived rows of a resync copied in runs; copies equal to InnoDB (2026-12-28) |
+| `applier_leftmost_in` | DWL-24 24a: deletes and archive marks with the leftmost key column's values as an IN list next to the key join (integers, at most 16 values) or the join alone; composite and single-column keys, negative and the largest unsigned values, BIT and YEAR, a string key, a history copy; every copy equal to InnoDB (2026-12-28) |
+| `hint_guard` | DWL-16: a `SET_VAR` hint on a `duckdb_` variable applies or the statement fails, the same result on Percona Server and MySQL: a misspelled name refused (also PREPARE, CREATE PROCEDURE), other variables' warnings left alone, SHOW WARNINGS not stopped; Percona Server: every hint-updatable session variable applies, also prepared; MySQL: refused at parse; a hint the check refuses (FULL without DUCKDB_HISTORY_READER, a wrong value) refused (2026-12-27) |
 | `guard` | FULL scope guard, UPDATE / DELETE / TRUNCATE under FULL stopped (34); a query DuckDB cannot run (`GET_LOCK`) refused, a window function run (2026-12-04) |
 | `apply_reader_position` | The reader position inside a reading pass (debug point `duckdb_hold_reader_after_trx`): not behind the applied position (2026-12-07, found on a 64-thread TPC-C run) |
 | `i_s_tables` | INFORMATION_SCHEMA.DUCKDB_TABLES: states, RENAME, stale history copy, unload, PROCESS privilege, lake closed (35) |
@@ -138,7 +172,7 @@ default 15-minute limit: add `--testcase-timeout=45`.
 | `history_request_wait` | DWL-08 phase 4 (debug build): `duckdb_history_request_wait_timeout` with the applier held: a replicated request returns `pending` and is applied when the applier goes on; a local one times out with an error, nothing changed (2026-11-29) |
 | `history_request_rpl` | DWL-08 phase 4, a source and a replica (`history_request_rpl.cnf`), each with its own lake: the replica applies the replicated requests with the same values and not the local one, records a request for a table it has no copy of as failed and goes on; undo on the replica leaves the source as it is (2026-11-29) |
 
-Not in MTR (manual-test-plan.md): restarts with special options and long
+Not in MTR (project_duckdb/tests_to_run/manual-test-plan.md): restarts with special options and long
 runs: startup failures (11), replica with a source (18), the applier
 waiting for the InnoDB commit with semi-sync (24), moving the repository file (31),
 performance (29).

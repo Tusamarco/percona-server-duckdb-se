@@ -1,0 +1,121 @@
+DWL-13 tests C, D and E (2026-12-27 to 2026-12-30). Marco's bench
+machine, release build of duckdb-beta (DuckDB v2.0.1), plan
+tests_to_run/DWL-13-space-test-plan.md, test D run with
+tests_to_run/DWL-13-test-D.sh. Raw files: the run's dwl13-results
+directory (sizes-C/D/E.csv, free-C-*, free-D-*, free-E-before.txt,
+settings-C.txt, age-C.out, C-sysbench.out, C-check.out, D-cut.csv,
+D-cut.txt, D-requests.txt, D-check.out, E-sizes.txt); copy in
+/opt/clio_work/scratch/dwl13-results-2026-12-30. Block size 262,144 bytes.
+
+
+TEST C: history, writes with tagged purges
+==========================================
+
+Workload: sysbench-tpcc, 10 tables, scale 2, history copies of orders,
+order_line and history (retain_history, loaded before any purge), aged
+without purges, then 64 threads with --enable_purge=yes --purge_tag=on
+(purges archived). Settings as test A (settings-C.txt): memory limit 80G,
+40 threads, checkpoint threshold 256M.
+
+The run stopped after 234,193 s (65.1 h of the planned 72 h) on a
+sysbench error: "Out of range value for column 'w_ytd'" (warehouse6, an
+UPDATE w_ytd = w_ytd + ...): the warehouse's year-to-date total outgrew
+its DECIMAL column, a limit of the TPC-C schema on long runs, not of
+the engine. 816 transactions/s on average, 3.4 errors/s.
+
+                 day 0          day 1          day 2          end
+                 12-27 07:35    12-28 07:36    12-29 07:36    12-30 00:39
+file (bytes)     3,202,887,680  9,108,467,712  15,862,345,728 20,628,123,648
+used blocks      6,748          33,096         58,897         76,761
+free blocks      5,470          1,650          1,613          1,929
+rows in copies   10.1M          361.6M         710.4M         957.4M
+archived rows    0              337.0M         669.6M         904.7M
+
+Archived at the end: order_line 749.3M, orders 74.9M, history 80.5M
+(history rows are almost all purged: 80,503,447 of 80,503,634).
+
+- The file grows in a straight line with the archive; free space stays
+  at about 1,600-1,900 blocks (0.4-0.5 GB): nothing wasted.
+- About 19.4 bytes per row added (18.35 GB of used blocks for 947M rows;
+  approximate: the sbt schema of earlier runs was still in the file on
+  day 0).
+- WAL: mean 144 MB, at most 270,477,702 bytes (807 samples).
+- Rows written by the applier: 5,364,939,820 -> 11,035,756,117.
+
+duckdb_check at the end: 519 identical, 1 different: order_line9 "InnoDB
+4879227, DuckDB live 4879226". Not a copy defect (2026-12-30):
+- duckdb_check_copy('tpcc.order_line9') (reads the rows): identical,
+  4,879,226 rows; the check's own grouped count of order_line9 (reads the
+  rows) was IDENTICAL too. Only InnoDB's bare COUNT(*) (answered from an
+  index) said 4,879,227.
+- CHECK TABLE tpcc.order_line9: "Index 'fkey_order_line_29' contains
+  4879227 entries, should be 4879226", Corrupt. No orphan entry and no
+  primary key with two entries visible through SQL; nothing in the error
+  log from InnoDB.
+- Repaired with ALTER TABLE tpcc.order_line9 FORCE: CHECK TABLE OK; the
+  copy rebuilt by the applier with its 18,706,763 archived rows,
+  duckdb_check_copy identical (4,879,226 rows).
+- An InnoDB finding (secondary index corrupt after 65 h of sysbench-tpcc
+  with purges, 64 threads, 9.7.4); DUCKDB_SE only reads the binary log.
+
+
+TEST D: history requests
+========================
+
+duckdb_history_delete of the archived order lines below the median order
+id of each table (archived rows only, local): tables 1-5 with
+history_undo_days 1 then made final with duckdb_history_undo_purge,
+tables 6-10 with duckdb_history_undo = OFF. The script ran twice in a row,
+so the cut was applied twice: run 1 removed half of the archived order
+lines, run 2 half of the rest. Each request removed exactly the rows
+duckdb_history_count predicted.
+
+Run 1 (02:49): requests 1-10, 37.4M-37.5M rows each, 1.0-2.1 s each.
+Run 2 (02:55): requests 11-20, 18.7M rows each, 0.6-2.0 s each.
+Making a request final: as fast (seconds).
+
+                              used     free     freed
+before                        76,778   1,912
+run 1, deleted (1-5 marked)   66,679   12,011   2.64 GB (tables 6-10)
+run 1, 1-5 final              52,356   26,334   3.75 GB (tables 1-5)
+run 2, deleted                42,069   36,621   2.70 GB
+run 2, 1-5 final              34,756   43,934   1.92 GB
+
+- Without undo the space comes back at the request (after the checkpoint
+  of the snapshot); with undo when the request becomes final.
+- The file stayed at 20,628,123,648 bytes: at the end 43,934 of 78,690
+  blocks free, 11.5 GB, 55.8% of the file.
+- archived order lines 749.3M -> 374.7M (run 1) -> 187.3M (run 2).
+
+duckdb_check: 510 identical, 10 different: the 10 order_line tables,
+"archived" below "purged with the tag" by the rows deleted on purpose
+(expected); live rows identical except order_line9 (the InnoDB index
+above).
+
+
+TEST E: compaction trial
+========================
+
+The repository copied with COPY FROM DATABASE into a new file on another
+disk, engine OFF (on D's data).
+
+  repository.duckdb   20,628,123,648 bytes, 34,756 used / 43,934 free blocks
+  compact.duckdb       7,398,764,544 bytes, 28,224 blocks, 0 free
+
+- The copy is smaller than the used blocks too (28,224 against 34,756):
+  partly empty row groups are written full again.
+- A compaction gives back 13.2 GB, 64% of the file. duckdb_compact_lake()
+  (DWL-13 step 4) does this in place.
+- Time of the copy: not recorded in E-sizes.txt (about a minute from the
+  file times).
+
+
+Conclusions for DWL-13
+======================
+
+- History makes the file grow linearly with the archive (about 19 bytes
+  per order line row here), with no waste.
+- History requests give space back inside the file at once (no undo) or
+  when final (undo); the file never shrinks by itself.
+- After large requests most of the file can be free (55.8% here);
+  duckdb_compact_lake() gives it back (64% of the file here).

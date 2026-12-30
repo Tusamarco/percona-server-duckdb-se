@@ -32,6 +32,8 @@ SELECT TABLE_SCHEMA, TABLE_NAME, STATE, RETAIN_HISTORY, PRIMARY_KEY
 | `RETAIN_HISTORY` | VARCHAR(3) | `YES` for history tables, `NO` otherwise. |
 | `PRIMARY_KEY` | VARCHAR(2048), NULL | Primary key columns, `a, b`. NULL for copies loaded before the key was recorded (the applier fills it). |
 | `WEIGHT_COLUMNS` | VARCHAR(2048), NULL | Columns with a hidden weight column (non-binary collations; see [Collations](../architecture/collations.md)). NULL if none, or for a copy loaded before weights existed. |
+| `CLUSTER_BY` | VARCHAR(64), NULL | The column the rows were sorted by at the load ([`cluster_by`](../using/tables.md#cluster-by)); follows a rename made in place. NULL: primary key order. |
+| `CLUSTER_RUNS` | BIGINT UNSIGNED, NULL | Sorted runs the load wrote (1: fully sorted; more for tables larger than a quarter of `duckdb_memory_limit`, and for archived rows). NULL when not clustered. |
 | `LOAD_BINLOG_FILE` | VARCHAR(512), NULL | Binary log file at load time. |
 | `LOAD_BINLOG_POSITION` | BIGINT UNSIGNED, NULL | Binary log position at load time. |
 | `LOAD_GTID_SET` | VARCHAR(65535), NULL | GTID set at load time. With the two columns above: the applier skips what the load already contains. |
@@ -40,6 +42,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME, STATE, RETAIN_HISTORY, PRIMARY_KEY
 | `HISTORY_UNDO_DAYS` | INT UNSIGNED | The table's `history_undo_days` (0: no undo), capped at [`duckdb_history_undo_max_retention_days`](variables.md#duckdb_history_undo_max_retention_days). |
 | `APPLY_LAG_SECONDS` | DOUBLE, NULL | The copy's apply lag; see [Apply lag](#apply-lag). |
 | `APPLIED_ROWS` | BIGINT UNSIGNED | Rows the applier wrote in the copy since the server started (deletes, archive marks, inserts: an UPDATE counts 2). For all tables: [`duckdb_apply_rows_written`](status.md#duckdb_apply_rows_written). |
+| `DATA_BYTES` | BIGINT UNSIGNED | Bytes of the storage blocks holding the copy, history rows included; NULL if it cannot be read. Computed only when the query reads the column: it scans the copy's storage metadata, which grows with the table, so `SELECT *` pays for it and a query that names other columns does not. Rows not yet checkpointed (still in the WAL) are not counted, and small copies can share a block, which then counts in each. For the whole file: [`duckdb_lake_used_bytes`](status.md#duckdb_lake_used_bytes). |
 
 ### States
 

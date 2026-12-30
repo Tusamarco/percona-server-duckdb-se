@@ -56,7 +56,8 @@ SET SESSION duckdb_history_scope = LIVE;
 SELECT COUNT(*) FROM hist;
 SELECT v FROM hist WHERE id = 50;
 SELECT COUNT(*) FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) r FROM hist) x;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM hist;
+--let $full_query= SELECT COUNT(*) FROM hist
+--source ../include/full_scope.inc
 PREPARE s FROM 'SELECT COUNT(*) FROM hist';
 SET SESSION duckdb_history_scope = FULL;
 EXECUTE s;

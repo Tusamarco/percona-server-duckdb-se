@@ -418,6 +418,12 @@ SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ customer, SUM(amount)
 SHOW GLOBAL STATUS LIKE 'duckdb_offload_queries';
 ```
 
+A hint on a `duckdb_` variable works on Percona Server, which this
+tutorial uses. MySQL does not let `SET_VAR` set plugin variables: there
+the plugin refuses the statement (instead of letting the server ignore the
+hint), and `SET SESSION` is the way (manual, Queries, "SET_VAR on Percona
+Server and MySQL").
+
 For every new session, and after restarts (`SET PERSIST` writes
 `mysqld-auto.cnf`):
 
@@ -1140,7 +1146,7 @@ SELECT COUNT(*), MIN(read_at) FROM readings;                -- live + archived
 SELECT DATE(read_at) AS day, COUNT(*), AVG(value)
   FROM readings GROUP BY day ORDER BY day LIMIT 5;          -- history of January
 
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM readings;   -- per query
+SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM readings;   -- per query (Percona Server)
 SET SESSION duckdb_history_scope = LIVE;
 SHOW GLOBAL STATUS LIKE 'duckdb_apply_purge_transactions';
 SHOW GLOBAL STATUS LIKE 'duckdb_apply_archived_rows';
@@ -1853,6 +1859,7 @@ SELECT * FROM information_schema.DUCKDB_TABLES;
 | `STATE` | `LOADED` (kept current), `REFRESHING` (being reloaded after a DDL), `STALE` (no longer updated: a dropped history table, or a DDL the copy could not follow), `REFRESH_PENDING` (a refresh waits for a later RENAME). |
 | `RETAIN_HISTORY` | YES for history copies. |
 | `PRIMARY_KEY`, `WEIGHT_COLUMNS` | Key columns; columns with a hidden weight column. |
+| `CLUSTER_BY`, `CLUSTER_RUNS` | The column the rows were sorted by at the load (the `cluster_by` attribute) and the number of sorted runs (1: fully sorted); NULL: primary key order. |
 | `LOAD_BINLOG_FILE`, `LOAD_BINLOG_POSITION`, `LOAD_GTID_SET` | Where the load was taken: the applier starts from there for this table. |
 | `REFRESH_ROWS_DONE`, `REFRESH_ROWS_TOTAL` | While `REFRESHING`: rows reloaded so far, rows expected (section 5.1); NULL otherwise. |
 | `HISTORY_UNDO_DAYS` | The table's `history_undo_days` attribute (0: no undo of history requests). |

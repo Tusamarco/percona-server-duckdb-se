@@ -58,6 +58,12 @@ bool offload_wait_applied(THD *thd);
     of the binary log the first time). true on error. */
 bool session_commit_position(THD *thd, BinlogPos *pos);
 
+/** A statement of this session wrote through another connection (the chunks
+    of duckdb_import commit in an internal session): the session's next
+    offloaded query must also wait for those commits. Moves the session's
+    position to the current end of the binary log. Never throws. */
+void note_writes_by_other_session(THD *thd);
+
 /** duckdb_ddl_wait_refresh and duckdb_ddl_wait_refresh_timeout (seconds, 0 =
     no limit) of the session (ha_duckdb.cc). */
 bool ddl_wait_refresh(THD *thd);

@@ -138,6 +138,20 @@ int close_connection(handlerton *, THD *thd) {
 // earlier commits too until a commit of the session moves it (DWL#10 10b,
 // 2026-12-12: an empty position was kept, and a later query of the session
 // could read DuckDB before the session's own earlier writes were applied).
+// Everything committed before now: the reader's last notified commit, not
+// the binary log end, which after a rotation lies in a file of headers only
+// that the reader reads only with the next commit (a session's first query
+// then waited for the whole duckdb_offload_wait_timeout_ms, found
+// 2026-12-29). true on error.
+bool last_committed(BinlogPos *pos) {
+  if (BinlogReader::instance().committed_position(pos)) return false;
+  Log_info info;
+  if (!mysql_bin_log.is_open() || mysql_bin_log.get_current_log(&info) != 0)
+    return true;
+  *pos = BinlogPos{binlog_base_name(info.log_file_name), info.pos};
+  return false;
+}
+
 bool freshness_target(THD *thd, BinlogPos *target) {
   {
     std::lock_guard<std::mutex> guard(g_commit_mutex);
@@ -147,10 +161,7 @@ bool freshness_target(THD *thd, BinlogPos *target) {
       return false;
     }
   }
-  Log_info info;
-  if (!mysql_bin_log.is_open() || mysql_bin_log.get_current_log(&info) != 0)
-    return true;
-  *target = BinlogPos{binlog_base_name(info.log_file_name), info.pos};
+  if (last_committed(target)) return true;
   {
     std::lock_guard<std::mutex> guard(g_commit_mutex);
     // A commit of the session recorded meanwhile is newer: it stays.
@@ -1293,6 +1304,26 @@ void install_offload_hooks(handlerton *hton) {
 
 bool session_commit_position(THD *thd, BinlogPos *pos) {
   return freshness_target(thd, pos);
+}
+
+// The commits of another connection are not recorded for this one by
+// after_commit (it keys on the committing thread), so a session already
+// registered kept its own last commit as its position and could read DuckDB
+// before the applier reached the other connection's commits. The last
+// commit now (last_committed()) is past them: they committed before we are
+// called.
+void note_writes_by_other_session(THD *thd) {
+  try {
+    BinlogPos end;
+    if (last_committed(&end)) return;
+    {
+      std::lock_guard<std::mutex> guard(g_commit_mutex);
+      g_last_commit[thd->thread_id()] = end;
+    }
+    thd_set_ha_data(thd, g_hton, &g_session_marker);
+  } catch (...) {
+    // The next query then waits for the session's own last commit only.
+  }
 }
 
 OffloadStatus offload_status() {

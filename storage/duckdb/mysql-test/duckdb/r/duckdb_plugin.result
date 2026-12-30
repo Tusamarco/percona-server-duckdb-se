@@ -22,6 +22,8 @@ duckdb_apply_batch_max_trx
 duckdb_apply_debug_log
 duckdb_apply_gap_action
 duckdb_apply_start_position
+duckdb_binlog_disk_action
+duckdb_binlog_disk_min_free
 duckdb_checkpoint_threshold
 duckdb_data_path
 duckdb_ddl_wait_refresh

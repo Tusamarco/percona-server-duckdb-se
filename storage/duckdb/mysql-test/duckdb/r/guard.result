@@ -48,7 +48,7 @@ v
 SELECT COUNT(*) FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) r FROM hist) x;
 COUNT(*)
 70
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM hist;
+SELECT COUNT(*) FROM hist;
 COUNT(*)
 100
 PREPARE s FROM 'SELECT COUNT(*) FROM hist';

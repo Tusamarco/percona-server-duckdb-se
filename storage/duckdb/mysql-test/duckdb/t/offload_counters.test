@@ -45,14 +45,22 @@ SET SESSION duckdb_offload_float_aggregates = REFUSE;
 --let $query= SELECT g, SUM(d), AVG(d), MIN(f), MAX(r), COUNT(f) FROM fa GROUP BY g ORDER BY g
 --source ../include/duckdb_compare.inc
 --echo # APPROXIMATE: they run in DuckDB (values where the order cannot matter)
---let $query= SELECT /*+ SET_VAR(duckdb_offload_float_aggregates = APPROXIMATE) */ g, SUM(r), AVG(r) FROM fa WHERE id IN (1, 2, 6) GROUP BY g ORDER BY g
+--let $query= SELECT g, SUM(r), AVG(r) FROM fa WHERE id IN (1, 2, 6) GROUP BY g ORDER BY g
+--let $session_var= duckdb_offload_float_aggregates
+--let $session_value= APPROXIMATE
+--source ../include/session_var_set.inc
 --source ../include/duckdb_compare.inc
+--source ../include/session_var_restore.inc
 SET SESSION duckdb_offload_float_aggregates = DEFAULT;
 --let $query= SELECT COUNT(*) FROM fa HAVING SUM(r) > 0
 --source ../include/duckdb_compare.inc
 --echo # REFUSE per statement
---let $query= SELECT /*+ SET_VAR(duckdb_offload_float_aggregates = REFUSE) */ AVG(f) FROM fa WHERE id IN (4, 5)
+--let $query= SELECT AVG(f) FROM fa WHERE id IN (4, 5)
+--let $session_var= duckdb_offload_float_aggregates
+--let $session_value= REFUSE
+--source ../include/session_var_set.inc
 --source ../include/duckdb_refused.inc
+--source ../include/session_var_restore.inc
 --error ER_WRONG_VALUE_FOR_VAR
 SET SESSION duckdb_offload_float_aggregates = EXACT;
 
@@ -77,7 +85,11 @@ SELECT @@duckdb_offload_wait_timeout_ms;
 SET SESSION duckdb_offload_wait_timeout_ms = 20000;
 --let $w0= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_offload_waits', Value, 1)
 INSERT INTO fa VALUES (7, 3, 7, 7, 7.00, 'g');
-SELECT /*+ SET_VAR(duckdb_offload_wait_timeout_ms = 30000) */ COUNT(*) FROM fa WHERE g = 3;
+--let $session_var= duckdb_offload_wait_timeout_ms
+--let $session_value= 30000
+--source ../include/session_var_set.inc
+SELECT COUNT(*) FROM fa WHERE g = 3;
+--source ../include/session_var_restore.inc
 --let $w1= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_offload_waits', Value, 1)
 --disable_query_log
 --eval SELECT $w1 - $w0 > 0 AS waited
@@ -93,7 +105,11 @@ SET SESSION use_secondary_engine = ON, secondary_engine_cost_threshold = 0;
 --source ../include/duckdb_compare.inc
 SET SESSION use_secondary_engine = ON;
 --echo # refused (runs on InnoDB) with the hint
-SELECT /*+ SET_VAR(optimizer_switch = 'materialization=on') SET_VAR(duckdb_offload_float_aggregates = REFUSE) */ id, SUM(f) FROM fa WHERE id IN (SELECT a FROM fb) GROUP BY id ORDER BY id;
+--let $session_var= duckdb_offload_float_aggregates
+--let $session_value= REFUSE
+--source ../include/session_var_set.inc
+SELECT /*+ SET_VAR(optimizer_switch = 'materialization=on') */ id, SUM(f) FROM fa WHERE id IN (SELECT a FROM fb) GROUP BY id ORDER BY id;
+--source ../include/session_var_restore.inc
 SELECT id FROM fa WHERE id IN (SELECT a FROM fb) ORDER BY id;
 --let $sw1= `SELECT @@optimizer_switch`
 --disable_query_log

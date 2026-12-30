@@ -115,6 +115,11 @@ class BinlogReader {
         the reader thread (no DuckDB call on the session that asks). */
     unsigned long long memory_used{0};
     unsigned long long temp_storage{0};
+    /** DWL#13 step 2: used and free blocks of repository.duckdb times the
+        block size (pragma_database_size()), sampled with the memory. Blocks
+        freed by deletes or an unload count as free after a checkpoint. */
+    unsigned long long lake_used_bytes{0};
+    unsigned long long lake_free_bytes{0};
     /** Where the applier's time goes (DWL#11 11a), microseconds since it
         started: reading and decoding events, writing batches in DuckDB,
         the applied position and COMMIT, refreshes after DDL. */
@@ -177,11 +182,30 @@ class BinlogReader {
     committed. It only records the position and wakes the reader.
   */
   void notify_committed(const char *file, my_off_t pos);
+  /**
+    The end of the last transaction committed in the binary log (notified by
+    after_commit, or the binary log end when the reader started); false when
+    the reader is not running or knows none. A rotation (FLUSH BINARY LOGS,
+    max_binlog_size) moves the binary log end into a file that holds only
+    headers, which the reader reads only with the next commit: a wait for
+    that end would never finish. Every commit acknowledged to its client
+    has been notified, so this position covers whatever a session can know
+    is committed.
+  */
+  bool committed_position(BinlogPos *pos);
   Status status();
   /** Bytes of binary log between the applied position and the end of the
       binary log, across files (file sizes from the binary log directory); 0
       when everything is applied. */
   unsigned long long lag_bytes();
+  /** DWL#13 step 2: bytes of the binary log files the server cannot purge
+      because the applier still needs them, from the file it protects to the
+      file before the current one (the server never purges the current
+      one). 0 when the applier is stopped or works in the current file. */
+  unsigned long long held_binlog_bytes();
+  /** DWL#13 step 3: the oldest binary log file the applier protects, or
+      empty when it protects none. */
+  std::string held_binlog_file();
   /** DWL#11 11f: the applier's view of one copy, for
       INFORMATION_SCHEMA.DUCKDB_TABLES. */
   struct TableApply {
@@ -539,6 +563,8 @@ class BinlogReader {
   // DuckDB memory sample (duckdb_memory()), written by the reader thread.
   std::atomic<unsigned long long> m_memory_used{0};
   std::atomic<unsigned long long> m_temp_storage{0};
+  std::atomic<unsigned long long> m_lake_used_bytes{0};
+  std::atomic<unsigned long long> m_lake_free_bytes{0};
   std::chrono::steady_clock::time_point m_memory_sampled{};
   /** Samples duckdb_memory() when the last sample is 5 s old (reader thread,
       outside m_mutex). */

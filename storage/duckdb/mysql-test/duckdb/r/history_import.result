@@ -24,13 +24,13 @@ ALTER TABLE c SECONDARY_LOAD;
 SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM h WHERE id IN (1, 3, 4);
 SET gtid_next = 'AUTOMATIC';
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+SELECT id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
 id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
 1	1.50	One	x	a,c	-838:59:59.000	2026-12-24 15:00:00.123456	2026-12-24 10:00:00	{"a": [1, 2], "b": 1}	ÿ\	ab	2024	10	1.1	cafÃ©
 2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 3	3.25	NULL	z	b	00:00:01.000	2026-06-01 05:00:00.000000	2020-01-01 00:00:00	[1, "x"]	A	z	1901	1	-2.5	x
 4	4.00	Four	x	a	100:00:00.000	2026-01-01 05:00:00.000000	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
+SELECT id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
 id
 1
 3
@@ -61,38 +61,38 @@ SELECT duckdb_history_delete('DELETE FROM h WHERE id IN (1, 3, 4)', FALSE) AS re
 result
 request <n>: 3 rows deleted; undo skipped (session: duckdb_history_undo = OFF)
 SET SESSION duckdb_history_undo = ON;
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+SELECT id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
 id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
 2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 SELECT duckdb_history_import('{"dir": "c"}') AS result;
 result
 test.h: request <n>, 3 archived rows imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>)
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+SELECT id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
 id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
 1	1.50	One	x	a,c	-838:59:59.000	2026-12-24 15:00:00.123456	2026-12-24 10:00:00	{"a": [1, 2], "b": 1}	ÿ\	ab	2024	10	1.1	cafÃ©
 2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 3	3.25	NULL	z	b	00:00:01.000	2026-06-01 05:00:00.000000	2020-01-01 00:00:00	[1, "x"]	A	z	1901	1	-2.5	x
 4	4.00	Four	x	a	100:00:00.000	2026-01-01 05:00:00.000000	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
+SELECT id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
 id
 1
 3
 # undo, then from JSON, then Parquet finds them present
 result
 request <n> undone: 3 imported rows removed, 0 replaced rows given their values back
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) FROM h;
+SELECT COUNT(*) FROM h;
 COUNT(*)
 1
 SELECT duckdb_history_import('{"dir": "j"}') AS result;
 result
 test.h: request <n>, 3 archived rows imported, 0 already present, 0 different, 1 live rows in the file not imported (they go through InnoDB), undo for 1 day(s): SELECT duckdb_history_undo(<n>)
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
+SELECT id, amount, s, e, st, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h ORDER BY id;
 id	amount	s	e	st	t	ts	d	j	b	ch	y	bt	f	l1
 1	1.50	One	x	a,c	-838:59:59.000	2026-12-24 15:00:00.123456	2026-12-24 10:00:00	{"a": [1, 2], "b": 1}	ÿ\	ab	2024	10	1.1	cafÃ©
 2	2.00		y		12:34:56.500	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 3	3.25	NULL	z	b	00:00:01.000	2026-06-01 05:00:00.000000	2020-01-01 00:00:00	[1, "x"]	A	z	1901	1	-2.5	x
 4	4.00	Four	x	a	100:00:00.000	2026-01-01 05:00:00.000000	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
+SELECT id FROM h WHERE s = 'ONE' OR l1 = 'CAFE' OR e = 'z' ORDER BY e, id;
 id
 1
 3
@@ -119,12 +119,12 @@ Warning	3877	test.h, replaced in the copy: id = 3, archived at <time>
 SHOW WARNINGS;
 Level	Code	Message
 Warning	3877	test.h, replaced in the copy: id = 3, archived at <time>
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+SELECT id, amount FROM h WHERE id = 3;
 id	amount
 3	3.25
 result
 request <n> undone: 0 imported rows removed, 1 replaced rows given their values back
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount FROM h WHERE id = 3;
+SELECT id, amount FROM h WHERE id = 3;
 id	amount
 3	9.99
 # An archive time range: only the rows archived in it
@@ -145,7 +145,7 @@ SET SESSION duckdb_history_check_only = OFF;
 SELECT duckdb_history_import('{"dir": "hand"}') AS result;
 result
 test.h: request <n>, 2 archived rows imported, 0 already present, 0 different, undo for 1 day(s): SELECT duckdb_history_undo(<n>)
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ id, amount, s, e, st, e + 0 AS en, st + 0 AS sn, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h WHERE id >= 30 ORDER BY id;
+SELECT id, amount, s, e, st, e + 0 AS en, st + 0 AS sn, t, ts, d, j, b, ch, y, bt + 0 AS bt, f, l1 FROM h WHERE id >= 30 ORDER BY id;
 id	amount	s	e	st	en	sn	t	ts	d	j	b	ch	y	bt	f	l1
 30	7.50	Thirty	y	a,b	2	3	01:02:03.000	2026-12-24 10:00:00.000000	2026-12-24 00:00:00	{"a": [1, 2.5], "b": 1}		q	2000	15	0.5	Ã©tÃ©
 31	8.00	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL

@@ -105,7 +105,8 @@ place, in this order:
    [`duckdb_query_lane`](../reference/variables.md#duckdb_query_lane) =
    `SHORT` or `HEAVY` decides. It is a session variable (its global value is
    the default of new sessions) and can be set for one statement with an
-   [optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html).
+   [optimizer hint](https://dev.mysql.com/doc/refman/9.7/en/optimizer-hints.html)
+   on Percona Server (on MySQL with `SET SESSION`, [SET_VAR on Percona Server and MySQL](../using/queries.md#set_var-on-percona-server-and-mysql)).
    No privilege is needed. The default, `AUTO`, goes on to the next rules.
 
     ```sql

@@ -2520,6 +2520,11 @@ the work goes on (every 250 ms for a load, about every 100 ms for waits).</p>
 <td>A later phase of the load: <code>reading purges from the binary log</code> (a history copy refreshed after DDL reads the rows purged since the DDL back from the binary log), <code>committing</code>, <code>swapping the copy</code>, or <code>copying archived rows, swapping</code> (history copies and adoptions).</td>
 </tr>
 <tr>
+<td><code>DuckDB duckdb_rewrite_copy of db.t: &lt;phase&gt; (N rows), S s</code></td>
+<td>copy load</td>
+<td><a href="../functions/#duckdb_rewrite_copy"><code>duckdb_rewrite_copy</code></a> at work: <code>waiting for the binlog applier</code> (it waits for the apply mutex), <code>rewriting the live rows</code>, <code>rewriting the archived rows</code>, <code>swapping the copy</code>; N rows rewritten so far.</td>
+</tr>
+<tr>
 <td><code>Waiting for DuckDB copy refresh of db.t: N of about M rows (P%), S s</code></td>
 <td>waiting for copy refresh</td>
 <td>The applier's refresh worker is rebuilding the copy; the progress is the refresh's. When the wait started as a wait for the applier, a later phase comes first (<code>committing, N of about M rows ...</code>).</td>

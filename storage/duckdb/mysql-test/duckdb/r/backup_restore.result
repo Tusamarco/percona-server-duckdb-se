@@ -8,7 +8,7 @@ ALTER TABLE bk SECONDARY_LOAD;
 SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM bk WHERE id <= 2;
 SET gtid_next = 'AUTOMATIC';
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk;
+SELECT COUNT(*) AS full_rows FROM bk;
 full_rows
 6
 # Refused: a relative path, a missing directory, outside secure_file_priv
@@ -53,7 +53,7 @@ nothing_pending
 # restart
 Pattern "binlog applier: restored backup: binary log segment replayed up to binlog.[0-9]+:[0-9]+; applying from binlog.000001" found
 # The copy keeps its archived rows and equals InnoDB
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk;
+SELECT COUNT(*) AS full_rows FROM bk;
 full_rows
 6
 SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%2 archived%' AS identical;
@@ -74,7 +74,7 @@ ended
 1
 # restart
 # SELECT id, v FROM bk ORDER BY id
-SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ COUNT(*) AS full_rows FROM bk;
+SELECT COUNT(*) AS full_rows FROM bk;
 full_rows
 7
 SELECT duckdb_check_copy('bk') LIKE '%identical, 4 rows%3 archived%' AS identical;

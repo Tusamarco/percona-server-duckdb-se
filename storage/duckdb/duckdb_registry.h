@@ -86,6 +86,12 @@ struct LoadedTable {
   /** Columns with a weight column "__w_<column>" in the copy (\x1f
       separated; DWL#6 step A); empty for copies loaded before A1. */
   std::string weight_columns;
+  /** The column the live rows were sorted by at the load ("cluster_by",
+      DWL#24 24b); empty: in primary key order. */
+  std::string cluster_by;
+  /** Sorted runs the load wrote (live, purged and archived rows); 0 when
+      not clustered. One run: fully sorted. */
+  unsigned long long cluster_runs{0};
   /** GTID set executed when the table was loaded (DWL#4 skips it). */
   std::string load_gtid_set;
   /** Binary log position at load time; empty for tables loaded before 4a. */
@@ -126,6 +132,8 @@ struct TableState {
   std::string pending_from;
   std::string pk_columns;
   std::string weight_columns;
+  std::string cluster_by;
+  unsigned long long cluster_runs{0};
   BinlogPos load_position;
   /** Changes are applied to the copy. */
   bool usable() const { return !stale && !refresh_pending; }
@@ -157,13 +165,22 @@ class Registry {
   void add(const std::string &db, const std::string &table,
            bool retain_history, const std::string &load_gtid_set,
            const BinlogPos &load_position, const std::string &pk_columns,
-           const std::string &weight_columns, unsigned undo_days = 0);
+           const std::string &weight_columns, unsigned undo_days = 0,
+           const std::string &cluster_by = std::string(),
+           unsigned long long cluster_runs = 0);
   /** Records the primary key of a copy loaded before step 3b. */
   void set_pk_columns(const std::string &db, const std::string &table,
                       const std::string &pk_columns);
   /** The columns with a weight column, after a change in place (DWL#11). */
   void set_weight_columns(const std::string &db, const std::string &table,
                           const std::string &weight_columns);
+  /** The clustering column after a column change in place (DWL#24 24b);
+      empty: no longer clustered (runs 0). */
+  void set_cluster_by(const std::string &db, const std::string &table,
+                      const std::string &cluster_by);
+  /** The runs after duckdb_rewrite_copy() (DWL#13 step 4). */
+  void set_cluster_runs(const std::string &db, const std::string &table,
+                        unsigned long long runs);
   /** Copies the entry's fields; false if the table is not in the registry. */
   bool snapshot(const std::string &db, const std::string &table,
                 TableState *state);

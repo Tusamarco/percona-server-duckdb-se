@@ -32,6 +32,11 @@
     duckdb_crash_in_place         column change in place (DWL#11 11d),
                                   before its COMMIT
     duckdb_crash_history_request  history request applied, before COMMIT
+    duckdb_crash_rewrite_between  duckdb_rewrite_copy: rows rewritten,
+                                  before the swap (DWL#13 step 4)
+    duckdb_crash_compact_copied   duckdb_compact_lake: the copy written and
+                                  checked, before the renames
+    duckdb_crash_compact_renames  duckdb_compact_lake: between the renames
 
   A DDL refresh runs the load: the load points cover it too.
 */

@@ -900,6 +900,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="How a replica works with the plugin">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-managed-source-amazon-rds-aurora" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A managed source (Amazon RDS, Aurora)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2402,6 +2419,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="How a replica works with the plugin">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-managed-source-amazon-rds-aurora" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A managed source (Amazon RDS, Aurora)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2515,6 +2549,23 @@ replication applier, restarts and tagged purges all work on a replica.</p>
 covered by the MTR tests of replicated history requests, restores and
 imports (the <code>*_rpl</code> tests). A load on the source is then replicated and
 loads the copy on the replica too.</p>
+<h3 id="a-managed-source-amazon-rds-aurora">A managed source (Amazon RDS, Aurora)<a class="headerlink" href="#a-managed-source-amazon-rds-aurora" title="Permanent link">&para;</a></h3>
+<p>The plugin cannot be loaded into a managed service, but a self-managed
+server with the plugin can be a replica of one. This setup is <strong>not tested
+yet</strong>. From the services' documentation:</p>
+<ul>
+<li>The source must be a version that MySQL supports replicating to 9.7:
+  RDS for MySQL 8.4 or 9.7, or Aurora MySQL 8.4. A source based on 8.0
+  (RDS for MySQL 8.0, Aurora MySQL 3) is not supported, because 8.0 to
+  9.7 skips 8.4 LTS.</li>
+<li>On the source, set <code>binlog_format = ROW</code>, <code>gtid_mode = ON</code> and
+  <code>enforce_gtid_consistency = ON</code> in its parameter group (RDS 8.4 defaults
+  to <code>gtid_mode = OFF_PERMISSIVE</code>), and keep the binary logs long enough
+  for the replica to catch up (RDS keeps none by default and at most
+  7 days).</li>
+<li>History tables need tagged purges on the source. Aurora MySQL documents
+  tagged GTIDs from 8.4.10; RDS for MySQL does not document them.</li>
+</ul>
 <h2 id="why-loads-need-sql_log_bin-0">Why loads need <code>sql_log_bin = 0</code><a class="headerlink" href="#why-loads-need-sql_log_bin-0" title="Permanent link">&para;</a></h2>
 <p>This is server behavior, not a choice of the plugin. MySQL writes
 <code>ALTER TABLE ... SECONDARY_LOAD</code>, <code>SECONDARY_UNLOAD</code> and

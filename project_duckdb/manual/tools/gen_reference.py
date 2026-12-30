@@ -234,7 +234,12 @@ def build(args):
            "Every variable is a plugin variable: in an option file use the "
            "`loose-` prefix (`loose-duckdb_memory_limit = 4G`), so that the "
            "server still starts when the plugin is not loaded. Scope, type, "
-           "default and range are taken from the code and a running server.",
+           "default and range are taken from the code and a running server. "
+           "SET_VAR: the variable can be set for one statement with the "
+           "`SET_VAR` optimizer hint on Percona Server; MySQL never lets "
+           "`SET_VAR` set a plugin variable, so there the guard refuses such "
+           "a statement and `SET SESSION` is the way "
+           "([Queries](../using/queries.md#set_var-on-percona-server-and-mysql)).",
            "", "## Summary", "",
            "| Name | Cmd-Line | Option File | System Var | Var Scope | Dynamic | SET_VAR |",
            "|---|---|---|---|---|---|---|"]
@@ -255,7 +260,8 @@ def build(args):
                 ("System Variable", f"`{n}`"),
                 ("Scope", "Global, Session" if c["session"] else "Global"),
                 ("Dynamic", yes(c["dynamic"])),
-                ("SET_VAR Hint Applies", yes(c["hint"])),
+                ("SET_VAR Hint Applies",
+                 "Yes (Percona Server; not on MySQL)" if c["hint"] else "No"),
                 ("Persistable", yes(c["persist"])),
                 ("Type", type_of(c, n)),
                 ("Default Value", default)]
@@ -290,6 +296,9 @@ def build(args):
         if show == "SHOW_BOOL":
             return "Boolean"
         v = sstatus.get(n, [""])[0]
+        # A SHOW_FUNC that sets SHOW_BOOL itself (duckdb_binlog_disk_stop).
+        if v in ("ON", "OFF"):
+            return "Boolean"
         return "Integer" if re.fullmatch(r"-?\d+", v or "0") else "String"
 
     out = ["# Status variables", "",

@@ -1,0 +1,58 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# Bug fix (2026-12-29, found by binlog_disk_stop): the freshness wait of a
+# session's first offloaded query (duckdb_offload_wait_applied) used the end
+# of the binary log as its target. After a rotation with no commit since,
+# that end is in a file of headers only, which the reader reads only with
+# the next commit: the query waited duckdb_offload_wait_timeout_ms, then ran
+# on InnoDB (with FORCED: an error, applier_behind). The target is now the
+# last commit the reader was told about.
+--source ../include/have_duckdb.inc
+
+CREATE TABLE t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 10), (2, 20);
+ALTER TABLE t SECONDARY_LOAD;
+INSERT INTO t VALUES (3, 30);
+--source ../include/wait_applier.inc
+
+--echo # A rotation, nothing committed since
+FLUSH BINARY LOGS;
+FLUSH BINARY LOGS;
+let $timeouts = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_offload_wait_timeouts'`;
+
+--echo # A new session's first query: no wait timeout, the answer from DuckDB
+--connect (con1, localhost, root,,)
+SET SESSION duckdb_offload_wait_timeout_ms = 3000;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+--disconnect con1
+--connection default
+--disable_query_log
+eval SELECT VARIABLE_VALUE - $timeouts AS new_timeouts FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_offload_wait_timeouts';
+--enable_query_log
+
+--echo # A commit after the rotation is still waited for
+--connect (con2, localhost, root,,)
+INSERT INTO t VALUES (4, 40);
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+--disconnect con2
+--connection default
+--connect (con3, localhost, root,,)
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+--disconnect con3
+--connection default
+
+DROP TABLE t;

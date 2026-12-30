@@ -20,7 +20,9 @@ registered, the plugin does not load.
 
 Needed to set
 [`duckdb_history_scope`](variables.md#duckdb_history_scope) to `FULL`, at
-session or global level, or with a `SET_VAR` hint.
+session or global level, or with a `SET_VAR` hint (Percona Server; MySQL
+does not let `SET_VAR` set plugin variables, see [SET_VAR on Percona Server
+and MySQL](../using/queries.md#set_var-on-percona-server-and-mysql)).
 
 ```sql
 GRANT DUCKDB_HISTORY_READER ON *.* TO 'analyst'@'%';
@@ -29,8 +31,9 @@ SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ ...;   -- per query
 ```
 
 - Without the privilege `SET` fails with error 1227
-  (`ER_SPECIFIC_ACCESS_DENIED_ERROR`); the hint gives a warning and is
-  ignored.
+  (`ER_SPECIFIC_ACCESS_DENIED_ERROR`). The server would ignore the hint
+  with a warning and run the query on live rows; the guard refuses the
+  query instead (error 3877, "needs the DUCKDB_HISTORY_READER privilege").
 - A query that runs under FULL scope without the privilege (for example
   when the global value is FULL) is refused with
   `history_scope_full_without_privilege`.
@@ -86,6 +89,7 @@ GRANT SELECT, DELETE, UPDATE ON shop.orders_h TO 'dba'@'localhost';
 | A purge (`SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge'`) | `TRANSACTION_GTID_TAG` plus one of `SYSTEM_VARIABLES_ADMIN`, `SESSION_VARIABLES_ADMIN` or `REPLICATION_APPLIER`; requires `gtid_mode = ON`. See [History, purge and scope](../using/history.md). |
 | Read [`INFORMATION_SCHEMA.DUCKDB_TABLES`](information-schema.md#duckdb_tables) and [`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests) | `PROCESS`. Without it the tables are empty, as InnoDB's INFORMATION_SCHEMA tables. |
 | [`duckdb_check_copy`](functions.md#duckdb_check_copy) | `SELECT` on the table. |
+| [`duckdb_rewrite_copy`](functions.md#duckdb_rewrite_copy), [`duckdb_compact_lake`](functions.md#duckdb_compact_lake) | `BACKUP_ADMIN`. |
 | [`duckdb_backup_begin`](functions.md#duckdb_backup_begin), [`duckdb_backup_end`](functions.md#duckdb_backup_end) | `BACKUP_ADMIN` and `FILE`; the target directory inside `secure_file_priv`. |
 | [`duckdb_export`](functions.md#duckdb_export) | `FILE` and `SELECT` on every table; `DUCKDB_HISTORY_READER` for scope `FULL` on history tables. Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |
 | [`duckdb_import`](functions.md#duckdb_import) | `FILE`, and `INSERT` on every table (and `UPDATE` with modes `missing` and `replace`); the rows are written with the caller's account, so `read_only` and `super_read_only` apply. Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |

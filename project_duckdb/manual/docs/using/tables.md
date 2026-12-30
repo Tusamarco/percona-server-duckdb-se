@@ -172,5 +172,64 @@ ALTER TABLE orders_h SECONDARY_ENGINE = duckdb,
 | `retain_history` | boolean | Keep purged rows as archived rows. Requires `sync_binlog = 1`. |
 | `history_undo_days` | integer ≥ 1 | Days during which [`duckdb_history_delete`](history-requests.md) and `duckdb_history_update` on this table can be undone. Requires `retain_history`. At most [`duckdb_history_undo_max_retention_days`](../reference/variables.md#duckdb_history_undo_max_retention_days) (default 1): above it, an explicit `SECONDARY_LOAD` is refused, and a value set through DDL is capped. Absent: no undo. Changing only this attribute does not reload the copy. |
 | `adopt_history_from` | string `"db.table"` or `"table"` | At the next `SECONDARY_LOAD`, take over the stale history copy of another table (see [Detach and reattach](detach-reattach.md#adopt-history-from)). Requires `retain_history`. |
+| `cluster_by` | string, a column name | Sort the copy's rows by this column at every load (see [Row order](#cluster-by)). |
 
 Any other key is an error at load time.
+
+### Row order (cluster_by) {#cluster-by}
+
+DuckDB keeps the minimum and maximum of every column for each group of
+about 122,880 rows, and a scan skips the groups a filter cannot match. A
+copy is written in primary key order, so a filter on another column (a
+date range, a customer) usually finds matching rows in every group and
+skips nothing. With `cluster_by` the load sorts the rows by that column,
+then by the primary key: the rows of a range sit in a few groups and
+DuckDB reads only those.
+
+```sql
+CREATE TABLE orders (id BIGINT PRIMARY KEY, created DATE, ...)
+  SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "created"}';
+```
+
+- The order is made by the load: `SECONDARY_LOAD`, a reload, and the
+  rebuild of the copy after a DDL. Rows the applier writes later are
+  appended in commit order, so the order degrades with changes until the
+  next load.
+- NULLs come last. A column whose collation DuckDB cannot compare is
+  sorted by its hidden weight column, which is the order MySQL uses.
+- Large tables are sorted in runs. A run holds at most a quarter of
+  [`duckdb_memory_limit`](../reference/variables.md#duckdb_memory_limit)
+  (estimated from InnoDB's mean row length), so its sort never spills to
+  disk and the temporary directory never has to hold the table. A table
+  that fits in one run is fully sorted. With several runs, a filter on the
+  column reads about one row group (122,880 rows) per run instead of every
+  row group: for example 10 billion rows in runs of 10 million read about
+  1,000 of 81,000 row groups for a narrow range.
+  [`DUCKDB_TABLES.CLUSTER_RUNS`](../reference/information-schema.md) shows
+  the number of runs (1: fully sorted). A larger memory limit gives fewer,
+  longer runs.
+- History copies: the live rows are sorted, and the archived rows follow,
+  sorted in runs of their own (by the value).
+- An explicit `SECONDARY_LOAD` refuses a column that does not exist and
+  JSON, spatial and VECTOR columns. A rebuild after a DDL (for example the
+  column was dropped) never fails for this: it loads the copy in primary
+  key order and writes a warning to the error log.
+- Renaming the column with a change made in place keeps the order and
+  [`DUCKDB_TABLES.CLUSTER_BY`](../reference/information-schema.md) shows
+  the new name; update the attribute too, or the next load refuses (or,
+  for a rebuild, loads in primary key order). Dropping the column clears
+  `CLUSTER_BY`.
+- Changing only the attribute does not reload the copy: it applies at the
+  next load.
+- A top-N (`ORDER BY created DESC LIMIT 10`) on a number or a date is
+  fast without `cluster_by` when the values are spread over the table:
+  DuckDB reads the row groups by their minimum and maximum and stops
+  early. Clustering helps it when the LIMIT is large, with an OFFSET, a
+  second ORDER BY column or a range filter (about 10x on 30 million
+  rows). A top-N on a string column reads every row group, clustered or
+  not.
+- The sort costs time at the load. Each run is staged in a temporary
+  table in memory and committed into the copy being built, so neither
+  [`duckdb_tmp_path`](../reference/variables.md#duckdb_tmp_path) nor the
+  lake file holds a second copy of the table.

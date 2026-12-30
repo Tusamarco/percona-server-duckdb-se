@@ -1881,6 +1881,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_rewrite_copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_rewrite_copy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_compact_lake" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_compact_lake
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#duckdb_backup_begin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2543,6 +2565,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_rewrite_copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_rewrite_copy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_compact_lake" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_compact_lake
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#duckdb_backup_begin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2756,7 +2800,7 @@
 
 
 <h1 id="functions">Functions<a class="headerlink" href="#functions" title="Permanent link">&para;</a></h1>
-<p>The plugin registers twelve loadable functions when it is loaded, and removes
+<p>The plugin registers fourteen loadable functions when it is loaded, and removes
 them when it is unloaded. There is no <code>CREATE FUNCTION</code> to run. This page
 gives the syntax, arguments, result, privileges and errors of each.</p>
 <table>
@@ -2772,6 +2816,16 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <td><a href="#duckdb_check_copy"><code>duckdb_check_copy</code></a></td>
 <td>string</td>
 <td>Compare a copy with InnoDB, row by row.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_rewrite_copy"><code>duckdb_rewrite_copy</code></a></td>
+<td>string</td>
+<td>Rebuild one copy in load order: archived rows after the live ones, <code>cluster_by</code> order restored.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_compact_lake"><code>duckdb_compact_lake</code></a></td>
+<td>string</td>
+<td>Copy the DuckDB repository into a new file without free space.</td>
 </tr>
 <tr>
 <td><a href="#duckdb_backup_begin"><code>duckdb_backup_begin</code></a></td>
@@ -2908,6 +2962,97 @@ plugin records that statement.</p>
 archived rows). Then run the check again, and report the case: a difference
 is a bug. After a crash, run it for the tables that matter once
 <a href="../information-schema/#duckdb_tables"><code>DUCKDB_TABLES</code></a> shows them <code>LOADED</code>.</p>
+<h2 id="duckdb_rewrite_copy">duckdb_rewrite_copy<a class="headerlink" href="#duckdb_rewrite_copy" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_rewrite_copy</span><span class="p">(</span><span class="s1">'db.table'</span><span class="p">)</span>
+<span class="n">duckdb_rewrite_copy</span><span class="p">(</span><span class="s1">'table'</span><span class="p">)</span><span class="w">      </span><span class="c1">-- in the current database</span>
+</code></pre></div>
+<p>Rebuilds the DuckDB copy of a table from itself, in the order a load gives
+it: the live rows first, sorted by
+<a href="../../using/tables/"><code>cluster_by</code></a> when the table has one, otherwise by
+the primary key; then, for a history copy, the archived rows, sorted by
+<code>cluster_by</code> or else by <code>__archived_at</code>. Over time the applier appends new
+rows in commit order and leaves archived rows among the live ones, so a
+clustered copy loses its order and LIVE queries read row groups full of
+archived rows; the rewrite gives both back.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_rewrite_copy</span><span class="p">(</span><span class="s1">'sales.orders'</span><span class="p">);</span>
+<span class="c1">-- rewrote sales.orders: 1000000 rows in 2.1 s, live rows in 1 run(s) by</span>
+<span class="c1">-- primary key, archived rows in 1 run(s) by __archived_at</span>
+</code></pre></div>
+<p>How it works: the copy is read and written inside DuckDB; InnoDB is not
+read, so writes on the table never wait. The binlog applier waits for the
+rewrite (its lag grows meanwhile) and catches up after it; queries read the
+old copy until the new one takes its place in one transaction. Rows are
+sorted in runs of about a quarter of
+<a href="../variables/#duckdb_memory_limit"><code>duckdb_memory_limit</code></a>, as in a load
+(<code>CLUSTER_RUNS</code> in <a href="../information-schema/#duckdb_tables"><code>DUCKDB_TABLES</code></a>).
+Pending <a href="#undo">history requests</a> on the table become final first (their
+undo is not carried through a rebuild, as for a load). The old blocks
+become free space inside the lake file, reused by later writes; to give
+the space back to the file system, run <code>duckdb_compact_lake</code> afterwards.
+The lake file needs room for a second copy of the table while it runs.
+The order key is the one the copy was built with
+(<a href="../information-schema/#duckdb_tables"><code>DUCKDB_TABLES.CLUSTER_BY</code></a>): a
+<code>cluster_by</code> attribute changed since the last load applies at the next
+load, not at a rewrite.</p>
+<ul>
+<li><strong>Argument</strong>: one constant string, <code>'db.table'</code> or <code>'table'</code>.</li>
+<li><strong>Result</strong>: a string, the line above; also written to the error log.</li>
+<li><strong>Privileges</strong>: <code>BACKUP_ADMIN</code>.</li>
+<li><strong>Errors</strong>: inside a transaction; without <code>BACKUP_ADMIN</code>; a table
+  without a copy; a copy that is stale or waiting for its refresh after a
+  DDL; the repository closed. On an error the copy is unchanged.</li>
+</ul>
+<h2 id="duckdb_compact_lake">duckdb_compact_lake<a class="headerlink" href="#duckdb_compact_lake" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_compact_lake</span><span class="p">()</span>
+</code></pre></div>
+<p>Copies the DuckDB repository (<code>repository.duckdb</code>) into a new file, checks
+the new file and puts it in place. The new file has no free space: the file
+shrinks to about
+<a href="../status/#duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code></a>. DuckDB reuses
+free space inside the file but never gives it back to the file system; run
+the compaction when
+<a href="../status/#duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code></a> is a large
+part of the file, typically after unloading or rewriting large copies.</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_compact_lake</span><span class="p">();</span>
+<span class="c1">-- compacted the DuckDB repository: 3202887680 bytes before, 1902116864</span>
+<span class="c1">-- after, 31 tables checked, in 41.3 s</span>
+</code></pre></div>
+<p>How it works, and what the server does meanwhile:</p>
+<ol>
+<li>The repository closes, as with <code>duckdb_enable = OFF</code>: the applier stops
+   (the binary logs it has not read are kept), queries run on InnoDB in
+   LIVE scope and fail in FULL scope, <code>SECONDARY_LOAD</code> and the other
+   functions are refused. Writes on InnoDB go on.</li>
+<li>The repository is copied with DuckDB's <code>COPY FROM DATABASE</code> into
+   <code>repository.duckdb.compact</code>, next to it, with
+   <a href="../variables/#duckdb_memory_limit"><code>duckdb_memory_limit</code></a> and
+   <a href="../variables/#duckdb_threads"><code>duckdb_threads</code></a>; spills go to the
+   <a href="../variables/#duckdb_tmp_path"><code>duckdb_tmp_path</code></a> directory. Every
+   table's row count is compared, and the plugin's own tables (registry,
+   applied position, history requests) row by row.</li>
+<li>The old file becomes <code>repository.duckdb.old</code>, the new one takes its
+   name, and the repository opens again; the applier applies what was
+   written meanwhile. The old file is removed once the new one opened. If
+   the new file does not open, the old one goes back (the new one is kept
+   as <code>repository.duckdb.failed</code>).</li>
+</ol>
+<p>The time is about the time to read and write the used part of the file
+(51.7 s for 0.9 GB of data on a probe with 4 threads). A crash during the
+compaction loses nothing: at the next start a leftover
+<code>repository.duckdb.compact</code> is removed, and when the crash came between
+the two renames <code>repository.duckdb.old</code> is renamed back, with a warning in
+the error log each time.</p>
+<ul>
+<li><strong>Arguments</strong>: none.</li>
+<li><strong>Result</strong>: a string, the line above; also written to the error log.</li>
+<li><strong>Privileges</strong>: <code>BACKUP_ADMIN</code>.</li>
+<li><strong>Errors</strong>: inside a transaction; without <code>BACKUP_ADMIN</code>; the repository
+  closed; a backup in progress (between <code>duckdb_backup_begin</code> and
+  <code>duckdb_backup_end</code>); less free space on the repository's file system
+  than the file and its WAL ("not enough free space next to the
+  repository"); a failed copy or check (the repository is unchanged and
+  opens again). <code>KILL QUERY</code> does not stop it.</li>
+</ul>
 <h2 id="duckdb_backup_begin">duckdb_backup_begin<a class="headerlink" href="#duckdb_backup_begin" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="n">duckdb_backup_begin</span><span class="p">(</span><span class="s1">'/absolute/backup/directory'</span><span class="p">)</span>
 </code></pre></div>
