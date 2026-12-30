@@ -2495,10 +2495,21 @@ directory in use.</p>
 <td><code>tmp/</code></td>
 <td>DuckDB's temporary data (spills), unless <code>duckdb_tmp_path</code> is set.</td>
 </tr>
+<tr>
+<td><code>repository.duckdb.compact</code>, <code>.old</code>, <code>.failed</code></td>
+<td>Only during <a href="../../reference/functions/#duckdb_compact_lake"><code>duckdb_compact_lake</code></a>: the new file, then the file it replaces. A leftover after a crash is handled at the next start; <code>.failed</code> is kept when a compacted file did not open.</td>
+</tr>
 </tbody>
 </table>
 <p>How copies are stored in the file (names, hidden columns, values) is
 described in <a href="../../architecture/storage/">Storage</a>.</p>
+<p>The file grows when the copies grow and never shrinks by itself: space freed
+by deletes, unloads and rebuilds is reused inside it
+(<a href="../../reference/status/#duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code></a>).
+<a href="../../reference/functions/#duckdb_compact_lake"><code>duckdb_compact_lake</code></a>
+gives it back to the file system;
+<a href="../../reference/functions/#duckdb_rewrite_copy"><code>duckdb_rewrite_copy</code></a>
+puts one copy back in load order.</p>
 <h2 id="temporary-data-spills">Temporary data (spills)<a class="headerlink" href="#temporary-data-spills" title="Permanent link">&para;</a></h2>
 <p>DuckDB writes temporary data to disk when large joins, aggregations and
 sorts do not fit in

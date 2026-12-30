@@ -209,6 +209,32 @@ user reports it.
 mode insert; modes missing and replace stay on INSERT (LOAD DATA has only
 IGNORE, which turns foreign key errors into warnings, and REPLACE, above).
 
+### 6. Top-N on strings (from DWL#24 S7, parked 2026-12-29)
+
+**What.** `ORDER BY <string> LIMIT n` never skips row groups, clustered
+or not. A column compared through its weight column sorts on a BLOB, and
+DuckDB 2.0.1 builds no top-N dynamic filter for BLOB (range filters on the
+same column do prune); a PAD SPACE binary column sorts on
+`rtrim(c, ' ') || repeat(' ', n)`, an expression.
+
+**Measured** (`perf/results-2026-12-29-dwl24-s7.txt`, 30M rows, DuckDB
+alone): bare VARCHAR column 9-39 ms; BLOB weight column 444-557 ms; the
+padded weight 660-834 ms; the rtrim key 2.3-2.6 s.
+
+**Why parked**: no report of a slow string top-N yet; sorting on the bare
+column changes results under PAD SPACE ('a' sorts after 'a\t'), so a fix
+needs a two-step plan (candidates by the bare column with a margin, then
+the exact key) or a DuckDB change (top-N filter for BLOB).
+
+**Revisit when**: a report shaped like `ORDER BY name LIMIT n` is slow on
+a large copy, or a DuckDB release adds the top-N filter for BLOB (check at
+every library update).
+
+**Design sketch**: for a weight column, nothing on our side if DuckDB adds
+BLOB support. For PAD SPACE: a CHAR column (stored without trailing
+spaces) whose values hold no byte below the space could sort on the bare
+column; whether that can be known without a scan is the open point.
+
 ## Dependent Tasks
 
 - Each item names the worklog it came from.

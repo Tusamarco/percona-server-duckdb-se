@@ -78,7 +78,9 @@ are listed in [INFORMATION_SCHEMA tables](../reference/information-schema.md).
   and weight columns, the binary log position of its load, the progress of
   a refresh after DDL (`REFRESH_ROWS_DONE` of about `REFRESH_ROWS_TOTAL`),
   its `HISTORY_UNDO_DAYS`, its own apply lag (`APPLY_LAG_SECONDS`) and the
-  rows the applier wrote in it since the start (`APPLIED_ROWS`).
+  rows the applier wrote in it since the start (`APPLIED_ROWS`), and the
+  bytes of storage blocks it takes in the lake file (`DATA_BYTES`, computed
+  only when the query reads it: it scans the copy's storage metadata).
 
     ```sql
     SELECT TABLE_SCHEMA, TABLE_NAME, STATE, APPLY_LAG_SECONDS, APPLIED_ROWS

@@ -128,8 +128,11 @@ struct LoadProgress {
 */
 class LoadTracker {
  public:
+  /** label: the operation in the thread's state and the error log
+      (duckdb_rewrite_copy uses its own name). */
   LoadTracker(THD *thd, const std::string &db, const std::string &table,
-              bool refresh, unsigned long long rows_total);
+              bool refresh, unsigned long long rows_total,
+              const char *label = "SECONDARY_LOAD");
   ~LoadTracker();
   LoadTracker(const LoadTracker &) = delete;
   LoadTracker &operator=(const LoadTracker &) = delete;

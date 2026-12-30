@@ -1,6 +1,6 @@
 # DWL#24: Data layout and indexes
 
-Affects: Percona Server 9.7 — Status: code steps merged into `duckdb-beta` on 2026-12-29 (b4eab97c00c, full MTR suite 108 tests and unit tests 54 passed); measurements and question S7 open. Branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) committed 2026-12-28, sysbench confirmation to run; 24b clustering at load (`cluster_by`, sorted runs) committed 2026-12-28, release-build measurement to run; 24c exactness on clustered copies (requirement 4) done 2026-12-28 — Target: Beta
+Affects: Percona Server 9.7 — Status: code steps merged into `duckdb-beta` on 2026-12-29 (b4eab97c00c, full MTR suite 108 tests and unit tests 54 passed); measurements open; question S7 answered 2026-12-29 (probe, string top-N parked in DWL#26). Branch `duckdb-beta-dwl24` (2026-12-28): indexes deferred; 24a IN-list batches (leftmost key column) committed 2026-12-28, sysbench confirmation to run; 24b clustering at load (`cluster_by`, sorted runs) committed 2026-12-28, release-build measurement to run; 24c exactness on clustered copies (requirement 4) done 2026-12-28 — Target: Beta
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -327,6 +327,30 @@ order only.
   ways against the same result file (10 runs, all pass). The command for
   the whole set is in the suite README.
 
+## S7: top-N (probe, 2026-12-29)
+
+Question: does DuckDB read the last row groups first for `ORDER BY ...
+DESC LIMIT n`? Probe on DuckDB 2.0.1 alone, 30M rows, the SQL our
+generator writes (`perf/results-2026-12-29-dwl24-s7.txt`).
+
+- Yes, for numbers and dates: for a small LIMIT DuckDB runs the Top N on
+  the ORDER BY column alone with a dynamic filter, reads row groups in the
+  order of their min/max and skips those that cannot beat the N-th value,
+  then fetches the other columns by rowid. `LIMIT 10` on unique random
+  timestamps in key order read 10 of 245 row groups (19 ms), the clustered
+  copy 1 (6 ms).
+- A clustered copy, or rows inserted in the column's order, wins 10-15x
+  for a larger LIMIT (1000: 245 row groups against 1), OFFSET, a second
+  ORDER BY column, NULLS FIRST with NULLs present and a range filter plus
+  top-N. `GROUP BY` the key `ORDER BY` it `LIMIT n` prunes in neither.
+- Strings never prune, clustered or not: the weight columns are BLOB and
+  DuckDB 2.0.1 builds no top-N dynamic filter for BLOB (a range filter on
+  the same column does prune), and PAD SPACE sort keys are expressions
+  (`rtrim(c) || repeat(' ', n)`: 2.3 s on 30M rows against 9-39 ms for the
+  bare column). Sorting on the bare column would change results ('a'
+  against 'a\t' under PAD SPACE). Parked as DWL#26 item 6.
+- The manual (`cluster_by`) says when clustering helps a top-N.
+
 ## Spike results (2026-12-05)
 
 Numbers, method and caveats: `perf/results-2026-12-05-dwl24-spike.txt`;
@@ -516,7 +540,8 @@ gap.
 - Still open: the applier cost of an opt-in ART at 100M rows through the
   plugin on the HDD (the phase 2 instance was on RAM storage); the IN-list
   applier batches with sysbench-tpcc.
-- How DuckDB orders the row groups it reads for a top-N (S7).
+- Answered 2026-12-29: how DuckDB orders the row groups it reads for a
+  top-N (S7), section "S7: top-N" above.
 
 ## Dependent Tasks
 

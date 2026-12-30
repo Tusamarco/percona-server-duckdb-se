@@ -25,7 +25,11 @@ the tests are suggestions.
 3. **DuckDB CLI v2.0.1** (the same version as the plugin, or it may
    refuse or upgrade the file), from
    https://github.com/duckdb/duckdb/releases/tag/v2.0.1. It is used only
-   while the engine is OFF, always with `READ_ONLY`.
+   while the engine is OFF, always with `READ_ONLY`. It must run as the
+   owner of `repository.duckdb` (usually `mysql`, mode 640): `$DUCK` in 0.6.
+   Test A of 2026-12-22 lost its free-space numbers because the CLI could
+   not read the file and its error went to the screen, not to the
+   snapshot file.
 4. **Settings**: defaults, except what the machine needs
    (`duckdb_memory_limit`, `duckdb_threads`). Keep
    `duckdb_checkpoint_threshold = 256M` (the default). Save them:
@@ -52,6 +56,19 @@ the tests are suggestions.
    M="mysql -udba -h127.0.0.1 -N -B"
    TABLES=10                              # the --tables of $O, used by the loops below
    R=$OUT/dwl13-results; mkdir -p $R
+   # The DuckDB CLI as the owner of the lake file; the full path if duckdb
+   # is not on that user's PATH (sudo resets it)
+   DUCK="sudo -u $(stat -c %U $LAKE/repository.duckdb) /usr/local/bin/duckdb"
+   ```
+
+   Check it once before a test, with the engine OFF for a second: it must
+   print a row with `free_blocks`, not an error.
+
+   ```bash
+   $M -e "SET GLOBAL duckdb_enable = OFF"
+   $DUCK -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
+             SELECT * FROM pragma_database_size();" 2>&1
+   $M -e "SET GLOBAL duckdb_enable = ON"
    ```
 
 7. **Privileges** of `dba`, besides what sysbench needs:
@@ -86,8 +103,9 @@ the tests are suggestions.
 effect on the load). Leave it running in a `screen` for the whole test:
 
 ```bash
-# the variables of 0.6; TEST is the test's letter
-CSV=$R/sizes-$TEST.csv
+# the variables of 0.6; TEST is the test's letter, set in this shell too
+# (test A wrote sizes-.csv without it)
+CSV=$R/sizes-${TEST:?set TEST first}.csv
 echo "time,file_bytes,wal_bytes,dir_bytes,wal_status_bytes,rows_written" | tee -a $CSV
 while true; do
   F=$(stat -c %s $LAKE/repository.duckdb)
@@ -116,18 +134,20 @@ snapshot() {
     done; done
     Q="${Q% UNION ALL} ORDER BY tbl;"
     for i in $(seq 1 $TABLES); do
-      Q="$Q SELECT 'order_line$i' AS tbl, median(ol_o_id) AS archived_median_o_id
+      Q="$Q SELECT 'order_line$i' AS tbl, quantile_disc(ol_o_id, 0.5) AS archived_median_o_id
               FROM lake.tpcc.order_line$i WHERE __archived_at IS NOT NULL;"
     done
   fi
   $M -e "SET GLOBAL duckdb_enable = OFF"     # closes the file, checkpoints the WAL
   ls -l $LAKE | tee -a $F
-  duckdb -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
+  # 2>&1: an error of the CLI goes into the file too
+  $DUCK -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
              SELECT now(), * FROM pragma_database_size();
              SELECT schema_name, table_name, estimated_size
                FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY 3 DESC;
-             $Q" | tee -a $F
+             $Q" 2>&1 | tee -a $F
   $M -e "SET GLOBAL duckdb_enable = ON"
+  grep -q free_blocks $F || echo "SNAPSHOT $1: no free_blocks in $F, see the error above" | tee -a $F
 }
 ```
 
@@ -148,7 +168,7 @@ back to the file system.
 
 Order: A, then B on A's data; C on a fresh schema, then D and E on C's
 data. Each test is meant to run as one script under `screen` or `nohup`
-(the 3-day tests outlive a login; `duckdb`, the v2.0.1 CLI, on its PATH),
+(the 3-day tests outlive a login; `$DUCK` checked as in 0.6),
 with the variables and helpers of 0.6-0.8 in its shell (`TEST=<letter>`),
 and the sampler 1a in a `screen` of its own
 (started at the step that says so, stopped with Ctrl-C at the end of the
@@ -285,34 +305,84 @@ marked, the space is given back when the request becomes final), tables
 6-10 without undo (`duckdb_history_undo = OFF`, the rows are deleted at
 once). No load runs during D.
 
+**The whole test as one script: `DWL-13-test-D.sh`** (next to this plan;
+the variables of 0.6 at its top). It starts the sampler itself, stops
+before anything changes when a cut of step 2 selects no rows or not about
+half (30-55%) of a table's archived rows, and stops before the requests
+when the undo window of step 3 is not in place. The steps below are the
+same, for reading or for running by hand.
+
 ```bash
 TEST=D HIST=1
 # 1. Sampler 1a in another screen (TEST=D); the applier idle; before
 wait_idle
 snapshot before
-# 2. The cut per table: the median order id of the archived order lines,
-#    at the end of free-D-before.txt (archived_median_o_id); write it as
-#    MED[1] ... MED[10]:
-MED=(_ <med1> <med2> <med3> <med4> <med5> <med6> <med7> <med8> <med9> <med10>)
+# 2. The cut per table: the median order id of its archived order lines
+#    (quantile_disc: an order id; median() would give a DOUBLE such as
+#    1523.5), read into MED[1..TABLES] by the script, then checked
+Q=""
+for i in $(seq 1 $TABLES); do
+  Q="$Q SELECT $i AS i, quantile_disc(ol_o_id, 0.5) AS med, COUNT(*) AS archived
+        FROM lake.tpcc.order_line$i WHERE __archived_at IS NOT NULL UNION ALL"
+done
+Q="${Q% UNION ALL} ORDER BY i;"
+$M -e "SET GLOBAL duckdb_enable = OFF"
+$DUCK -csv -noheader -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY); $Q" \
+  2>&1 | tee $R/D-cut.csv
+$M -e "SET GLOBAL duckdb_enable = ON"
+wait_idle
+MED=(_); ARCH=(_)
+while IFS=, read -r i med n; do MED[$i]=$med; ARCH[$i]=$n; done < $R/D-cut.csv
+# The check, nothing changes: each table has archived rows and a cut, and
+# the cut selects a bit under half of them (the rows at the median itself
+# are not below it). STOP here if a line shows 0 archived rows, an empty
+# cut, an error, or a count far from half: send D-cut.csv and D-cut.txt.
+for i in $(seq 1 $TABLES); do
+  n=$($M -e "SELECT duckdb_history_count(
+       'DELETE FROM tpcc.order_line$i WHERE ol_o_id < ${MED[$i]}', FALSE)" 2>&1)
+  echo "order_line$i: archived ${ARCH[$i]}, cut ol_o_id < ${MED[$i]}, would delete $n" \
+    | tee -a $R/D-cut.txt
+done
 # 3. Tables 1-5 with an undo window of 1 day (no reload of the copy)
 for i in 1 2 3 4 5; do
   $M -e "ALTER TABLE tpcc.order_line$i SECONDARY_ENGINE_ATTRIBUTE =
          '{\"retain_history\": true, \"history_undo_days\": 1}'"
 done
+# the applier applies it when it reads the ALTER: wait, then check that
+# tables 1-5 show HISTORY_UNDO_DAYS 1 (else the requests keep no undo)
+wait_idle
+$M -e "SELECT TABLE_NAME, HISTORY_UNDO_DAYS FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+       WHERE TABLE_SCHEMA = 'tpcc' AND TABLE_NAME LIKE 'order\_line%' ORDER BY 1"
 # 4. The requests: archived rows only (force FALSE), local
 for i in $(seq 1 $TABLES); do
   U=""; [ $i -gt 5 ] && U="SET SESSION duckdb_history_undo = OFF;"
   time $M -e "$U SELECT duckdb_history_delete(
      'DELETE FROM tpcc.order_line$i WHERE ol_o_id < ${MED[$i]}', FALSE)" \
-     | tee -a $R/D-requests.txt
+     | sed "s/^/order_line$i: /" | tee -a $R/D-requests.txt
 done
-cat $R/D-requests.txt                  # request ids and rows deleted
+# one line per table: "order_line<i>: request <id>: <n> rows deleted ...";
+# <n> should equal the "would delete" of step 2
+cat $R/D-requests.txt
 snapshot after-delete
 # 5. Tables 1-5: make their requests final now (as at the end of the undo
-#    window), with the ids of step 4
-for id in <ids of tables 1-5>; do
+#    window); the id of each table's request is asked from the server
+#    (STATE 'done': applied and still undoable)
+for i in 1 2 3 4 5; do
+  id=$($M -e "SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS
+              WHERE TABLE_SCHEMA = 'tpcc' AND TABLE_NAME = 'order_line$i'
+                AND KIND = 'DELETE' AND STATE = 'done'")
+  if [ -z "$id" ] || [ "$id" = "NULL" ]; then
+    echo "order_line$i: no undoable request found" | tee -a $R/D-requests.txt
+    continue
+  fi
+  echo "order_line$i: request $id made final" | tee -a $R/D-requests.txt
   $M -e "SELECT duckdb_history_undo_purge($id)" | tee -a $R/D-requests.txt
 done
+# Expected: 10 DELETE requests, tables 1-5 'final (purge)', 6-10 'done'
+# (no undo window, nothing to make final)
+$M -e "SELECT ID, TABLE_NAME, ROWS_CHANGED, STATE
+       FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS
+       WHERE TABLE_SCHEMA = 'tpcc' ORDER BY ID" | tee -a $R/D-requests.txt
 snapshot after-final
 # 6. Check, stop the sampler
 sysbench ./tpcc_duckdb.lua $O --duckdb_history=orders,order_line,history \
@@ -339,16 +409,17 @@ wait_idle
 snapshot before
 # 2. The copy into a new file on another disk
 $M -e "SET GLOBAL duckdb_enable = OFF"
-time duckdb -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
+# the directory of compact.duckdb writable by the owner of the lake file
+time $DUCK -c "ATTACH '$LAKE/repository.duckdb' AS lake (READ_ONLY);
                 ATTACH '/<other disk>/compact.duckdb' AS compact;
-                COPY FROM DATABASE lake TO compact;"
+                COPY FROM DATABASE lake TO compact;" 2>&1
 $M -e "SET GLOBAL duckdb_enable = ON"
 # 3. The sizes and the free blocks of the compacted file
 ls -l $LAKE/repository.duckdb /<other disk>/compact.duckdb | tee -a $R/E-sizes.txt
-duckdb -c "ATTACH '/<other disk>/compact.duckdb' AS compact (READ_ONLY);
-           SELECT * FROM pragma_database_size();" | tee -a $R/E-sizes.txt
+$DUCK -c "ATTACH '/<other disk>/compact.duckdb' AS compact (READ_ONLY);
+           SELECT * FROM pragma_database_size();" 2>&1 | tee -a $R/E-sizes.txt
 # 4. Delete the trial file
-rm /<other disk>/compact.duckdb
+sudo rm /<other disk>/compact.duckdb       # owned by the lake file's owner
 ```
 
 This only measures. **Do not put `compact.duckdb` in place of the lake**:
@@ -368,7 +439,7 @@ The whole `$OUT/dwl13-results` directory (`/opt/results/duckdb/dwl13-results`):
   `B-check.txt` results.
 - Tests B and D: the times of the unloads, loads and requests (the
   `time` output, copied from the screen).
-- Test D: `D-requests.txt`. Test E: `E-sizes.txt` and the time of the
+- Test D: `D-cut.csv`, `D-cut.txt`, `D-requests.txt`. Test E: `E-sizes.txt` and the time of the
   copy.
 - Anything odd in the error log (`grep -i duckdb` on it).
 

@@ -15,6 +15,8 @@ The plugin's system variables, in the format of the MySQL [server system variabl
 | [`duckdb_apply_debug_log`](#duckdb_apply_debug_log) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_apply_gap_action`](#duckdb_apply_gap_action) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_apply_start_position`](#duckdb_apply_start_position) | Yes | Yes | Yes | Global | Yes | No |
+| [`duckdb_binlog_disk_action`](#duckdb_binlog_disk_action) | Yes | Yes | Yes | Global | Yes | No |
+| [`duckdb_binlog_disk_min_free`](#duckdb_binlog_disk_min_free) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_checkpoint_threshold`](#duckdb_checkpoint_threshold) | Yes | Yes | Yes | Global | Yes | No |
 | [`duckdb_data_path`](#duckdb_data_path) | Yes | Yes | Yes | Global | No | No |
 | [`duckdb_ddl_wait_refresh`](#duckdb_ddl_wait_refresh) | Yes | Yes | Yes | Both | Yes | Yes |
@@ -164,6 +166,39 @@ When binary logs the applier needs were purged and loaded tables miss changes: s
 | Default Value | empty |
 
 Setting it restarts the applier at the start of that binary log (`FIRST`: the oldest one; `CURRENT`: the current end of the current binary log), which becomes the applied position. Positions before the applied position are refused (except after a binary log reset, [Troubleshooting](../operations/troubleshooting.md)). A command: the variable stays empty afterwards. Not persisted.
+
+### `duckdb_binlog_disk_action` {#duckdb_binlog_disk_action}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-binlog-disk-action=value` |
+| System Variable | `duckdb_binlog_disk_action` |
+| Scope | Global |
+| Dynamic | Yes |
+| SET_VAR Hint Applies | No |
+| Persistable | Yes |
+| Type | Enumeration |
+| Default Value | `STOP` |
+| Valid Values | `STOP`, `NONE` |
+
+What we do when the file system of the binary logs falls below `duckdb_binlog_disk_min_free` while the applier holds binary logs the copies need: `STOP` makes a source `super_read_only` and stops a replica's receiver (`STOP REPLICA IO_THREAD`), so the disk does not fill up and nothing is lost; the DBA undoes it. `NONE` does nothing: a full disk then meets `binlog_error_action` (`ABORT_SERVER` by default). [Troubleshooting](../operations/troubleshooting.md#binlog-disk).
+
+### `duckdb_binlog_disk_min_free` {#duckdb_binlog_disk_min_free}
+
+| Property | Value |
+|---|---|
+| Command-Line Format | `--duckdb-binlog-disk-min-free=#` |
+| System Variable | `duckdb_binlog_disk_min_free` |
+| Scope | Global |
+| Dynamic | Yes |
+| SET_VAR Hint Applies | No |
+| Persistable | Yes |
+| Type | Integer |
+| Default Value | `10` |
+| Minimum Value | 1 |
+| Maximum Value | 90 |
+
+Percent of the binary log file system that must stay free while the applier holds binary logs. Below it `duckdb_binlog_disk_action` applies; below twice it we write a warning to the error log, at most once a minute.
 
 ### `duckdb_checkpoint_threshold` {#duckdb_checkpoint_threshold}
 

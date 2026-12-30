@@ -1,0 +1,54 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+call mtr.add_suppression("binary log disk short");
+call mtr.add_suppression("binary log disk running short");
+call mtr.add_suppression("Replica I/O thread killed while reading event");
+SET GLOBAL duckdb_binlog_disk_min_free = 1;
+CREATE TABLE t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 10);
+ALTER TABLE t SECONDARY_LOAD;
+include/rpl/sync_to_replica.inc
+# The replica's applier falls behind and holds binary logs
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO t VALUES (2, 20);
+include/rpl/sync_to_replica.inc
+FLUSH BINARY LOGS;
+INSERT INTO t VALUES (3, 30);
+include/rpl/sync_to_replica.inc
+FLUSH BINARY LOGS;
+# The disk runs short: the receiver stops, the SQL thread does not
+SET GLOBAL debug = '+d,duckdb_binlog_disk_short';
+include/rpl/wait_for_receiver_to_stop.inc
+SELECT SERVICE_STATE AS receiver FROM performance_schema.replication_connection_status;
+receiver
+OFF
+SELECT SERVICE_STATE AS applier FROM performance_schema.replication_applier_status;
+applier
+ON
+SELECT @@global.super_read_only AS super_read_only;
+super_read_only
+0
+# error log: 'We ran 'STOP REPLICA IO_THREAD'' found
+# The source goes on; the replica receives nothing meanwhile
+INSERT INTO t VALUES (4, 40);
+SELECT COUNT(*) AS rows_on_replica FROM t;
+rows_on_replica
+3
+# The applier catches up, the DBA resumes the receiver
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+SET GLOBAL debug = '-d,duckdb_binlog_disk_short';
+START REPLICA IO_THREAD;
+include/rpl/wait_for_receiver_to_start.inc
+include/rpl/sync_to_replica.inc
+SELECT COUNT(*), SUM(v) FROM t;
+COUNT(*)	SUM(v)
+4	100
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+COUNT(*)	SUM(v)
+4	100
+SET GLOBAL duckdb_binlog_disk_min_free = DEFAULT;
+DROP TABLE t;
+include/rpl/deinit.inc

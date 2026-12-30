@@ -1,12 +1,14 @@
 # Functions
 
-The plugin registers twelve loadable functions when it is loaded, and removes
+The plugin registers fourteen loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
 | Function | Result | Purpose |
 |---|---|---|
 | [`duckdb_check_copy`](#duckdb_check_copy) | string | Compare a copy with InnoDB, row by row. |
+| [`duckdb_rewrite_copy`](#duckdb_rewrite_copy) | string | Rebuild one copy in load order: archived rows after the live ones, `cluster_by` order restored. |
+| [`duckdb_compact_lake`](#duckdb_compact_lake) | string | Copy the DuckDB repository into a new file without free space. |
 | [`duckdb_backup_begin`](#duckdb_backup_begin) | string | Start an online backup: copy the DuckDB repository and hold the binary logs. |
 | [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup or CLONE: copy the binary log segment for the restore. |
 | [`duckdb_export`](#duckdb_export) | string | Write tables from their copies to Parquet, CSV or JSON files, at one point. |
@@ -81,6 +83,109 @@ Repair a `DIFFERENT` copy: a classic copy with `SECONDARY_UNLOAD` and
 archived rows). Then run the check again, and report the case: a difference
 is a bug. After a crash, run it for the tables that matter once
 [`DUCKDB_TABLES`](information-schema.md#duckdb_tables) shows them `LOADED`.
+
+## duckdb_rewrite_copy
+
+```sql
+duckdb_rewrite_copy('db.table')
+duckdb_rewrite_copy('table')      -- in the current database
+```
+
+Rebuilds the DuckDB copy of a table from itself, in the order a load gives
+it: the live rows first, sorted by
+[`cluster_by`](../using/tables.md) when the table has one, otherwise by
+the primary key; then, for a history copy, the archived rows, sorted by
+`cluster_by` or else by `__archived_at`. Over time the applier appends new
+rows in commit order and leaves archived rows among the live ones, so a
+clustered copy loses its order and LIVE queries read row groups full of
+archived rows; the rewrite gives both back.
+
+```sql
+SELECT duckdb_rewrite_copy('sales.orders');
+-- rewrote sales.orders: 1000000 rows in 2.1 s, live rows in 1 run(s) by
+-- primary key, archived rows in 1 run(s) by __archived_at
+```
+
+How it works: the copy is read and written inside DuckDB; InnoDB is not
+read, so writes on the table never wait. The binlog applier waits for the
+rewrite (its lag grows meanwhile) and catches up after it; queries read the
+old copy until the new one takes its place in one transaction. Rows are
+sorted in runs of about a quarter of
+[`duckdb_memory_limit`](variables.md#duckdb_memory_limit), as in a load
+(`CLUSTER_RUNS` in [`DUCKDB_TABLES`](information-schema.md#duckdb_tables)).
+Pending [history requests](#undo) on the table become final first (their
+undo is not carried through a rebuild, as for a load). The old blocks
+become free space inside the lake file, reused by later writes; to give
+the space back to the file system, run `duckdb_compact_lake` afterwards.
+The lake file needs room for a second copy of the table while it runs.
+The order key is the one the copy was built with
+([`DUCKDB_TABLES.CLUSTER_BY`](information-schema.md#duckdb_tables)): a
+`cluster_by` attribute changed since the last load applies at the next
+load, not at a rewrite.
+
+- **Argument**: one constant string, `'db.table'` or `'table'`.
+- **Result**: a string, the line above; also written to the error log.
+- **Privileges**: `BACKUP_ADMIN`.
+- **Errors**: inside a transaction; without `BACKUP_ADMIN`; a table
+  without a copy; a copy that is stale or waiting for its refresh after a
+  DDL; the repository closed. On an error the copy is unchanged.
+
+## duckdb_compact_lake
+
+```sql
+duckdb_compact_lake()
+```
+
+Copies the DuckDB repository (`repository.duckdb`) into a new file, checks
+the new file and puts it in place. The new file has no free space: the file
+shrinks to about
+[`duckdb_lake_used_bytes`](status.md#duckdb_lake_used_bytes). DuckDB reuses
+free space inside the file but never gives it back to the file system; run
+the compaction when
+[`duckdb_lake_free_bytes`](status.md#duckdb_lake_free_bytes) is a large
+part of the file, typically after unloading or rewriting large copies.
+
+```sql
+SELECT duckdb_compact_lake();
+-- compacted the DuckDB repository: 3202887680 bytes before, 1902116864
+-- after, 31 tables checked, in 41.3 s
+```
+
+How it works, and what the server does meanwhile:
+
+1. The repository closes, as with `duckdb_enable = OFF`: the applier stops
+   (the binary logs it has not read are kept), queries run on InnoDB in
+   LIVE scope and fail in FULL scope, `SECONDARY_LOAD` and the other
+   functions are refused. Writes on InnoDB go on.
+2. The repository is copied with DuckDB's `COPY FROM DATABASE` into
+   `repository.duckdb.compact`, next to it, with
+   [`duckdb_memory_limit`](variables.md#duckdb_memory_limit) and
+   [`duckdb_threads`](variables.md#duckdb_threads); spills go to the
+   [`duckdb_tmp_path`](variables.md#duckdb_tmp_path) directory. Every
+   table's row count is compared, and the plugin's own tables (registry,
+   applied position, history requests) row by row.
+3. The old file becomes `repository.duckdb.old`, the new one takes its
+   name, and the repository opens again; the applier applies what was
+   written meanwhile. The old file is removed once the new one opened. If
+   the new file does not open, the old one goes back (the new one is kept
+   as `repository.duckdb.failed`).
+
+The time is about the time to read and write the used part of the file
+(51.7 s for 0.9 GB of data on a probe with 4 threads). A crash during the
+compaction loses nothing: at the next start a leftover
+`repository.duckdb.compact` is removed, and when the crash came between
+the two renames `repository.duckdb.old` is renamed back, with a warning in
+the error log each time.
+
+- **Arguments**: none.
+- **Result**: a string, the line above; also written to the error log.
+- **Privileges**: `BACKUP_ADMIN`.
+- **Errors**: inside a transaction; without `BACKUP_ADMIN`; the repository
+  closed; a backup in progress (between `duckdb_backup_begin` and
+  `duckdb_backup_end`); less free space on the repository's file system
+  than the file and its WAL ("not enough free space next to the
+  repository"); a failed copy or check (the repository is unchanged and
+  opens again). `KILL QUERY` does not stop it.
 
 ## duckdb_backup_begin
 

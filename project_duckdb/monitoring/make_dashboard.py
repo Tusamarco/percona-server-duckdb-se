@@ -581,6 +581,47 @@ panels += [
 ]
 y += 8
 
+# ------------------------------------------------------------- Storage space
+# DWL#13 step 2 (2026-12-28): the lake file, the copies in it, and the binary
+# logs the server keeps for the applier.
+panels.append(row("Storage space", y)); y += 1
+panels += [
+    timeseries("Lake file: size, used and free", [
+        target(gs("duckdb_lake_file_bytes"), "{{service_name}} file"),
+        target(gs("duckdb_lake_used_bytes"), "{{service_name}} used"),
+        target(gs("duckdb_lake_free_bytes"), "{{service_name}} free")],
+        0, y, unit="bytes",
+        desc="duckdb_lake_file_bytes: size of repository.duckdb (the file "
+             "never shrinks by itself). duckdb_lake_used_bytes / "
+             "_free_bytes: blocks inside it (pragma_database_size(), sampled "
+             "about every 5 s). Blocks freed by deletes or an unload count "
+             "as free after a checkpoint and are reused before the file "
+             "grows. Much free space for long: the space compaction would "
+             "give back (DWL-13)."),
+    timeseries("Binary logs held for the applier", [
+        target(gs("duckdb_apply_binlog_held_bytes"), "{{service_name}} held"),
+        target(gs("duckdb_apply_lag_bytes"), "{{service_name}} not applied")],
+        12, y, unit="bytes",
+        desc="duckdb_apply_binlog_held_bytes: binary log files the server "
+             "cannot purge because the applier still needs them (0 when it "
+             "works in the current file or is stopped). It grows while the "
+             "applier is behind or stuck, and the binary log disk with it. "
+             "duckdb_apply_lag_bytes: the part not applied yet."),
+]
+y += 8
+panels += [
+    timeseries("Size per copy (largest 10)", [
+        target(f"topk(10, mysql_duckdb_table_size_data_bytes{{{SVC}}})",
+               "{{table_schema}}.{{table_name}} ({{service_name}})")],
+        0, y, w=24, unit="bytes",
+        desc="DUCKDB_TABLES.DATA_BYTES: storage blocks of each copy, history "
+             "rows included, from the custom query mysql_duckdb_table_size "
+             "in queries-duckdb-low.yml (once a minute: it scans each "
+             "copy's storage metadata). Rows still in the WAL are not "
+             "counted; small copies can share a block, counted in each."),
+]
+y += 8
+
 # ----------------------------------------------------------------- Executor
 panels.append(row("Executor (threads that run DuckDB calls)", y)); y += 1
 panels += [
@@ -652,7 +693,7 @@ dashboard = {
     "description": "DuckDB secondary engine plugin: query offload, binlog "
                    "applier, copies, history, executor. Status counters from "
                    "PMM's mysqld_exporter; applier lag, copies and progress "
-                   "from the custom queries in queries-duckdb-medium.yml (copies, sessions by DuckDB state, stages, last refusal code).",
+                   "from the custom queries in queries-duckdb-medium.yml (copies, sessions by DuckDB state, stages, last refusal code) and queries-duckdb-low.yml (size per copy).",
     "tags": ["Percona", "MySQL", "DuckDB"],
     "editable": True, "graphTooltip": 1, "schemaVersion": 39,
     "time": {"from": "now-3h", "to": "now"}, "refresh": "30s",

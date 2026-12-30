@@ -1,0 +1,62 @@
+DWL-24 S7: how DuckDB reads row groups for a top-N (2026-12-29)
+Copyright (c) 2026-present, Marco Tusa.
+
+Setup: DuckDB 2.0.1 (Python), persistent file on SSD, threads 4,
+memory_limit 2GB, 30,000,000 rows, 245 row groups, warm (best of 3).
+Not through the plugin: the plain SQL our generator writes for
+ORDER BY ... LIMIT (DESC NULLS LAST / ASC NULLS FIRST).
+
+Tables (same rows, three physical orders):
+  k2  key order, ts random and unique (worst case for a copy in key order)
+  s2  the cluster_by copy: ORDER BY ts ASC NULLS LAST, id
+  r2  key order, ts growing with id plus up to 1 h jitter (rows inserted in time)
+  k / s  as k2 / s2 with a DATE column d (9000 values, 1% NULL): many ties
+  k3 / s3  a VARCHAR c and its BLOB weight column __w_c, s3 sorted by __w_c
+
+"rg" = Row Groups Scanned (max over the scans of the plan, EXPLAIN ANALYZE).
+
+Timestamps (unique values)
+  query                                            k2              s2             r2
+  ORDER BY ts DESC LIMIT 10                        10 rg  19.0 ms   1 rg  6.3 ms   2 rg  7.4 ms
+  ORDER BY ts ASC  LIMIT 10                        10 rg  13.0 ms   1 rg  5.1 ms   2 rg  5.3 ms
+  WHERE __archived_at IS NULL ... DESC LIMIT 10    32 rg  20.0 ms   2 rg  6.9 ms   3 rg  7.4 ms
+  ORDER BY ts DESC LIMIT 1000                     245 rg 118.5 ms   1 rg  7.8 ms   2 rg  7.9 ms
+  WHERE ts < '2010-01-01' ... DESC LIMIT 10       245 rg  77.4 ms   4 rg 18.0 ms   4 rg 15.7 ms
+
+Dates (many ties, 1% NULL)
+  query                                            k               s
+  ORDER BY d DESC LIMIT 10                          5 rg   5.3 ms   4 rg  5.1 ms
+  ORDER BY d ASC NULLS FIRST LIMIT 10             245 rg  50.1 ms   6 rg  5.2 ms
+  WHERE d IS NOT NULL ORDER BY d ASC LIMIT 10     245 rg  68.6 ms   3 rg  4.9 ms
+  ORDER BY d DESC, id LIMIT 10                    245 rg 100.3 ms   4 rg  7.4 ms
+  ORDER BY d DESC LIMIT 10 OFFSET 100000          245 rg 566.4 ms   6 rg 89.0 ms
+  ORDER BY d DESC LIMIT 1000                      245 rg 104.8 ms   6 rg 10.2 ms
+  GROUP BY d ORDER BY d DESC LIMIT 10             245 rg 203.9 ms 245 rg 62.6 ms
+
+Strings
+  query                                            k3              s3
+  ORDER BY c DESC LIMIT 10 (VARCHAR column)        11 rg  39.0 ms   1 rg    8.9 ms
+  ORDER BY __w_c DESC LIMIT 10 (BLOB column)      245 rg 444.2 ms 245 rg  557.0 ms
+  ORDER BY (__w_c || pad) DESC LIMIT 10           245 rg 660.5 ms 245 rg  834.4 ms
+  ORDER BY (rtrim(c,' ') || repeat(' ',41)) ...   245 rg 2308.8 ms 245 rg 2649.2 ms
+  WHERE __w_c >= <blob> (range, not top-N)            -            1 rg
+
+How DuckDB does it (plans): for a small LIMIT the Top N runs on the ORDER
+BY column alone with a dynamic filter on that column, row groups are read
+in the order of their min/max statistics and skipped once they cannot beat
+the current N-th value; the other columns are fetched afterwards by rowid
+(semi join). For a larger LIMIT (1000) there is no late materialization
+but the dynamic filter still prunes on a clustered copy.
+
+Conclusions
+- Numbers and dates: a top-N of 10 is fast also in key order when the
+  values are spread over the table; with ties at the top (dates) DuckDB
+  stops early too.
+- A clustered copy (or rows inserted in the ORDER BY column's order) wins
+  10-15x for a larger LIMIT, OFFSET, a second ORDER BY column, NULLS
+  FIRST with NULLs present, and a range filter plus top-N.
+- GROUP BY ... ORDER BY the group key LIMIT n: no pruning in either.
+- Strings: no pruning, clustered or not. BLOB weight columns get no top-N
+  dynamic filter in DuckDB 2.0.1 (range filters on them do prune); PAD
+  SPACE sort keys are expressions. Exactness forbids sorting on the bare
+  column. Parked: DWL-26 item 6.

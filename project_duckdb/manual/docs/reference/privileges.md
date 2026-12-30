@@ -89,6 +89,7 @@ GRANT SELECT, DELETE, UPDATE ON shop.orders_h TO 'dba'@'localhost';
 | A purge (`SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge'`) | `TRANSACTION_GTID_TAG` plus one of `SYSTEM_VARIABLES_ADMIN`, `SESSION_VARIABLES_ADMIN` or `REPLICATION_APPLIER`; requires `gtid_mode = ON`. See [History, purge and scope](../using/history.md). |
 | Read [`INFORMATION_SCHEMA.DUCKDB_TABLES`](information-schema.md#duckdb_tables) and [`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests) | `PROCESS`. Without it the tables are empty, as InnoDB's INFORMATION_SCHEMA tables. |
 | [`duckdb_check_copy`](functions.md#duckdb_check_copy) | `SELECT` on the table. |
+| [`duckdb_rewrite_copy`](functions.md#duckdb_rewrite_copy), [`duckdb_compact_lake`](functions.md#duckdb_compact_lake) | `BACKUP_ADMIN`. |
 | [`duckdb_backup_begin`](functions.md#duckdb_backup_begin), [`duckdb_backup_end`](functions.md#duckdb_backup_end) | `BACKUP_ADMIN` and `FILE`; the target directory inside `secure_file_priv`. |
 | [`duckdb_export`](functions.md#duckdb_export) | `FILE` and `SELECT` on every table; `DUCKDB_HISTORY_READER` for scope `FULL` on history tables. Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |
 | [`duckdb_import`](functions.md#duckdb_import) | `FILE`, and `INSERT` on every table (and `UPDATE` with modes `missing` and `replace`); the rows are written with the caller's account, so `read_only` and `super_read_only` apply. Files only under [`duckdb_files_path`](variables.md#duckdb_files_path). |

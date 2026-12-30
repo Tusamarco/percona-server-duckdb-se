@@ -1,0 +1,93 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#13 step 3 on a replica: its binary log disk runs short while its
+# DuckDB applier holds binary logs. With duckdb_binlog_disk_action = STOP
+# the replica stops receiving (STOP REPLICA IO_THREAD); its SQL thread goes
+# on (Marco, 2026-12-29), super_read_only is not touched, nothing is lost:
+# START REPLICA IO_THREAD resumes and the copies catch up.
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+--let $rpl_skip_start_slave= 0
+--source include/rpl/init_source_replica.inc
+--source ../include/have_duckdb.inc
+--connection slave
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("binary log disk short");
+call mtr.add_suppression("binary log disk running short");
+call mtr.add_suppression("Replica I/O thread killed while reading event");
+SET GLOBAL duckdb_binlog_disk_min_free = 1;
+
+--connection master
+CREATE TABLE t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 10);
+ALTER TABLE t SECONDARY_LOAD;
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+
+--echo # The replica's applier falls behind and holds binary logs
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+--connection master
+INSERT INTO t VALUES (2, 20);
+--source include/rpl/sync_to_replica.inc
+FLUSH BINARY LOGS;
+--connection master
+INSERT INTO t VALUES (3, 30);
+--source include/rpl/sync_to_replica.inc
+FLUSH BINARY LOGS;
+let $wait_timeout = 30;
+let $wait_condition = SELECT VARIABLE_VALUE > 0 FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+--source include/wait_condition.inc
+
+--echo # The disk runs short: the receiver stops, the SQL thread does not
+SET GLOBAL debug = '+d,duckdb_binlog_disk_short';
+let $wait_condition = SELECT VARIABLE_VALUE = 'ON' FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop';
+--source include/wait_condition.inc
+--source include/rpl/wait_for_receiver_to_stop.inc
+SELECT SERVICE_STATE AS receiver FROM performance_schema.replication_connection_status;
+SELECT SERVICE_STATE AS applier FROM performance_schema.replication_applier_status;
+SELECT @@global.super_read_only AS super_read_only;
+--let $errlog = $MYSQLTEST_VARDIR/log/mysqld.2.err
+--let $pattern = We ran 'STOP REPLICA IO_THREAD'
+--source ../include/count_in_error_log.inc
+
+--echo # The source goes on; the replica receives nothing meanwhile
+--connection master
+INSERT INTO t VALUES (4, 40);
+--connection slave
+--sleep 2
+SELECT COUNT(*) AS rows_on_replica FROM t;
+
+--echo # The applier catches up, the DBA resumes the receiver
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source ../include/wait_applier.inc
+SET GLOBAL debug = '-d,duckdb_binlog_disk_short';
+START REPLICA IO_THREAD;
+--source include/rpl/wait_for_receiver_to_start.inc
+let $wait_condition = SELECT VARIABLE_VALUE = 'OFF' FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop';
+--source include/wait_condition.inc
+--connection master
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+SELECT COUNT(*), SUM(v) FROM t;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(v) FROM t;
+SET GLOBAL duckdb_binlog_disk_min_free = DEFAULT;
+
+--connection master
+DROP TABLE t;
+--source include/rpl/deinit.inc

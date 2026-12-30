@@ -38,6 +38,7 @@ columns are described in
 | `HISTORY_UNDO_DAYS` | The table's `history_undo_days` (0: no undo; capped at the global maximum). |
 | `APPLY_LAG_SECONDS` | The copy's apply lag (below). |
 | `APPLIED_ROWS` | Rows the applier wrote in the copy since the server started (deletes, archive marks, inserts; an `UPDATE` counts 2), as [`duckdb_apply_rows_written`](../reference/status.md#duckdb_apply_rows_written) counts them for all tables. |
+| `DATA_BYTES` | Bytes of the storage blocks holding the copy in the lake file, history rows included; computed only when the query reads the column. The whole file: [`duckdb_lake_used_bytes`](../reference/status.md#duckdb_lake_used_bytes), [`duckdb_lake_free_bytes`](../reference/status.md#duckdb_lake_free_bytes). |
 
 The states of a copy:
 
@@ -183,6 +184,49 @@ connected replica. Check `duckdb_apply_reader_state` and the applied
 position, fix the cause, and the files are freed as the applier moves on. To
 free them anyway, `SET GLOBAL duckdb_enable = OFF`; purging them then makes
 a gap (below).
+
+### The binary log disk runs short {#binlog-disk}
+
+A stuck applier keeps its binary logs, so the disk of the binary logs can
+fill up; with `binlog_error_action = ABORT_SERVER` (the default) the server
+then shuts down. To lose nothing and keep the server up, the plugin stops
+what writes binary logs before the disk is full
+([`duckdb_binlog_disk_action`](../reference/variables.md#duckdb_binlog_disk_action)
+= `STOP`, the default):
+
+- Below twice
+  [`duckdb_binlog_disk_min_free`](../reference/variables.md#duckdb_binlog_disk_min_free)
+  (10% of the file system by default), a warning in the error log, at most
+  once a minute: the free bytes, the bytes held, the oldest held file and
+  the applier's state.
+- Below the limit, while the applier holds binary logs: a source becomes
+  `super_read_only`; a replica that receives from its source stops its
+  receiver (`STOP REPLICA IO_THREAD`). Its SQL thread goes on: it applies
+  the relay log and removes the files it applied, while its binary log
+  grows by the same amount. With the relay log on another file system the
+  backlog moves to the binary log disk: leave room for it in the limit.
+  The error log names what we ran and the ways out, and
+  [`duckdb_binlog_disk_stop`](../reference/status.md#duckdb_binlog_disk_stop)
+  is `ON`.
+- A short disk the plugin does not cause (it holds no binary log) gets the
+  warning only.
+
+The applier goes on while writes are stopped: it writes only to DuckDB.
+Ways out:
+
+1. Fix what stops the applier (`duckdb_apply_reader_state`, the error log).
+   Once it catches up it releases the binary logs; purge them, then
+   `SET GLOBAL super_read_only = OFF` (and `read_only = OFF`) or
+   `START REPLICA IO_THREAD`.
+2. `SET GLOBAL duckdb_enable = OFF`: the binary logs are released and the
+   server may purge them, and the copies become stale. A history copy then
+   misses the changes of the purged logs: choose this only when that loss
+   is acceptable.
+
+We never undo a stop ourselves. If the DBA undoes it while the disk is
+still short, we do not stop again until the free space has risen above the
+limit and fallen below it again. With `duckdb_binlog_disk_action = NONE`
+nothing of this happens.
 
 ### Binary logs purged before the applier read them {#gap}
 

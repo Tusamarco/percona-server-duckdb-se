@@ -1,0 +1,67 @@
+call mtr.add_suppression("Plugin duckdb reported: 'DuckDB repository: removed .*repository.duckdb.compact, left by a compaction");
+call mtr.add_suppression("Plugin duckdb reported: 'DuckDB repository: a compaction stopped between its two renames");
+# 1. Two copies; sa first, so its blocks stay in the middle of the file
+CREATE TABLE sa (id INT PRIMARY KEY, pad VARCHAR(200)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE sb (id INT PRIMARY KEY, pad VARCHAR(200)) SECONDARY_ENGINE = duckdb;
+SET SESSION cte_max_recursion_depth = 200000;
+INSERT INTO sa WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 150000)
+SELECT n, CONCAT(SHA2(n, 256), SHA2(n + 1, 256)) FROM s;
+INSERT INTO sb SELECT id, pad FROM sa WHERE id <= 20000;
+ALTER TABLE sa SECONDARY_LOAD;
+ALTER TABLE sb SECONDARY_LOAD;
+ALTER TABLE sa SECONDARY_UNLOAD;
+# restart
+# 2. The compaction: the file shrinks, the copy is unchanged
+SELECT duckdb_compact_lake() AS result;
+result
+compacted the DuckDB repository: B bytes before, A after, 5 tables checked, in T s
+the file is less than half its size
+no repository.duckdb.old left
+no repository.duckdb.compact left
+SELECT VARIABLE_VALUE AS enabled FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_enabled';
+enabled
+ON
+# SELECT id, pad FROM sb ORDER BY id
+# the applier goes on
+INSERT INTO sb VALUES (20001, 'x');
+UPDATE sb SET pad = 'y' WHERE id = 1;
+# SELECT id, pad FROM sb ORDER BY id
+SELECT duckdb_check_copy('test.sb') AS result;
+result
+test.sb: identical, 20001 rows in InnoDB and in the copy at <binlog position>
+# 3. Writes during the compaction are applied once it ends
+SELECT duckdb_compact_lake() IS NOT NULL AS compacted;
+INSERT INTO sb VALUES (20002, 'during');
+compacted
+1
+# SELECT id, pad FROM sb ORDER BY id
+# 4. A crash after the copy: the new file is removed at restart
+# crash at duckdb_crash_compact_copied
+SELECT duckdb_compact_lake();
+# restart
+# restarted; the applied position did not go backwards
+# error log: 'left by a compaction that did not finish' found
+# 5. A crash between the renames: the old file is put back at restart
+# crash at duckdb_crash_compact_renames
+SELECT duckdb_compact_lake();
+# restart
+# restarted; the applied position did not go backwards
+# error log: 'a compaction stopped between its two renames' found
+INSERT INTO sb VALUES (20003, 'after');
+# SELECT id, pad FROM sb ORDER BY id
+# 6. Refusals
+SELECT duckdb_compact_lake(1);
+ERROR HY000: Can't initialize function 'duckdb_compact_lake'; duckdb_compact_lake(): no arguments
+BEGIN;
+SELECT duckdb_compact_lake();
+ERROR HY000: duckdb_compact_lake UDF failed; not accepted inside a transaction
+COMMIT;
+CREATE USER cl_user;
+SELECT duckdb_compact_lake();
+ERROR HY000: duckdb_compact_lake UDF failed; the BACKUP_ADMIN privilege is required
+DROP USER cl_user;
+SET GLOBAL duckdb_enable = OFF;
+SELECT duckdb_compact_lake();
+ERROR HY000: duckdb_compact_lake UDF failed; the DuckDB repository is not open (duckdb_enable)
+SET GLOBAL duckdb_enable = ON;
+DROP TABLE sa, sb;

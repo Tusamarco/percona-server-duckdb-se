@@ -1,0 +1,149 @@
+call mtr.add_suppression("Plugin duckdb reported: 'duckdb_files_path .* is not a directory");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+# 1. A history copy: archived rows scattered among the live ones
+CREATE TABLE h (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60), (7, 70), (8, 80);
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (2, 5);
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO h VALUES (9, 90), (10, 100);
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 7;
+SET gtid_next = 'AUTOMATIC';
+UPDATE h SET v = 11 WHERE id = 1;
+SELECT duckdb_export('{"dir": "h1", "tables": ["test.h"], "format": "csv", "scope": "full"}') IS NOT NULL AS exported;
+exported
+1
+id,v,__archived_at
+2,20,ARCHIVED_AT
+3,30,
+4,40,
+5,50,ARCHIVED_AT
+6,60,
+7,70,ARCHIVED_AT
+8,80,
+1,11,
+9,90,
+10,100,
+SELECT duckdb_rewrite_copy('test.h') AS result;
+result
+rewrote test.h: 10 rows in T s, live rows in 1 run(s) by primary key, archived rows in 1 run(s) by __archived_at
+# live rows by primary key, then the archived rows by __archived_at
+SELECT duckdb_export('{"dir": "h2", "tables": ["test.h"], "format": "csv", "scope": "full"}') IS NOT NULL AS exported;
+exported
+1
+id,v,__archived_at
+1,11,
+3,30,
+4,40,
+6,60,
+8,80,
+9,90,
+10,100,
+2,20,ARCHIVED_AT
+5,50,ARCHIVED_AT
+7,70,ARCHIVED_AT
+# SELECT id, v FROM h ORDER BY id
+# the applier goes on writing into the new table
+INSERT INTO h VALUES (11, 110);
+DELETE FROM h WHERE id = 3;
+# SELECT id, v FROM h ORDER BY id
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, v FROM h ORDER BY id;
+id	v
+1	11
+2	20
+4	40
+5	50
+6	60
+7	70
+8	80
+9	90
+10	100
+11	110
+SET SESSION duckdb_history_scope = LIVE;
+# 2. A clustered copy: rows the applier appended are sorted again
+CREATE TABLE c (id INT PRIMARY KEY, d DATE, s VARCHAR(10)) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "d"}';
+INSERT INTO c VALUES (1, '2026-03-01', 'a'), (2, NULL, 'b'), (3, '2026-01-01', 'c');
+ALTER TABLE c SECONDARY_LOAD;
+INSERT INTO c VALUES (4, '2025-12-31', 'd'), (5, '2026-02-01', 'e');
+SELECT duckdb_export('{"dir": "c1", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+id,d,s
+3,2026-01-01,c
+1,2026-03-01,a
+2,,b
+5,2026-02-01,e
+4,2025-12-31,d
+SELECT duckdb_rewrite_copy('c') AS result;
+result
+rewrote test.c: 5 rows in T s, live rows in 1 run(s) by d
+SELECT TABLE_NAME, CLUSTER_BY, CLUSTER_RUNS FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_NAME = 'c';
+TABLE_NAME	CLUSTER_BY	CLUSTER_RUNS
+c	d	1
+SELECT duckdb_export('{"dir": "c2", "tables": ["test.c"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+id,d,s
+4,2025-12-31,d
+3,2026-01-01,c
+5,2026-02-01,e
+1,2026-03-01,a
+2,,b
+SELECT duckdb_check_copy('c') LIKE '%identical%' AS identical;
+identical
+1
+# only the attribute changed: the rewrite keeps the copy's order key
+# (CLUSTER_BY), as a changed attribute applies at the next load
+ALTER TABLE c SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "s"}';
+SELECT duckdb_rewrite_copy('test.c') AS result;
+result
+rewrote test.c: 5 rows in T s, live rows in 1 run(s) by d
+# clustered by a string column: sorted by its weights (case-insensitive,
+# equal weights by primary key)
+CREATE TABLE cs (id INT PRIMARY KEY, s VARCHAR(10)) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"cluster_by": "s"}';
+INSERT INTO cs VALUES (1, 'b'), (2, 'A');
+ALTER TABLE cs SECONDARY_LOAD;
+INSERT INTO cs VALUES (3, 'a'), (4, 'C'), (5, 'B '), (6, NULL);
+SELECT duckdb_rewrite_copy('test.cs') AS result;
+result
+rewrote test.cs: 6 rows in T s, live rows in 1 run(s) by s
+SELECT duckdb_export('{"dir": "c3", "tables": ["test.cs"], "format": "csv"}') IS NOT NULL AS exported;
+exported
+1
+id,s
+2,A
+3,a
+1,b
+5,B 
+4,C
+6,
+SELECT duckdb_check_copy('cs') LIKE '%identical%' AS identical;
+identical
+1
+# 3. Refusals
+SELECT duckdb_rewrite_copy('test.nosuch');
+ERROR HY000: duckdb_rewrite_copy UDF failed; test.nosuch has no DuckDB copy
+CREATE TABLE plain (id INT PRIMARY KEY);
+SELECT duckdb_rewrite_copy('plain');
+ERROR HY000: duckdb_rewrite_copy UDF failed; test.plain has no DuckDB copy
+SELECT duckdb_rewrite_copy();
+ERROR HY000: Can't initialize function 'duckdb_rewrite_copy'; duckdb_rewrite_copy('db.table'): one constant argument
+BEGIN;
+SELECT duckdb_rewrite_copy('test.c');
+ERROR HY000: duckdb_rewrite_copy UDF failed; not accepted inside a transaction
+COMMIT;
+CREATE USER rw_user;
+GRANT SELECT ON test.* TO rw_user;
+SELECT duckdb_rewrite_copy('test.c');
+ERROR HY000: duckdb_rewrite_copy UDF failed; the BACKUP_ADMIN privilege is required
+DROP USER rw_user;
+DROP TABLE h, c, cs, plain;
+Warnings:
+Warning	3877	DuckDB copy of test.h kept and marked stale: it holds archived rows
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

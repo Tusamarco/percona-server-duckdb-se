@@ -1,0 +1,141 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#13 step 3: the binary log disk running short while the applier holds
+# binary logs. With duckdb_binlog_disk_action = STOP a source becomes
+# super_read_only (the replica case: binlog_disk_stop_rpl); we never undo a
+# stop; a DBA who undoes it while the disk is still short has decided, and
+# we stop again only after the free space came back and fell again. NONE
+# does nothing. The debug point duckdb_binlog_disk_short reports 0 bytes
+# free (and checks every second instead of every 5 s).
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+
+call mtr.add_suppression("binary log disk short");
+call mtr.add_suppression("binary log disk running short");
+
+--let $errlog = $MYSQLTEST_VARDIR/log/mysqld.1.err
+
+--echo # 1. Variables and status variables
+SELECT @@global.duckdb_binlog_disk_action, @@global.duckdb_binlog_disk_min_free;
+--error ER_WRONG_VALUE_FOR_VAR
+SET GLOBAL duckdb_binlog_disk_action = 'SOMETIMES';
+SET GLOBAL duckdb_binlog_disk_min_free = 0;
+SELECT @@global.duckdb_binlog_disk_min_free AS clipped_to_1;
+SET GLOBAL duckdb_binlog_disk_min_free = 1;
+SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop';
+let $wait_timeout = 30;
+let $wait_condition = SELECT VARIABLE_VALUE > 0 FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_free_bytes';
+--source include/wait_condition.inc
+
+CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(20)) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 'a');
+ALTER TABLE t SECONDARY_LOAD;
+INSERT INTO t VALUES (2, 'b');
+--source ../include/wait_applier.inc
+
+--echo # 2. Short disk, nothing held: a warning, no stop
+SELECT VARIABLE_VALUE AS held FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+SET GLOBAL debug = '+d,duckdb_binlog_disk_short';
+let $wait_condition = SELECT VARIABLE_VALUE = 0 FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_free_bytes';
+--source include/wait_condition.inc
+--sleep 2
+SELECT @@global.super_read_only AS read_only_after_warning,
+  (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+     WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop') AS stop;
+--let $pattern = DuckDB holds no binary log
+--source ../include/count_in_error_log.inc
+
+--echo # 3. Logs held, disk short: super_read_only
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO t VALUES (3, 'c');
+FLUSH BINARY LOGS;
+INSERT INTO t VALUES (4, 'd');
+FLUSH BINARY LOGS;
+let $wait_condition = SELECT VARIABLE_VALUE = 'ON' FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop';
+--source include/wait_condition.inc
+SELECT @@global.super_read_only AS read_only_by_stop;
+--let $pattern = We ran 'SET GLOBAL super_read_only = ON'
+--source ../include/count_in_error_log.inc
+--error ER_OPTION_PREVENTS_STATEMENT
+INSERT INTO t VALUES (5, 'e');
+--echo # The applier still applies while writes are stopped
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source ../include/wait_applier.inc
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM t;
+
+--echo # 4. The DBA undoes the stop with the disk still short: no new stop
+SELECT VARIABLE_VALUE > 0 AS still_held FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+let $wait_condition = SELECT VARIABLE_VALUE = 'OFF' FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop';
+--source include/wait_condition.inc
+--sleep 3
+SELECT @@global.super_read_only AS read_only_after_undo;
+INSERT INTO t VALUES (5, 'e');
+--source ../include/wait_applier.inc
+
+--echo # 5. Free space back, then short again: a new stop
+SET GLOBAL debug = '-d,duckdb_binlog_disk_short';
+let $wait_condition = SELECT VARIABLE_VALUE > 0 FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_free_bytes';
+--source include/wait_condition.inc
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO t VALUES (6, 'f');
+FLUSH BINARY LOGS;
+INSERT INTO t VALUES (7, 'g');
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,duckdb_binlog_disk_short';
+let $wait_condition = SELECT VARIABLE_VALUE = 'ON' FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop';
+--source include/wait_condition.inc
+SELECT @@global.super_read_only AS read_only_again;
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source ../include/wait_applier.inc
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+INSERT INTO t VALUES (8, 'h');
+--source ../include/wait_applier.inc
+
+--echo # 6. NONE: logs held, disk short, nothing happens
+SET GLOBAL duckdb_binlog_disk_action = NONE;
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO t VALUES (9, 'i');
+FLUSH BINARY LOGS;
+INSERT INTO t VALUES (10, 'j');
+FLUSH BINARY LOGS;
+--sleep 3
+SELECT @@global.super_read_only AS read_only_with_none,
+  (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+     WHERE VARIABLE_NAME = 'duckdb_binlog_disk_stop') AS stop;
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source ../include/wait_applier.inc
+INSERT INTO t VALUES (11, 'k');
+--source ../include/wait_applier.inc
+
+--echo # Cleanup
+SET GLOBAL debug = '-d,duckdb_binlog_disk_short';
+SET GLOBAL duckdb_binlog_disk_action = DEFAULT;
+SET GLOBAL duckdb_binlog_disk_min_free = DEFAULT;
+SELECT COUNT(*), SUM(id) FROM t;
+SELECT /*+ SET_VAR(use_secondary_engine = FORCED) */ COUNT(*), SUM(id) FROM t;
+DROP TABLE t;

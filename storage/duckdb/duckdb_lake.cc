@@ -19,6 +19,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -27,6 +29,7 @@
 #include <shared_mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -36,6 +39,7 @@
 #include "sql/sql_class.h"  // THD::is_killed
 #include "storage/duckdb/duckdb_applier.h"
 #include "storage/duckdb/duckdb_backup.h"  // backup_cut_sql
+#include "storage/duckdb/duckdb_crash.h"
 #include "storage/duckdb/duckdb_executor.h"
 #include "storage/duckdb/duckdb_log.h"
 #include "storage/duckdb/duckdb_mysql_functions.h"
@@ -122,6 +126,8 @@ bool check_location(const fs::path &lake, std::string *err) {
     if (fs::is_directory(lake, ec) && !dir_is_empty(lake) &&
         !fs::exists(lake / kLakeFile, ec) &&
         !fs::exists(lake / kOldLakeFile, ec) &&
+        // a compaction stopped between its renames (recover_compaction)
+        !fs::exists(lake / (std::string(kLakeFile) + ".old"), ec) &&
         !fs::exists(lake / kLegacyCatalog, ec) &&
         !fs::exists(lake / kLegacyDataDir, ec)) {
       *err = "directory " + lake.string() +
@@ -194,6 +200,73 @@ bool check_permissions(const fs::path &lake, std::string *err) {
   return false;
 }
 
+// DWL#13 step 4: the files of a compaction, next to repository.duckdb.
+constexpr const char *kCompactSuffix = ".compact";
+constexpr const char *kOldSuffix = ".old";
+
+void remove_file_and_wal(const fs::path &file) {
+  std::error_code ec;
+  fs::remove(file, ec);
+  fs::remove(fs::path(file.string() + ".wal"), ec);
+}
+
+// The file first, then its WAL: a crash between the two leaves the WAL
+// next to the name the recovery puts back.
+bool rename_file_and_wal(const fs::path &from, const fs::path &to,
+                         std::string *err) {
+  std::error_code ec;
+  fs::rename(from, to, ec);
+  if (ec) {
+    *err = "cannot rename " + from.string() + " to " + to.string() + ": " +
+           ec.message();
+    return true;
+  }
+  const fs::path from_wal(from.string() + ".wal");
+  if (fs::exists(from_wal, ec)) {
+    fs::rename(from_wal, fs::path(to.string() + ".wal"), ec);
+    if (ec) {
+      *err = "cannot rename " + from_wal.string() + ": " + ec.message();
+      return true;
+    }
+  }
+  return false;
+}
+
+// The DuckDB part of a compaction, on a thread of its own with a DuckDB
+// instance of its own (the lake is closed): the repository is copied into a
+// new file and every table checked there, by row count, and by content for
+// the plugin's own tables (registry, applied position, history requests).
+bool copy_repository(const fs::path &from, const fs::path &to,
+                     const fs::path &tmp, const LakeSettings &s,
+                     unsigned long long *tables, std::string *err);
+
+bool recover_compaction(const fs::path &lake, std::string *err) {
+  std::error_code ec;
+  const fs::path file = lake / kLakeFile;
+  const fs::path old(file.string() + kOldSuffix);
+  const fs::path compact(file.string() + kCompactSuffix);
+  if (fs::exists(compact, ec)) {
+    remove_file_and_wal(compact);
+    DUCKDB_LOG_WARNING(
+        "DuckDB repository: removed %s, left by a compaction that did not "
+        "finish; the repository is as it was before it",
+        compact.c_str());
+  }
+  if (!fs::exists(old, ec)) return false;
+  if (!fs::exists(file, ec)) {
+    if (rename_file_and_wal(old, file, err)) return true;
+    DUCKDB_LOG_WARNING(
+        "DuckDB repository: a compaction stopped between its two renames; "
+        "%s is back as %s, as it was before the compaction",
+        old.c_str(), file.c_str());
+    return false;
+  }
+  remove_file_and_wal(old);
+  DUCKDB_LOG_INFO("DuckDB repository: removed %s, the file a compaction "
+                  "replaced", old.c_str());
+  return false;
+}
+
 // Static extensions are registered once per process, before the first open.
 bool register_extensions(std::string *err) {
   static std::once_flag once;
@@ -207,6 +280,106 @@ bool register_extensions(std::string *err) {
     }
   });
   if (failed) *err = "cannot register the DuckDB static extensions";
+  return failed;
+}
+
+// See the declaration above.
+bool copy_repository(const fs::path &from, const fs::path &to,
+                     const fs::path &tmp, const LakeSettings &s,
+                     unsigned long long *tables, std::string *err) {
+  if (register_extensions(err)) return true;
+  duckdb_config cfg;
+  if (duckdb_create_config(&cfg) == DuckDBError) {
+    *err = "cannot create the DuckDB configuration";
+    return true;
+  }
+  const std::string mem = std::to_string(s.memory_limit) + " bytes";
+  const std::string thr = std::to_string(s.threads);
+  duckdb_database db = nullptr;
+  char *open_error = nullptr;
+  const bool open_failed =
+      duckdb_set_config(cfg, "autoload_known_extensions", "false") ==
+          DuckDBError ||
+      duckdb_set_config(cfg, "autoinstall_known_extensions", "false") ==
+          DuckDBError ||
+      duckdb_set_config(cfg, "memory_limit", mem.c_str()) == DuckDBError ||
+      duckdb_set_config(cfg, "threads", thr.c_str()) == DuckDBError ||
+      duckdb_open_ext(nullptr, &db, cfg, &open_error) == DuckDBError;
+  duckdb_destroy_config(&cfg);
+  if (open_failed) {
+    *err = std::string("cannot open DuckDB for the compaction: ") +
+           (open_error != nullptr ? open_error : "invalid configuration");
+    if (open_error != nullptr) duckdb_free(open_error);
+    return true;
+  }
+  duckdb_connection con = nullptr;
+  if (duckdb_connect(db, &con) == DuckDBError) {
+    duckdb_close(&db);
+    *err = "cannot connect to DuckDB for the compaction";
+    return true;
+  }
+  auto q = [&](const std::string &sql) { return run_sql(con, sql, err); };
+  bool failed = q("SET temp_directory = '" + tmp.string() + "'") ||
+                q("ATTACH '" + from.string() + "' AS src (READ_ONLY)") ||
+                q("ATTACH '" + to.string() + "' AS dst") ||
+                q("COPY FROM DATABASE src TO dst");
+  std::vector<std::pair<std::string, std::string>> names;
+  if (!failed) {
+    duckdb_result res;
+    if (duckdb_query(con,
+                     "SELECT schema_name, table_name FROM duckdb_tables() "
+                     "WHERE database_name = 'src' ORDER BY ALL",
+                     &res) == DuckDBError) {
+      const char *m = duckdb_result_error(&res);
+      *err = m != nullptr ? m : "cannot list the tables";
+      failed = true;
+    } else {
+      for (idx_t r = 0; r < duckdb_row_count(&res); r++) {
+        char *sc = duckdb_value_varchar(&res, 0, r);
+        char *tb = duckdb_value_varchar(&res, 1, r);
+        names.emplace_back(sc != nullptr ? sc : "", tb != nullptr ? tb : "");
+        duckdb_free(sc);
+        duckdb_free(tb);
+      }
+    }
+    duckdb_destroy_result(&res);
+  }
+  for (const auto &[schema, table] : names) {
+    if (failed) break;
+    const std::string name = quote_ident(schema) + "." + quote_ident(table);
+    std::string same;
+    failed = query_value_sql(con,
+                             "SELECT CASE WHEN (SELECT count(*) FROM src." +
+                                 name + ") = (SELECT count(*) FROM dst." +
+                                 name + ") THEN 1 ELSE 0 END",
+                             &same, err);
+    if (!failed && same != "1") {
+      *err = "the copy of " + schema + "." + table +
+             " does not have the same row count";
+      failed = true;
+    }
+    if (!failed && schema == "__mysql") {
+      std::string diff;
+      failed = query_value_sql(
+          con,
+          "SELECT count(*) FROM ((SELECT * FROM src." + name +
+              " EXCEPT ALL SELECT * FROM dst." + name +
+              ") UNION ALL (SELECT * FROM dst." + name +
+              " EXCEPT ALL SELECT * FROM src." + name + "))",
+          &diff, err);
+      if (!failed && diff != "0") {
+        *err = "the copy of " + schema + "." + table + " differs";
+        failed = true;
+      }
+    }
+  }
+  *tables = names.size();
+  std::string ignored;
+  failed = failed || q("CHECKPOINT dst");
+  run_sql(con, "DETACH dst", &ignored);
+  run_sql(con, "DETACH src", &ignored);
+  duckdb_disconnect(&con);
+  duckdb_close(&db);
   return failed;
 }
 
@@ -301,6 +474,11 @@ bool Lake::open(const LakeSettings &s, std::string *err) {
     DUCKDB_LOG_INFO("DuckDB repository: %s renamed to %s",
                     (lake / kOldLakeFile).c_str(), (lake / kLakeFile).c_str());
   }
+  // DWL#13 step 4: what a compaction interrupted by a crash left
+  // (compact_closed()). Before the swap: the old file is in place and the
+  // copy is dropped. Between the two renames: the old file goes back. After
+  // the swap: the old file is no longer needed.
+  if (recover_compaction(lake, err)) return true;
   const bool lake_existed = fs::exists(lake / kLakeFile, ec);
   // A DuckLake lake never migrated: an empty repository would hide it (and
   // with it the only copy of archived rows).
@@ -555,13 +733,98 @@ bool Lake::open_duckdb(const std::string &lake, const std::string &tmp,
 // writes the registry (DWL#3 step 3b). A crash in between leaves the build
 // table: the registry never refers to one, so we drop them all. A failure
 // here is logged, not fatal: the next load of the table drops its own.
+bool Lake::compact_closed(const LakeSettings &s, std::string *summary,
+                          std::string *err) {
+  const fs::path lake = resolve_path(s.data_path);
+  const fs::path file = lake / kLakeFile;
+  const fs::path compact(file.string() + kCompactSuffix);
+  const fs::path old(file.string() + kOldSuffix);
+  const fs::path tmp = (s.tmp_path != nullptr && *s.tmp_path != '\0')
+                           ? resolve_path(s.tmp_path)
+                           : lake / kTmpDir;
+  std::error_code ec;
+  if (!fs::exists(file, ec)) {
+    *err = file.string() + " does not exist";
+    return true;
+  }
+  auto size_of = [&](const fs::path &f) {
+    std::error_code e;
+    unsigned long long n = fs::file_size(f, e);
+    if (e) n = 0;
+    const unsigned long long w = fs::file_size(fs::path(f.string() + ".wal"), e);
+    return e ? n : n + w;
+  };
+  const unsigned long long before = size_of(file);
+  remove_file_and_wal(compact);
+  remove_file_and_wal(old);
+  const auto start = std::chrono::steady_clock::now();
+  bool failed = false;
+  unsigned long long tables = 0;
+  std::string msg;
+  // DuckDB code never runs on a server thread (the executor is stopped).
+  std::thread worker([&] {
+    try {
+      failed = copy_repository(file, compact, tmp, s, &tables, &msg);
+    } catch (...) {
+      failed = true;
+      msg = "internal error";
+    }
+  });
+  worker.join();
+  if (failed) {
+    remove_file_and_wal(compact);
+    *err = "the compaction failed, the repository is unchanged: " + msg;
+    return true;
+  }
+  crash_point("duckdb_crash_compact_copied");
+  if (rename_file_and_wal(file, old, err)) {
+    remove_file_and_wal(compact);
+    return true;
+  }
+  crash_point("duckdb_crash_compact_renames");
+  if (rename_file_and_wal(compact, file, err)) {
+    std::string ignored;
+    rename_file_and_wal(old, file, &ignored);
+    return true;
+  }
+  const unsigned long long after = size_of(file);
+  const double secs =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+  char text[512];
+  snprintf(text, sizeof(text),
+           "compacted the DuckDB repository: %llu bytes before, %llu after, "
+           "%llu tables checked, in %.1f s",
+           before, after, tables, secs);
+  *summary = text;
+  DUCKDB_LOG_INFO("%s", text);
+  return false;
+}
+
+void Lake::remove_replaced(const LakeSettings &s) {
+  const fs::path lake = resolve_path(s.data_path);
+  remove_file_and_wal(fs::path((lake / kLakeFile).string() + kOldSuffix));
+}
+
+bool Lake::restore_replaced(const LakeSettings &s, std::string *err) {
+  const fs::path lake = resolve_path(s.data_path);
+  const fs::path file = lake / kLakeFile;
+  const fs::path old(file.string() + kOldSuffix);
+  std::error_code ec;
+  if (!fs::exists(old, ec)) return false;
+  remove_file_and_wal(fs::path(file.string() + ".failed"));
+  return rename_file_and_wal(file, fs::path(file.string() + ".failed"), err) ||
+         rename_file_and_wal(old, file, err);
+}
+
 void Lake::drop_build_leftovers() {
   duckdb_result res;
   if (duckdb_query(m_admin,
                    "SELECT schema_name, table_name FROM duckdb_tables() WHERE "
                    "database_name = 'lake' AND schema_name <> '__mysql' AND "
                    "(suffix(table_name, '__duckdb_build') OR "
-                   "suffix(table_name, '__duckdb_refresh'))",
+                   "suffix(table_name, '__duckdb_refresh') OR "
+                   "suffix(table_name, '__duckdb_rewrite'))",
                    &res) == DuckDBError) {
     duckdb_destroy_result(&res);
     return;
@@ -719,6 +982,20 @@ unsigned long long Lake::wal_bytes() {
   if (wal.empty()) return 0;
   struct stat st;
   if (stat(wal.c_str(), &st) != 0) return 0;  // no WAL: nothing to replay
+  return static_cast<unsigned long long>(st.st_size);
+}
+
+unsigned long long Lake::lake_file_bytes() {
+  std::string file;
+  {
+    std::lock_guard<std::mutex> wal_guard(m_wal_mutex);
+    // The WAL path is the lake file's path with ".wal" added.
+    if (m_wal_path.size() > 4)
+      file = m_wal_path.substr(0, m_wal_path.size() - 4);
+  }
+  if (file.empty()) return 0;
+  struct stat st;
+  if (stat(file.c_str(), &st) != 0) return 0;
   return static_cast<unsigned long long>(st.st_size);
 }
 

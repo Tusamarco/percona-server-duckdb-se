@@ -2193,6 +2193,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#binlog-disk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The binary log disk runs short
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#gap" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2583,6 +2594,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#binlog-disk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The binary log disk runs short
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#gap" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2820,6 +2842,10 @@ columns are described in
 <td><code>APPLIED_ROWS</code></td>
 <td>Rows the applier wrote in the copy since the server started (deletes, archive marks, inserts; an <code>UPDATE</code> counts 2), as <a href="../../reference/status/#duckdb_apply_rows_written"><code>duckdb_apply_rows_written</code></a> counts them for all tables.</td>
 </tr>
+<tr>
+<td><code>DATA_BYTES</code></td>
+<td>Bytes of the storage blocks holding the copy in the lake file, history rows included; computed only when the query reads the column. The whole file: <a href="../../reference/status/#duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code></a>, <a href="../../reference/status/#duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code></a>.</td>
+</tr>
 </tbody>
 </table>
 <p>The states of a copy:</p>
@@ -3026,6 +3052,47 @@ connected replica. Check <code>duckdb_apply_reader_state</code> and the applied
 position, fix the cause, and the files are freed as the applier moves on. To
 free them anyway, <code>SET GLOBAL duckdb_enable = OFF</code>; purging them then makes
 a gap (below).</p>
+<h3 id="binlog-disk">The binary log disk runs short<a class="headerlink" href="#binlog-disk" title="Permanent link">&para;</a></h3>
+<p>A stuck applier keeps its binary logs, so the disk of the binary logs can
+fill up; with <code>binlog_error_action = ABORT_SERVER</code> (the default) the server
+then shuts down. To lose nothing and keep the server up, the plugin stops
+what writes binary logs before the disk is full
+(<a href="../../reference/variables/#duckdb_binlog_disk_action"><code>duckdb_binlog_disk_action</code></a>
+= <code>STOP</code>, the default):</p>
+<ul>
+<li>Below twice
+  <a href="../../reference/variables/#duckdb_binlog_disk_min_free"><code>duckdb_binlog_disk_min_free</code></a>
+  (10% of the file system by default), a warning in the error log, at most
+  once a minute: the free bytes, the bytes held, the oldest held file and
+  the applier's state.</li>
+<li>Below the limit, while the applier holds binary logs: a source becomes
+  <code>super_read_only</code>; a replica that receives from its source stops its
+  receiver (<code>STOP REPLICA IO_THREAD</code>). Its SQL thread goes on: it applies
+  the relay log and removes the files it applied, while its binary log
+  grows by the same amount. With the relay log on another file system the
+  backlog moves to the binary log disk: leave room for it in the limit.
+  The error log names what we ran and the ways out, and
+  <a href="../../reference/status/#duckdb_binlog_disk_stop"><code>duckdb_binlog_disk_stop</code></a>
+  is <code>ON</code>.</li>
+<li>A short disk the plugin does not cause (it holds no binary log) gets the
+  warning only.</li>
+</ul>
+<p>The applier goes on while writes are stopped: it writes only to DuckDB.
+Ways out:</p>
+<ol>
+<li>Fix what stops the applier (<code>duckdb_apply_reader_state</code>, the error log).
+   Once it catches up it releases the binary logs; purge them, then
+   <code>SET GLOBAL super_read_only = OFF</code> (and <code>read_only = OFF</code>) or
+   <code>START REPLICA IO_THREAD</code>.</li>
+<li><code>SET GLOBAL duckdb_enable = OFF</code>: the binary logs are released and the
+   server may purge them, and the copies become stale. A history copy then
+   misses the changes of the purged logs: choose this only when that loss
+   is acceptable.</li>
+</ol>
+<p>We never undo a stop ourselves. If the DBA undoes it while the disk is
+still short, we do not stop again until the free space has risen above the
+limit and fallen below it again. With <code>duckdb_binlog_disk_action = NONE</code>
+nothing of this happens.</p>
 <h3 id="gap">Binary logs purged before the applier read them<a class="headerlink" href="#gap" title="Permanent link">&para;</a></h3>
 <p>This happens when binary logs are purged while <code>duckdb_enable = OFF</code>, when
 the server was down too long, or when <code>binlog_expire_logs_seconds</code> is

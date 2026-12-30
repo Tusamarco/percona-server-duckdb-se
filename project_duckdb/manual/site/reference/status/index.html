@@ -1925,6 +1925,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_apply_binlog_held_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_binlog_held_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_apply_changes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2255,6 +2266,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_binlog_disk_free_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_binlog_disk_free_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_binlog_disk_stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_binlog_disk_stop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_enabled" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2387,10 +2420,43 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_lake_file_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lake_file_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_lake_free_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lake_free_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_lake_path" class="md-nav__link">
     <span class="md-ellipsis">
       
         duckdb_lake_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_lake_used_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lake_used_bytes
       
     </span>
   </a>
@@ -3336,6 +3402,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_apply_binlog_held_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_apply_binlog_held_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_apply_changes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3666,6 +3743,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_binlog_disk_free_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_binlog_disk_free_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_binlog_disk_stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_binlog_disk_stop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_enabled" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3798,10 +3897,43 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_lake_file_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lake_file_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_lake_free_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lake_free_bytes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_lake_path" class="md-nav__link">
     <span class="md-ellipsis">
       
         duckdb_lake_path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_lake_used_bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_lake_used_bytes
       
     </span>
   </a>
@@ -4157,12 +4289,12 @@
 <tbody>
 <tr>
 <td><a href="#duckdb_applied_file"><code>duckdb_applied_file</code></a></td>
-<td>String</td>
+<td>Integer</td>
 <td>Global</td>
 </tr>
 <tr>
 <td><a href="#duckdb_applied_gtid"><code>duckdb_applied_gtid</code></a></td>
-<td>String</td>
+<td>Integer</td>
 <td>Global</td>
 </tr>
 <tr>
@@ -4192,6 +4324,11 @@
 </tr>
 <tr>
 <td><a href="#duckdb_apply_batches_closed_by_bytes"><code>duckdb_apply_batches_closed_by_bytes</code></a></td>
+<td>Integer</td>
+<td>Global</td>
+</tr>
+<tr>
+<td><a href="#duckdb_apply_binlog_held_bytes"><code>duckdb_apply_binlog_held_bytes</code></a></td>
 <td>Integer</td>
 <td>Global</td>
 </tr>
@@ -4346,6 +4483,16 @@
 <td>Global</td>
 </tr>
 <tr>
+<td><a href="#duckdb_binlog_disk_free_bytes"><code>duckdb_binlog_disk_free_bytes</code></a></td>
+<td>Integer</td>
+<td>Global</td>
+</tr>
+<tr>
+<td><a href="#duckdb_binlog_disk_stop"><code>duckdb_binlog_disk_stop</code></a></td>
+<td>Boolean</td>
+<td>Global</td>
+</tr>
+<tr>
 <td><a href="#duckdb_enabled"><code>duckdb_enabled</code></a></td>
 <td>Boolean</td>
 <td>Global</td>
@@ -4406,8 +4553,23 @@
 <td>Global</td>
 </tr>
 <tr>
+<td><a href="#duckdb_lake_file_bytes"><code>duckdb_lake_file_bytes</code></a></td>
+<td>Integer</td>
+<td>Global</td>
+</tr>
+<tr>
+<td><a href="#duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code></a></td>
+<td>Integer</td>
+<td>Global</td>
+</tr>
+<tr>
 <td><a href="#duckdb_lake_path"><code>duckdb_lake_path</code></a></td>
 <td>String</td>
+<td>Global</td>
+</tr>
+<tr>
+<td><a href="#duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code></a></td>
+<td>Integer</td>
 <td>Global</td>
 </tr>
 <tr>
@@ -4447,7 +4609,7 @@
 </tr>
 <tr>
 <td><a href="#duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code></a></td>
-<td>String</td>
+<td>Integer</td>
 <td>Global</td>
 </tr>
 <tr>
@@ -4554,10 +4716,10 @@
 </table>
 <h2 id="variables">Variables<a class="headerlink" href="#variables" title="Permanent link">&para;</a></h2>
 <h3 id="duckdb_applied_file"><code>duckdb_applied_file</code><a class="headerlink" href="#duckdb_applied_file" title="Permanent link">&para;</a></h3>
-<p>Type: String. Scope: Global.</p>
+<p>Type: Integer. Scope: Global.</p>
 <p>Binary log file of the applied position: DuckDB contains every change up to this file and <code>duckdb_applied_position</code>. Stored in DuckDB in the same transaction as the data, so it is exact after a crash.</p>
 <h3 id="duckdb_applied_gtid"><code>duckdb_applied_gtid</code><a class="headerlink" href="#duckdb_applied_gtid" title="Permanent link">&para;</a></h3>
-<p>Type: String. Scope: Global.</p>
+<p>Type: Integer. Scope: Global.</p>
 <p>GTID of the last transaction committed in DuckDB.</p>
 <h3 id="duckdb_applied_position"><code>duckdb_applied_position</code><a class="headerlink" href="#duckdb_applied_position" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
@@ -4577,6 +4739,9 @@
 <h3 id="duckdb_apply_batches_closed_by_bytes"><code>duckdb_apply_batches_closed_by_bytes</code><a class="headerlink" href="#duckdb_apply_batches_closed_by_bytes" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>Batches committed, and pieces written, because the next transaction or row would take them past <code>duckdb_apply_batch_max_bytes</code>. Growing with lag: the rows are wide; see the batch memory paragraph in <a href="../../config/resources/">Resources</a>.</p>
+<h3 id="duckdb_apply_binlog_held_bytes"><code>duckdb_apply_binlog_held_bytes</code><a class="headerlink" href="#duckdb_apply_binlog_held_bytes" title="Permanent link">&para;</a></h3>
+<p>Type: Integer. Scope: Global.</p>
+<p>Binary log the server cannot purge because the applier still needs it, in bytes, read at each <code>SHOW STATUS</code>. The sum of the files from the one the applier protects up to the one before the current file. It grows when the applier is behind or stuck; 0 when the applier works in the current file or is stopped (a stopped applier holds nothing). A file stays held until the first commit after it rotates.</p>
 <h3 id="duckdb_apply_changes"><code>duckdb_apply_changes</code><a class="headerlink" href="#duckdb_apply_changes" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>Net changes after collapsing per primary key.</p>
@@ -4667,6 +4832,12 @@
 <h3 id="duckdb_backup_state"><code>duckdb_backup_state</code><a class="headerlink" href="#duckdb_backup_state" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>An online backup begun with <code>duckdb_backup_begin</code> and not ended yet: <code>begun &lt;time&gt; into &lt;directory&gt;, binary logs held from &lt;file&gt;</code>; empty when none is pending (<a href="../../operations/backup/#xtrabackup">Backup and restore</a>).</p>
+<h3 id="duckdb_binlog_disk_free_bytes"><code>duckdb_binlog_disk_free_bytes</code><a class="headerlink" href="#duckdb_binlog_disk_free_bytes" title="Permanent link">&para;</a></h3>
+<p>Type: Integer. Scope: Global.</p>
+<p>Free bytes of the file system that holds the binary logs (what a non-root process can still write), checked every 5 seconds while the applier runs; 0 before the first check.</p>
+<h3 id="duckdb_binlog_disk_stop"><code>duckdb_binlog_disk_stop</code><a class="headerlink" href="#duckdb_binlog_disk_stop" title="Permanent link">&para;</a></h3>
+<p>Type: Boolean. Scope: Global.</p>
+<p><code>ON</code> while a stop made by <code>duckdb_binlog_disk_action = STOP</code> is in force (the server <code>super_read_only</code>, or the replica's receiver stopped); <code>OFF</code> once the DBA undid it. <a href="../../operations/troubleshooting/#binlog-disk">Troubleshooting</a>.</p>
 <h3 id="duckdb_enabled"><code>duckdb_enabled</code><a class="headerlink" href="#duckdb_enabled" title="Permanent link">&para;</a></h3>
 <p>Type: Boolean. Scope: Global.</p>
 <p>The lake is open.</p>
@@ -4703,9 +4874,18 @@
 <h3 id="duckdb_history_undo_rows_final"><code>duckdb_history_undo_rows_final</code><a class="headerlink" href="#duckdb_history_undo_rows_final" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>Rows made final at the end of an undo window or by <code>duckdb_history_undo_purge</code> (marked rows deleted, old values dropped).</p>
+<h3 id="duckdb_lake_file_bytes"><code>duckdb_lake_file_bytes</code><a class="headerlink" href="#duckdb_lake_file_bytes" title="Permanent link">&para;</a></h3>
+<p>Type: Integer. Scope: Global.</p>
+<p>Size of the lake file (<code>repository.duckdb</code>) in bytes, read from the file at each <code>SHOW STATUS</code>; 0 when the lake is closed. The file never shrinks by itself; the free space inside it is <code>duckdb_lake_free_bytes</code>, given back by <code>duckdb_compact_lake()</code>.</p>
+<h3 id="duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code><a class="headerlink" href="#duckdb_lake_free_bytes" title="Permanent link">&para;</a></h3>
+<p>Type: Integer. Scope: Global.</p>
+<p>Free blocks in the lake file times the block size (<code>pragma_database_size()</code>), sampled about every 5 seconds by the applier thread. Blocks released by deletes, archived history removed or an unload count only after a checkpoint; DuckDB reuses them before it grows the file.</p>
 <h3 id="duckdb_lake_path"><code>duckdb_lake_path</code><a class="headerlink" href="#duckdb_lake_path" title="Permanent link">&para;</a></h3>
 <p>Type: String. Scope: Global.</p>
 <p>Lake directory in use.</p>
+<h3 id="duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code><a class="headerlink" href="#duckdb_lake_used_bytes" title="Permanent link">&para;</a></h3>
+<p>Type: Integer. Scope: Global.</p>
+<p>Used blocks in the lake file times the block size (<code>pragma_database_size()</code>), sampled about every 5 seconds by the applier thread. Per copy: <code>DUCKDB_TABLES.DATA_BYTES</code>.</p>
 <h3 id="duckdb_lane_history_bytes"><code>duckdb_lane_history_bytes</code><a class="headerlink" href="#duckdb_lane_history_bytes" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>Bytes the lane history takes now (the shapes of earlier queries and their average times), against <code>duckdb_lane_history_size</code>.</p>
@@ -4728,7 +4908,7 @@
 <p>Type: Integer. Scope: Global.</p>
 <p>EXPLAIN of statements that would run in DuckDB.</p>
 <h3 id="duckdb_offload_last_refusal"><code>duckdb_offload_last_refusal</code><a class="headerlink" href="#duckdb_offload_last_refusal" title="Permanent link">&para;</a></h3>
-<p>Type: String. Scope: Global.</p>
+<p>Type: Integer. Scope: Global.</p>
 <p>Reason of the last refusal, as a reason code and its explanation (see <a href="../refusals/">Refusal reasons</a>).</p>
 <h3 id="duckdb_offload_out_of_memory"><code>duckdb_offload_out_of_memory</code><a class="headerlink" href="#duckdb_offload_out_of_memory" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>

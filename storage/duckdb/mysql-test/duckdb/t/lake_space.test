@@ -1,0 +1,130 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#13 step 2: the space of the lake file and of the binary logs held for
+# the applier, visible while the server runs.
+#   duckdb_lake_file_bytes            size of repository.duckdb
+#   duckdb_lake_used_bytes / _free_   its blocks (sampled about every 5 s;
+#                                     freed blocks count after a checkpoint)
+#   DUCKDB_TABLES.DATA_BYTES          blocks of one copy, only when read
+#   duckdb_apply_binlog_held_bytes    binary logs the server cannot purge
+# A clean shutdown checkpoints: we restart to make freed blocks visible.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+# Section 5 makes the server refuse to purge a held binary log, on purpose.
+call mtr.add_suppression("file .* was not purged because it was being read by thread number 0");
+
+--echo # 1. The status variables
+SELECT VARIABLE_NAME FROM performance_schema.global_status
+  WHERE VARIABLE_NAME IN ('duckdb_lake_file_bytes', 'duckdb_lake_used_bytes',
+    'duckdb_lake_free_bytes', 'duckdb_apply_binlog_held_bytes')
+  ORDER BY VARIABLE_NAME;
+SELECT VARIABLE_VALUE > 0 AS file_known FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_lake_file_bytes';
+
+--echo # 2. Two copies; sa first, so its blocks are not at the end of the file
+CREATE TABLE sa (id INT PRIMARY KEY, pad VARCHAR(200)) SECONDARY_ENGINE = duckdb;
+CREATE TABLE sb (id INT PRIMARY KEY, pad VARCHAR(200)) SECONDARY_ENGINE = duckdb;
+SET SESSION cte_max_recursion_depth = 200000;
+INSERT INTO sa WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 150000)
+  SELECT n, CONCAT(SHA2(n, 256), SHA2(n + 1, 256)) FROM s;
+INSERT INTO sb SELECT id, pad FROM sa;
+ALTER TABLE sa SECONDARY_LOAD;
+ALTER TABLE sb SECONDARY_LOAD;
+--source include/restart_mysqld.inc
+--source ../include/wait_applier.inc
+let $wait_timeout = 60;
+let $wait_condition = SELECT VARIABLE_VALUE > 0 FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_lake_used_bytes';
+--source include/wait_condition.inc
+let $used1 = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lake_used_bytes'`;
+let $free1 = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lake_free_bytes'`;
+let $file1 = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lake_file_bytes'`;
+--echo # DATA_BYTES of each copy: more than 0, and both within the used blocks
+--disable_query_log
+eval SELECT TABLE_NAME, DATA_BYTES > 0 AS has_blocks,
+  (SELECT SUM(DATA_BYTES) FROM information_schema.DUCKDB_TABLES
+     WHERE TABLE_SCHEMA = 'test') <= $used1 AS within_used
+  FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+--enable_query_log
+--echo # Only the columns read are computed: the query still answers
+SELECT TABLE_NAME FROM information_schema.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' ORDER BY TABLE_NAME;
+SELECT COUNT(*) FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test';
+let $sa_bytes = `SELECT DATA_BYTES FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'sa'`;
+
+--echo # 3. Unload sa: after the checkpoint its blocks are free, the file
+--echo #    does not shrink
+ALTER TABLE sa SECONDARY_UNLOAD;
+--source include/restart_mysqld.inc
+--source ../include/wait_applier.inc
+let $wait_condition = SELECT VARIABLE_VALUE > $free1 FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_lake_free_bytes';
+--source include/wait_condition.inc
+let $free2 = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_lake_free_bytes'`;
+--disable_query_log
+eval SELECT $free2 > $free1 AS free_grew,
+  (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+     WHERE VARIABLE_NAME = 'duckdb_lake_file_bytes') >= $file1 AS file_not_smaller,
+  (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+     WHERE VARIABLE_NAME = 'duckdb_lake_used_bytes') < $used1 AS used_fell;
+--enable_query_log
+
+--echo # 4. Load sa again: the free blocks are reused
+ALTER TABLE sa SECONDARY_LOAD;
+--source include/restart_mysqld.inc
+--source ../include/wait_applier.inc
+let $wait_condition = SELECT VARIABLE_VALUE < $free2 FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_lake_free_bytes';
+--source include/wait_condition.inc
+--disable_query_log
+eval SELECT (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+     WHERE VARIABLE_NAME = 'duckdb_lake_free_bytes') < $free2 AS free_reused,
+  DATA_BYTES = $sa_bytes AS same_copy_size
+  FROM information_schema.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'sa';
+--enable_query_log
+
+--echo # 5. Binary logs held while the applier cannot commit
+INSERT INTO sb VALUES (200001, 'x');
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE AS held_caught_up FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+SET GLOBAL debug = '+d,duckdb_hold_committer';
+INSERT INTO sb VALUES (200002, 'y');
+FLUSH BINARY LOGS;
+INSERT INTO sb VALUES (200003, 'z');
+FLUSH BINARY LOGS;
+SELECT VARIABLE_VALUE > 0 AS held_while_behind FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+--echo # The server keeps them: a purge stops at the held file
+--disable_warnings
+let $current = query_get_value(SHOW BINARY LOG STATUS, File, 1);
+--disable_query_log
+eval PURGE BINARY LOGS TO '$current';
+--enable_query_log
+--enable_warnings
+SELECT VARIABLE_VALUE > 0 AS still_held FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+SET GLOBAL debug = '-d,duckdb_hold_committer';
+--source ../include/wait_applier.inc
+--echo # Caught up, after a commit in the current file: nothing held
+INSERT INTO sb VALUES (200004, 'w');
+--source ../include/wait_applier.inc
+SELECT VARIABLE_VALUE AS held_after FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_apply_binlog_held_bytes';
+
+DROP TABLE sa, sb;
+--source ../include/wait_applier.inc

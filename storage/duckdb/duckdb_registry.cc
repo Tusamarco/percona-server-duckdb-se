@@ -382,6 +382,12 @@ void Registry::set_cluster_by(const std::string &db, const std::string &table,
   }
 }
 
+void Registry::set_cluster_runs(const std::string &db, const std::string &table,
+                                unsigned long long runs) {
+  std::lock_guard<std::mutex> guard(m_mutex);
+  if (LoadedTable *t = live(Key(db, table)); t != nullptr) t->cluster_runs = runs;
+}
+
 void Registry::remove(const std::string &db, const std::string &table) {
   std::lock_guard<std::mutex> guard(m_mutex);
   if (LoadedTable *t = live(Key(db, table)); t != nullptr) t->present = false;
