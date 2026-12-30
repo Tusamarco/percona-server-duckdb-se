@@ -30,6 +30,7 @@
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_load.h"  // request_check, kCheckReport
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_udf.h"
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_session.h"
 
@@ -129,6 +130,7 @@ bool run_check(THD *thd, const std::string &spec, std::string *text,
 }
 
 bool check_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
   if (args->arg_count != 1 || args->args[0] == nullptr) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
              "%s('db.table'): one constant argument", kName);

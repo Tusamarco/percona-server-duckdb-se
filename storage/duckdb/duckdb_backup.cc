@@ -54,6 +54,7 @@
 #include "storage/duckdb/duckdb_load.h"  // gtid_executed_set
 #include "storage/duckdb/duckdb_lake.h"  // udf_error_text
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_udf.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_literal
 
 namespace duckdb_se {
@@ -650,6 +651,7 @@ using Runner = bool (*)(THD *, const std::string &, std::string *,
 
 bool udf_init(UDF_INIT *initid, UDF_ARGS *args, char *message,
               const char *name) {
+  udf_result_text(initid);
   if (args->arg_count != 1 || args->args[0] == nullptr) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
              "%s('<directory>'): one constant argument", name);

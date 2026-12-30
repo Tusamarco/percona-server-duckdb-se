@@ -59,6 +59,7 @@
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_load.h"  // history_check_only
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_udf.h"
 #include "storage/duckdb/duckdb_progress.h"  // wait_for_applier
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_session.h"
@@ -3172,6 +3173,7 @@ UdfState *run_once(const char *name, UDF_INIT *initid, UDF_ARGS *args,
 }
 
 bool delete_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
   if (check_args("duckdb_history_delete", initid, args, message, true))
     return true;
   initid->max_length = 512;
@@ -3205,6 +3207,7 @@ char *delete_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
 }
 
 bool update_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
   if (check_args("duckdb_history_update", initid, args, message, true))
     return true;
   initid->max_length = 512;
@@ -3221,6 +3224,7 @@ char *update_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
 
 // duckdb_history_restore(table, file [, options]) (DWL#14 14f).
 bool restore_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
   if (args->arg_count != 2 && args->arg_count != 3) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
              "duckdb_history_restore(table, file [, options]): two or three "
@@ -3316,6 +3320,7 @@ char *restore_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
 
 // duckdb_history_import('{"dir": ...}') (DWL#14 14g-2).
 bool import_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
   if (args->arg_count != 1 || args->args[0] == nullptr) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
              "duckdb_history_import('{\"dir\": ...}'): one constant "
@@ -3636,6 +3641,7 @@ bool run_undo(THD *thd, unsigned long long id, bool purge, std::string *text,
 
 bool undo_init_common(const char *name, UDF_INIT *initid, UDF_ARGS *args,
                       char *message) {
+  udf_result_text(initid);
   if (args->arg_count != 1 || args->args[0] == nullptr) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
              "%s(request id): one constant argument", name);

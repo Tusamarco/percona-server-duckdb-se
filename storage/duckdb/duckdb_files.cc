@@ -51,6 +51,7 @@
 #include "storage/duckdb/duckdb_lake.h"
 #include "storage/duckdb/duckdb_live_import.h"
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_udf.h"
 #include "storage/duckdb/duckdb_offload.h"   // offload_wait_timeout_ms
 #include "storage/duckdb/duckdb_progress.h"  // wait_for_applier
 #include "storage/duckdb/duckdb_registry.h"
@@ -755,6 +756,7 @@ bool run_export(THD *thd, const std::string &spec, std::string *text,
 // ------------------------------------------------------ loadable function
 
 bool export_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
   if (args->arg_count != 1 || args->args[0] == nullptr) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
              "%s('{\"dir\": ..., \"tables\": [...]}'): one constant argument",
@@ -812,6 +814,7 @@ char *export_main(UDF_INIT *initid, UDF_ARGS *args, char *,
 
 // duckdb_import('{"dir": ...}') (DWL#14 14g-3): live rows into InnoDB.
 bool import_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
   if (args->arg_count != 1 || args->args[0] == nullptr) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
              "%s('{\"dir\": ...}'): one constant argument", kImport);
