@@ -340,11 +340,42 @@ twice.
 - Limit: the copy is about 23 blocks (6 MiB) against 4949 free blocks; a
   copy larger than the free space was not tried.
 
-So far: compaction is not needed to stop growth under updates, plain
-deletes, unloads and loads: freed blocks are reused. The file never gives
-space back, and after A 40.5% of it is free: giving that back is what
-compaction is for (test E). Tests C and D (history, history deletes) are
-next.
+**Test C** (2026-12-27 to 2026-12-30, same bench and build;
+`perf/results-2026-12-30-dwl13-space-cde.txt`): history copies of
+`orders`, `order_line` and `history`, 64 threads with tagged purges, 65.1
+hours (sysbench stopped on a `w_ytd` DECIMAL overflow of the TPC-C
+schema).
+
+- The file grew in a straight line with the archive: 3.20 GB, 9.11 GB,
+  15.86 GB, 20.63 GB at day 0, 1, 2 and the end; 904.7M archived rows of
+  957.4M; free blocks stayed at 1,600-1,900. About 19 bytes per row added.
+- `duckdb_check`: one difference, `order_line9` live rows (InnoDB
+  4,879,227, copy 4,879,226). Not a copy defect: `duckdb_check_copy`
+  (reading the rows) identical; `CHECK TABLE` found the InnoDB secondary
+  index `fkey_order_line_29` with one entry too many (corrupt); `ALTER
+  TABLE ... FORCE` repaired it, the copy was rebuilt with its archived
+  rows and stayed identical.
+
+**Test D** (2026-12-30, `tests_to_run/DWL-13-test-D.sh`, run twice: half
+of the archived order lines, then half of the rest):
+
+- Every request removed exactly the rows `duckdb_history_count`
+  predicted, 18.7M-37.5M rows in 0.6-2.1 s.
+- Without undo the space comes back at the request, with undo when the
+  request is made final: used blocks 76,778, 66,679, 52,356 (run 1),
+  42,069, 34,756 (run 2). The file kept its size: 55.8% of it free at the
+  end.
+
+**Test E** (2026-12-30): `COPY FROM DATABASE` into a new file gave
+7,398,764,544 bytes (28,224 blocks, none free, fewer than the 34,756 used:
+partly empty row groups are rewritten full) against 20,628,123,648: a
+compaction gives back 64% of the file. `duckdb_compact_lake()` (step 4)
+does it in place.
+
+Conclusion: compaction is not needed to stop growth (freed blocks are
+reused under updates, deletes, unloads, loads and history requests); it
+is what gives the space back after large unloads or history requests,
+and step 4 provides it.
 
 ## Test Plan
 
@@ -355,8 +386,7 @@ next.
   `DATA_BYTES` report it; held binary log bytes.
 - Compaction (MTR `rewrite_copy`, `compact_lake`, 2026-12-29): physical
   order after a rewrite, copies identical to InnoDB, the applier following,
-  crash recovery, refusals. On the bench: test E
-  (`tests_to_run/DWL-13-space-test-plan.md`).
+  crash recovery, refusals. On the bench: tests C-E done 2026-12-30.
 
 ## Open points
 
