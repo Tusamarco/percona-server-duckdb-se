@@ -13,6 +13,12 @@ test.cc: identical, 4 rows in InnoDB and in the copy at <binlog position>
 SELECT duckdb_check_copy('cc') AS result;
 result
 test.cc: identical, 4 rows in InnoDB and in the copy at <binlog position>
+# The plugin's functions return utf8mb4 text, not binary strings
+SELECT CHARSET(duckdb_check_copy('cc')) AS cs,
+COLLATION(duckdb_check_copy('cc')) AS coll,
+duckdb_check_copy('cc') LIKE '%: IDENTICAL,%' AS text_compare;
+cs	coll	text_compare
+utf8mb4	utf8mb4_0900_ai_ci	1
 # A history copy: live rows compared, archived rows counted
 CREATE TABLE ch (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb
 SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';

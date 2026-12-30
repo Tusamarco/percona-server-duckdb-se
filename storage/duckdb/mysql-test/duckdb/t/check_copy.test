@@ -36,6 +36,10 @@ INSERT INTO cc VALUES (5, 50, 5.125, 'Köln', 'low', '2023-06-30', 2.5);
 SELECT duckdb_check_copy('test.cc') AS result;
 --replace_regex $pos_regex
 SELECT duckdb_check_copy('cc') AS result;
+--echo # The plugin's functions return utf8mb4 text, not binary strings
+SELECT CHARSET(duckdb_check_copy('cc')) AS cs,
+       COLLATION(duckdb_check_copy('cc')) AS coll,
+       duckdb_check_copy('cc') LIKE '%: IDENTICAL,%' AS text_compare;
 
 --echo # A history copy: live rows compared, archived rows counted
 CREATE TABLE ch (id INT PRIMARY KEY, v VARCHAR(10)) SECONDARY_ENGINE = duckdb
