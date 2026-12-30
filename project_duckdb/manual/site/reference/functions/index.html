@@ -2896,6 +2896,8 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <li>Errors are returned as MySQL's loadable function error (<code>ER_UDF_ERROR</code>,
   "<function> UDF failed; <reason>"), unless the server already reported a
   more precise error.</li>
+<li>Text results are <code>utf8mb4</code> strings (collation <code>utf8mb4_0900_ai_ci</code>), so
+  the client prints them as text and they compare like any other string.</li>
 <li><code>KILL QUERY</code> stops them with the reason <code>interrupted</code>; <code>duckdb_import</code>
   also says how many rows it committed and gives the call that resumes.</li>
 </ul>

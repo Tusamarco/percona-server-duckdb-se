@@ -64,6 +64,7 @@
 #include "duckdb_plugin_version.h"  // DUCKDB_PLUGIN_COMMIT (generated)
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_session.h"
+#include "storage/duckdb/duckdb_udf.h"
 
 // Percona Server defines PLUGIN_VAR_HINTUPDATEABLE (SET_VAR can set the
 // variable); upstream MySQL has no such flag and never lets SET_VAR set a
@@ -1786,6 +1787,7 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
     unregister_maintenance_functions(reg_srv);
     unregister_backup_functions(reg_srv);
     unregister_files_functions(reg_srv);
+    release_udf_metadata();
     release_privilege();
     unregister_offload_observer(plugin_handle);
     deinit_container_aware();
@@ -1836,6 +1838,12 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
     }
     privilege_registered = true;
   }
+  // The functions declare their results utf8mb4 text through this service;
+  // without it they still work and return binary strings.
+  if (acquire_udf_metadata(reg_srv))
+    DUCKDB_LOG_WARNING(
+        "cannot acquire the mysql_udf_metadata service: the plugin's "
+        "functions return binary strings");
   // History maintenance functions (DWL#8), available while the plugin is
   // loaded.
   if (register_history_functions(reg_srv)) {
@@ -1927,6 +1935,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_maintenance_functions(reg_srv);
   unregister_backup_functions(reg_srv);
   unregister_files_functions(reg_srv);
+  release_udf_metadata();
   release_privilege();
   deinit_container_aware();
   deinit_logging_service_for_plugin(&reg_srv, &log_bi, &log_bs);
@@ -1949,6 +1958,7 @@ void cleanup_failed_init() {
     unregister_backup_functions(reg_srv);
     unregister_files_functions(reg_srv);
   }
+  release_udf_metadata();
   release_privilege();
   deinit_container_aware();
   if (log_bi != nullptr)

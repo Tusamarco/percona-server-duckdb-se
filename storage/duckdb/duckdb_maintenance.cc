@@ -29,6 +29,7 @@
 #include "storage/duckdb/duckdb_lake.h"  // udf_error_text
 #include "storage/duckdb/duckdb_load.h"  // rewrite_copy
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_udf.h"
 
 namespace duckdb_se {
 
@@ -91,6 +92,7 @@ bool run_compact(THD *thd, std::string *text, std::string *err) {
 
 bool call_init(UDF_INIT *initid, UDF_ARGS *args, char *message,
                const char *name, unsigned int nargs) {
+  udf_result_text(initid);
   if (args->arg_count != nargs || (nargs == 1 && args->args[0] == nullptr)) {
     if (nargs == 1)
       snprintf(message, MYSQL_ERRMSG_SIZE,

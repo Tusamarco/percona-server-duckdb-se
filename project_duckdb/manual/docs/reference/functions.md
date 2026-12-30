@@ -33,6 +33,8 @@ Common rules:
 - Errors are returned as MySQL's loadable function error (`ER_UDF_ERROR`,
   "<function> UDF failed; <reason>"), unless the server already reported a
   more precise error.
+- Text results are `utf8mb4` strings (collation `utf8mb4_0900_ai_ci`), so
+  the client prints them as text and they compare like any other string.
 - `KILL QUERY` stops them with the reason `interrupted`; `duckdb_import`
   also says how many rows it committed and gives the call that resumes.
 
