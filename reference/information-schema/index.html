@@ -2612,6 +2612,11 @@ in the MySQL manual for how these tables work in general.</p>
 <td>BIGINT UNSIGNED</td>
 <td>Rows the applier wrote in the copy since the server started (deletes, archive marks, inserts: an UPDATE counts 2). For all tables: <a href="../status/#duckdb_apply_rows_written"><code>duckdb_apply_rows_written</code></a>.</td>
 </tr>
+<tr>
+<td><code>DATA_BYTES</code></td>
+<td>BIGINT UNSIGNED</td>
+<td>Bytes of the storage blocks holding the copy, history rows included; NULL if it cannot be read. Computed only when the query reads the column: it scans the copy's storage metadata, which grows with the table, so <code>SELECT *</code> pays for it and a query that names other columns does not. Rows not yet checkpointed (still in the WAL) are not counted, and small copies can share a block, which then counts in each. For the whole file: <a href="../status/#duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code></a>.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="states">States<a class="headerlink" href="#states" title="Permanent link">&para;</a></h3>
