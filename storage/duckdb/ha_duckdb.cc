@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -47,6 +48,7 @@
 #include "storage/duckdb/duckdb_backup.h"
 #include "storage/duckdb/duckdb_files.h"
 #include "storage/duckdb/duckdb_check.h"
+#include "storage/duckdb/duckdb_maintenance.h"
 #include "storage/duckdb/duckdb_cpus.h"
 #include "storage/duckdb/duckdb_executor.h"
 #include "storage/duckdb/duckdb_guard.h"
@@ -1781,6 +1783,7 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
   auto fail = [] {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
+    unregister_maintenance_functions(reg_srv);
     unregister_backup_functions(reg_srv);
     unregister_files_functions(reg_srv);
     release_privilege();
@@ -1845,6 +1848,13 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
   if (register_check_function(reg_srv)) {
     DUCKDB_LOG_ERROR(
         "cannot register the function duckdb_check_copy. Plugin not loaded.");
+    return fail();
+  }
+  // Space maintenance (DWL#13 step 4).
+  if (register_maintenance_functions(reg_srv)) {
+    DUCKDB_LOG_ERROR(
+        "cannot register the functions duckdb_rewrite_copy and "
+        "duckdb_compact_lake. Plugin not loaded.");
     return fail();
   }
   // Backup of the copies (DWL#14).
@@ -1914,6 +1924,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_offload_observer(plugin_handle);
   unregister_history_functions(reg_srv);
   unregister_check_function(reg_srv);
+  unregister_maintenance_functions(reg_srv);
   unregister_backup_functions(reg_srv);
   unregister_files_functions(reg_srv);
   release_privilege();
@@ -1934,6 +1945,7 @@ void cleanup_failed_init() {
   if (reg_srv != nullptr) {
     unregister_history_functions(reg_srv);
     unregister_check_function(reg_srv);
+    unregister_maintenance_functions(reg_srv);
     unregister_backup_functions(reg_srv);
     unregister_files_functions(reg_srv);
   }
@@ -1968,6 +1980,71 @@ int duckdb_deinit(MYSQL_PLUGIN p) {
 }
 
 }  // namespace
+
+// DWL#13 step 4. We hold the lake mutex for the whole compaction, so
+// duckdb_enable and the other engine changes wait for it.
+bool compact_lake(std::string *summary, std::string *err) {
+  Lake &lake = Lake::instance();
+  std::lock_guard<std::mutex> guard(lake.mutex());
+  if (!lake.is_open()) {
+    *err = "the DuckDB repository is not open (duckdb_enable)";
+    return true;
+  }
+  if (!backup_state().empty()) {
+    *err = "a backup is in progress (duckdb_backup_begin)";
+    return true;
+  }
+  const LakeSettings s = lake_settings();
+  // The new file is written next to the old one: we need room for a second
+  // copy of the repository (its WAL included).
+  const std::filesystem::path dir(lake.path());
+  const std::filesystem::path file = dir / "repository.duckdb";
+  std::error_code ec;
+  unsigned long long need = std::filesystem::file_size(file, ec);
+  if (ec) need = 0;
+  const unsigned long long wal = std::filesystem::file_size(
+      std::filesystem::path(file.string() + ".wal"), ec);
+  if (!ec) need += wal;
+  const std::filesystem::space_info space = std::filesystem::space(dir, ec);
+  if (!ec && space.available < need) {
+    *err = "not enough free space next to the repository: " +
+           std::to_string(need) + " bytes needed, " +
+           std::to_string(space.available) + " free";
+    return true;
+  }
+  DUCKDB_LOG_INFO("compacting the DuckDB repository: the repository is closed "
+                  "until the compaction ends");
+  close_engine();
+  refresh_status();
+  const bool failed = Lake::compact_closed(s, summary, err);
+  std::string open_err;
+  bool reopen_failed = open_engine(&open_err);
+  if (reopen_failed && !failed) {
+    // The compacted file does not open: the previous one goes back.
+    DUCKDB_LOG_ERROR("the compacted repository does not open (%s): the "
+                     "previous file is put back",
+                     open_err.c_str());
+    std::string restore_err;
+    if (Lake::restore_replaced(s, &restore_err))
+      DUCKDB_LOG_ERROR("%s", restore_err.c_str());
+    reopen_failed = open_engine(&open_err);
+    refresh_status();
+    *err = "the compacted repository did not open, the previous one is back";
+    if (reopen_failed) *err += "; it does not open either: " + open_err;
+    return true;
+  }
+  refresh_status();
+  if (reopen_failed) {
+    DUCKDB_LOG_ERROR("the DuckDB repository does not open again: %s",
+                     open_err.c_str());
+    *err = (failed ? *err + "; " : std::string()) +
+           "the repository does not open again: " + open_err;
+    return true;
+  }
+  if (failed) return true;
+  Lake::remove_replaced(s);
+  return false;
+}
 
 bool history_check_only(THD *thd) {
   return thd != nullptr && THDVAR(thd, history_check_only);

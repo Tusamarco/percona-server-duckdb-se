@@ -4876,7 +4876,7 @@
 <p>Rows made final at the end of an undo window or by <code>duckdb_history_undo_purge</code> (marked rows deleted, old values dropped).</p>
 <h3 id="duckdb_lake_file_bytes"><code>duckdb_lake_file_bytes</code><a class="headerlink" href="#duckdb_lake_file_bytes" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
-<p>Size of the lake file (<code>repository.duckdb</code>) in bytes, read from the file at each <code>SHOW STATUS</code>; 0 when the lake is closed. The file never shrinks by itself; the free space inside it is <code>duckdb_lake_free_bytes</code>.</p>
+<p>Size of the lake file (<code>repository.duckdb</code>) in bytes, read from the file at each <code>SHOW STATUS</code>; 0 when the lake is closed. The file never shrinks by itself; the free space inside it is <code>duckdb_lake_free_bytes</code>, given back by <code>duckdb_compact_lake()</code>.</p>
 <h3 id="duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code><a class="headerlink" href="#duckdb_lake_free_bytes" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>Free blocks in the lake file times the block size (<code>pragma_database_size()</code>), sampled about every 5 seconds by the applier thread. Blocks released by deletes, archived history removed or an unload count only after a checkpoint; DuckDB reuses them before it grows the file.</p>

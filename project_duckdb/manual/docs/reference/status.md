@@ -418,7 +418,7 @@ Rows made final at the end of an undo window or by `duckdb_history_undo_purge` (
 
 Type: Integer. Scope: Global.
 
-Size of the lake file (`repository.duckdb`) in bytes, read from the file at each `SHOW STATUS`; 0 when the lake is closed. The file never shrinks by itself; the free space inside it is `duckdb_lake_free_bytes`.
+Size of the lake file (`repository.duckdb`) in bytes, read from the file at each `SHOW STATUS`; 0 when the lake is closed. The file never shrinks by itself; the free space inside it is `duckdb_lake_free_bytes`, given back by `duckdb_compact_lake()`.
 
 ### `duckdb_lake_free_bytes` {#duckdb_lake_free_bytes}
 

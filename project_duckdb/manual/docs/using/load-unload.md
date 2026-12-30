@@ -119,4 +119,4 @@ structure is the same.
 ## Disk space
 
 DuckDB reuses the space freed in `repository.duckdb` at checkpoints. The
-file does not shrink by itself. See [The lake on disk](../config/lake.md).
+file does not shrink by itself: [`duckdb_compact_lake`](../reference/functions.md#duckdb_compact_lake) gives the space back. See [The lake on disk](../config/lake.md).

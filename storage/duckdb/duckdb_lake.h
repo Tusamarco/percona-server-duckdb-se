@@ -146,6 +146,22 @@ class Lake {
   /** Waits for open Connections, closes DuckDB and stops the executor. */
   void close();
 
+  /**
+    DWL#13 step 4, duckdb_compact_lake(): with the lake closed (the caller
+    holds mutex()), copies repository.duckdb into a new file with a DuckDB
+    instance of its own, checks every table there, and puts the new file in
+    place (the old one stays as repository.duckdb.old until
+    remove_replaced()). A crash at any point is recovered at the next
+    open. true on error, the repository unchanged.
+  */
+  static bool compact_closed(const LakeSettings &settings,
+                             std::string *summary, std::string *err);
+  /** Removes the file a compaction replaced, once the lake opened. */
+  static void remove_replaced(const LakeSettings &settings);
+  /** The compacted file does not open: the replaced one goes back (the
+      compacted one kept as repository.duckdb.failed). */
+  static bool restore_replaced(const LakeSettings &settings, std::string *err);
+
   /** A new connection for thd, or nullptr with *err set. */
   std::unique_ptr<Connection> connect(THD *thd, std::string *err);
 

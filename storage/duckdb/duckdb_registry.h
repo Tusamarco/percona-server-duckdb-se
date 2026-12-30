@@ -178,6 +178,9 @@ class Registry {
       empty: no longer clustered (runs 0). */
   void set_cluster_by(const std::string &db, const std::string &table,
                       const std::string &cluster_by);
+  /** The runs after duckdb_rewrite_copy() (DWL#13 step 4). */
+  void set_cluster_runs(const std::string &db, const std::string &table,
+                        unsigned long long runs);
   /** Copies the entry's fields; false if the table is not in the registry. */
   bool snapshot(const std::string &db, const std::string &table,
                 TableState *state);

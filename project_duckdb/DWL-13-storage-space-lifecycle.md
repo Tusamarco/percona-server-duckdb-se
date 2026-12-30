@@ -192,6 +192,116 @@ ignore the problem.
   only with the next commit); now the last commit the reader was told
   about (MTR `offload_wait_rotation`).
 
+### Step 4: compaction and layout (requirements 3 and 5), design and code 2026-12-29
+
+Probe on DuckDB 2.0.1 (2026-12-29, a 2.16 GB scratch file, Python):
+
+- DuckDB gives free blocks at the end of the file back to the file system,
+  at the checkpoint after the one that freed them (dropping the last tables
+  and checkpointing left the file at 2.16 GB; one more checkpoint brought it
+  to 1.04 GB). Free blocks in the middle stay in the file and are reused.
+- `COPY FROM DATABASE` into a new file: 51.7 s for 120M rows (0.9 GB of
+  data, 4 threads), new file 0.90 GB with no free blocks; it keeps each
+  table's scan order.
+
+So a rewrite of one copy frees its old blocks for reuse and restores its
+order, but the file shrinks only when the free blocks are at its end; only a
+copy of the whole file to a new one gives all free space back. We propose
+two operations, both started by the DBA (nothing automatic):
+
+1. **`duckdb_rewrite_copy('db.table')`, online (requirement 5).** The copy
+   is rebuilt by the same path as the refresh after DDL (DWL#11): the live
+   rows from InnoDB, in `cluster_by` order or primary key order, in sorted
+   runs (DWL#24 24b); for a history copy the archived rows from the old copy
+   after them, ordered by `cluster_by` when set, otherwise by
+   `__archived_at` (today: copy order), so LIVE queries skip them again
+   (DWL#24: 11 ms against 191-224 ms on 100M rows with a scattered archive).
+   Swapped under the apply mutex, queries read the old copy until then.
+   It also heals the drift of a clustered copy (the applier appends in
+   commit order). The old blocks become free inside the file.
+2. **`duckdb_compact_lake()`, offline for the copies (requirement 3).**
+   The applier stops (binary logs held; step 3 guards their disk), offloaded
+   queries run on InnoDB meanwhile (LIVE) or fail (FULL), the lake closes;
+   `COPY FROM DATABASE` into `repository.duckdb.compact` in the same
+   directory; every table's row count and the applied position checked equal;
+   the old file renamed `repository.duckdb.old`, the new one in its place;
+   the lake opens and the applier resumes. The old file is removed after the
+   open succeeds. Needs free disk for the used bytes
+   (`duckdb_lake_used_bytes`), checked before it starts. A crash during the
+   copy leaves the old file in place (the `.compact` file is removed at the
+   next open); a crash between the renames is resolved at open (the old file
+   is used when `repository.duckdb` is missing). The order a rewrite gave
+   is kept. The call waits and shows its progress (SHOW PROCESSLIST,
+   Performance Schema), as the loads do.
+
+Privileges: `BACKUP_ADMIN` for both (a lake maintenance operation, as
+`duckdb_backup_begin`); history copies are rebuilt without changing their
+archived rows, so `DUCKDB_HISTORY_ADMIN` is not needed.
+
+Not proposed: an online whole-file compaction (it would need the copy to be
+written while the applier runs and then catch up, as a second lake);
+an automatic trigger. `duckdb_lake_free_bytes` and
+`DUCKDB_TABLES.DATA_BYTES` already tell the DBA when it is worth it; the
+manual gives the rule (after large unloads or deletes, when the free bytes
+are a large part of the file).
+
+Tests: MTR `rewrite_copy` (a history copy with scattered archived rows:
+after the rewrite they follow the live rows, ordered by `__archived_at`,
+checked through `duckdb_export` CSV; a clustered copy after drift sorted
+again; results equal to InnoDB; the applier's changes during the rewrite
+kept); MTR `compact_lake` (after an unload the file shrinks to about the
+used bytes, every copy equal to InnoDB, the applier resumes and applies the
+changes made meanwhile; debug points for a crash during the copy and
+between the renames).
+
+Marco's decisions (2026-12-29): both operations, `BACKUP_ADMIN` for both,
+no start option (the compaction runs only on a running server).
+
+Changed while coding (told to Marco the same day): `duckdb_rewrite_copy`
+does not go through the refresh path. That path reads InnoDB inside
+`SECONDARY_LOAD`, which blocks the table's writes for the whole rebuild
+(MDL_SHARED_NO_WRITE). The rewrite reads the copy itself instead, DuckDB to
+DuckDB, under the apply mutex: InnoDB writes never wait, the applier waits
+for the rewrite and catches up after it. The copy is already identical to
+InnoDB (the same rows a refresh would read), so nothing is lost by not
+reading InnoDB.
+
+How it is coded:
+
+- `duckdb_rewrite_copy` (`duckdb_load.cc`, `rewrite_copy`): pending history
+  requests are made final first (undo marks are not carried, as for a
+  load); the build table `<t>__duckdb_rewrite` is filled run by run (rowid
+  ranges, a quarter of `duckdb_memory_limit` each, whole row groups, one
+  transaction each), live rows first, then archived rows; the row count is
+  compared; the old table is dropped and the new one renamed in one
+  transaction, with `cluster_runs` in the registry. A leftover build table
+  is dropped when the lake opens, as for loads. Clustered by a column with
+  weight strings: sorted by the weights. The order key is the copy's
+  (`CLUSTER_BY` in `DUCKDB_TABLES`), not an attribute changed since the
+  last load, as the manual already says for attribute changes (to confirm
+  with Marco). Crash point `duckdb_crash_rewrite_between`.
+- A lake directory holding only `repository.duckdb.old` (a crash between
+  the renames) is recognized as a repository at the location check, so the
+  recovery runs (found by the MTR crash test).
+- `duckdb_compact_lake` (`ha_duckdb.cc` `compact_lake`, `duckdb_lake.cc`
+  `Lake::compact_closed`): refused when the lake is closed, during a backup
+  (`duckdb_backup_begin` without its end), and when the lake's file system
+  has less free space than the file and its WAL. The engine closes as for
+  `duckdb_enable=OFF` (applier stopped, offload off), a DuckDB instance of
+  its own on a thread of its own copies the file (`COPY FROM DATABASE`,
+  spills in the tmp directory), checks every table's row count and the
+  `__mysql` tables' content (EXCEPT ALL both ways), checkpoints; the old
+  file becomes `repository.duckdb.old`, the new one takes its name, the
+  engine opens again (also after a failure), and the old file is removed.
+  If the new file does not open, the old one goes back
+  (`repository.duckdb.failed` is kept for a look). Crash points
+  `duckdb_crash_compact_copied` and `duckdb_crash_compact_renames`; the
+  next open removes a `.compact` leftover, or puts `.old` back when
+  `repository.duckdb` is missing. The compaction holds the lake mutex, so
+  `duckdb_enable` waits for it.
+- Both are UDFs in `duckdb_maintenance.cc`: not in a transaction, the
+  repository open, `BACKUP_ADMIN`.
+
 ### Results
 
 **Test A** (2026-12-22 12:06 to 2026-12-25 12:47, Marco's bench, release
@@ -243,8 +353,10 @@ next.
 - MTR (`lake_space`, done 2026-12-28): unload of a copy frees its blocks
   (free space grows), a load reuses them; the status variables and
   `DATA_BYTES` report it; held binary log bytes.
-- Compaction procedure: row counts and the consistency command (DWL#10)
-  identical before and after.
+- Compaction (MTR `rewrite_copy`, `compact_lake`, 2026-12-29): physical
+  order after a rewrite, copies identical to InnoDB, the applier following,
+  crash recovery, refusals. On the bench: test E
+  (`tests_to_run/DWL-13-space-test-plan.md`).
 
 ## Open points
 

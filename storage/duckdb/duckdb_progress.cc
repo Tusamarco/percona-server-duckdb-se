@@ -303,14 +303,16 @@ RunningStage::~RunningStage() = default;
 struct LoadTracker::Impl {
   std::shared_ptr<Entry> entry;
   std::unique_ptr<ThreadDisplay> display;
+  std::string label;
   Clock::time_point last_log{Clock::now()};
   Clock::time_point last_show{};
 };
 
 LoadTracker::LoadTracker(THD *thd, const std::string &db,
                          const std::string &table, bool refresh,
-                         unsigned long long rows_total)
+                         unsigned long long rows_total, const char *label)
     : m(new Impl) {
+  m->label = label;
   m->entry = std::make_shared<Entry>();
   m->entry->db = db;
   m->entry->table = table;
@@ -347,14 +349,14 @@ void LoadTracker::rows(unsigned long long done) {
   if (now - m->last_log >= std::chrono::seconds(10)) {
     m->last_log = now;
     DUCKDB_LOG_INFO("%s of %s.%s: %s, %.0f s",
-                    e.refresh ? "refresh after DDL" : "SECONDARY_LOAD",
+                    e.refresh ? "refresh after DDL" : m->label.c_str(),
                     e.db.c_str(), e.table.c_str(),
                     rows_text(done, e.total).c_str(), seconds_since(e.start));
   }
   if (m->display && (done == 0 || now - m->last_show >=
                                       std::chrono::milliseconds(250))) {
     m->last_show = now;
-    m->display->show("DuckDB SECONDARY_LOAD of " + e.db + "." + e.table +
+    m->display->show("DuckDB " + m->label + " of " + e.db + "." + e.table +
                          ": " + rows_text(done, e.total) + ", " +
                          seconds_text(seconds_since(e.start)),
                      done, e.total);
@@ -368,7 +370,7 @@ void LoadTracker::phase(const char *what) {
   }
   if (m->display) {
     const Entry &e = *m->entry;
-    m->display->show("DuckDB SECONDARY_LOAD of " + e.db + "." + e.table +
+    m->display->show("DuckDB " + m->label + " of " + e.db + "." + e.table +
                          ": " + what + " (" + rows_text(e.done, e.total) +
                          "), " + seconds_text(seconds_since(e.start)),
                      e.done, e.total);

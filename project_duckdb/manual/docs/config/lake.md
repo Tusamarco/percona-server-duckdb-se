@@ -26,9 +26,18 @@ It holds:
 | `repository.duckdb` | A native DuckDB database file with every copy, their hidden columns, and the plugin's own schema `__mysql` (registry of copies, applied position). Attached inside the plugin as `lake`. |
 | `repository.duckdb.wal` | DuckDB's write-ahead log. It grows up to about [`duckdb_checkpoint_threshold`](../reference/variables.md#duckdb_checkpoint_threshold) and is emptied at each checkpoint (see [Resources](resources.md#checkpoints)). |
 | `tmp/` | DuckDB's temporary data (spills), unless `duckdb_tmp_path` is set. |
+| `repository.duckdb.compact`, `.old`, `.failed` | Only during [`duckdb_compact_lake`](../reference/functions.md#duckdb_compact_lake): the new file, then the file it replaces. A leftover after a crash is handled at the next start; `.failed` is kept when a compacted file did not open. |
 
 How copies are stored in the file (names, hidden columns, values) is
 described in [Storage](../architecture/storage.md).
+
+The file grows when the copies grow and never shrinks by itself: space freed
+by deletes, unloads and rebuilds is reused inside it
+([`duckdb_lake_free_bytes`](../reference/status.md#duckdb_lake_free_bytes)).
+[`duckdb_compact_lake`](../reference/functions.md#duckdb_compact_lake)
+gives it back to the file system;
+[`duckdb_rewrite_copy`](../reference/functions.md#duckdb_rewrite_copy)
+puts one copy back in load order.
 
 ## Temporary data (spills)
 

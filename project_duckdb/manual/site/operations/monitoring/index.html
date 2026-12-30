@@ -2640,7 +2640,7 @@ startup.</p>
 </tr>
 <tr>
 <td><a href="../../reference/status/#duckdb_lake_file_bytes"><code>duckdb_lake_file_bytes</code></a>, <a href="../../reference/status/#duckdb_lake_used_bytes"><code>duckdb_lake_used_bytes</code></a>, <a href="../../reference/status/#duckdb_lake_free_bytes"><code>duckdb_lake_free_bytes</code></a></td>
-<td>The lake file on disk and the used and free space inside it. The file does not shrink; freed blocks (after a checkpoint) are reused before it grows. Per copy: <code>DUCKDB_TABLES.DATA_BYTES</code>.</td>
+<td>The lake file on disk and the used and free space inside it. The file does not shrink by itself; freed blocks (after a checkpoint) are reused before it grows. <a href="../../reference/functions/#duckdb_compact_lake"><code>duckdb_compact_lake</code></a> gives the free space back. Per copy: <code>DUCKDB_TABLES.DATA_BYTES</code>.</td>
 </tr>
 <tr>
 <td><a href="../../reference/status/#duckdb_apply_binlog_held_bytes"><code>duckdb_apply_binlog_held_bytes</code></a></td>

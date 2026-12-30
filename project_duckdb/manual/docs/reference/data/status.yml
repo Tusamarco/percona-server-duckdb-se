@@ -166,7 +166,8 @@ duckdb_history_undo_rows_final:
 duckdb_lake_file_bytes:
   description: Size of the lake file (`repository.duckdb`) in bytes, read from the
     file at each `SHOW STATUS`; 0 when the lake is closed. The file never shrinks
-    by itself; the free space inside it is `duckdb_lake_free_bytes`.
+    by itself; the free space inside it is `duckdb_lake_free_bytes`, given back by
+    `duckdb_compact_lake()`.
 duckdb_lake_free_bytes:
   description: Free blocks in the lake file times the block size (`pragma_database_size()`),
     sampled about every 5 seconds by the applier thread. Blocks released by deletes,

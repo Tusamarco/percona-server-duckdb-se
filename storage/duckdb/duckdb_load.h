@@ -131,6 +131,16 @@ bool discard_stale_copy(THD *thd, const std::string &spec);
 bool load_table_into_lake(THD *thd, const TABLE &table);
 
 /**
+  DWL#13 step 4, duckdb_rewrite_copy(): rebuilds a copy from itself in the
+  order of a load (live rows by cluster_by or the primary key, then archived
+  rows by cluster_by or __archived_at), under apply_mutex, in sorted runs;
+  its old blocks become free in the lake file. *summary: one line for the
+  caller. true on error (*err).
+*/
+bool rewrite_copy(THD *thd, const std::string &db, const std::string &name,
+                  std::string *summary, std::string *err);
+
+/**
   Unloads a table from the lake. explicit_unload is true for SECONDARY_UNLOAD
   and false when DDL (ALTER, DROP, partition operations) unloads the table.
   @retval true on error
