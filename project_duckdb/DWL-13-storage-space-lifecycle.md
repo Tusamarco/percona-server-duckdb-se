@@ -278,8 +278,9 @@ How it is coded:
   is dropped when the lake opens, as for loads. Clustered by a column with
   weight strings: sorted by the weights. The order key is the copy's
   (`CLUSTER_BY` in `DUCKDB_TABLES`), not an attribute changed since the
-  last load, as the manual already says for attribute changes (to confirm
-  with Marco). Crash point `duckdb_crash_rewrite_between`.
+  last load, as the manual already says for attribute changes (confirmed
+  by Marco, 2026-12-31: a rewrite restores the copy's order, a changed
+  attribute applies at the next load). Crash point `duckdb_crash_rewrite_between`.
 - A lake directory holding only `repository.duckdb.old` (a crash between
   the renames) is recognized as a repository at the location check, so the
   recovery runs (found by the MTR crash test).
