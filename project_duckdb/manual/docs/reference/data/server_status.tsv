@@ -21,7 +21,7 @@ duckdb_apply_last_gtid
 duckdb_apply_out_of_memory_retries	0
 duckdb_apply_pieces	0
 duckdb_apply_purge_transactions	0
-duckdb_apply_reader_file	binlog.000001
+duckdb_apply_reader_file	binlog.000002
 duckdb_apply_reader_position	158
 duckdb_apply_reader_state	idle
 duckdb_apply_reader_state_code	0
@@ -37,29 +37,30 @@ duckdb_apply_time_wait_commit_us	0
 duckdb_apply_time_write_us	0
 duckdb_apply_transactions_read	0
 duckdb_backup_state	
-duckdb_binlog_disk_free_bytes	571031277568
+duckdb_binlog_disk_free_bytes	0
 duckdb_binlog_disk_stop	OFF
 duckdb_enabled	ON
 duckdb_executor_queue_length	0
 duckdb_executor_queue_wait_us	0
 duckdb_executor_queue_waits	0
-duckdb_executor_tasks	10
+duckdb_executor_tasks	9
 duckdb_executor_threads_busy	0
 duckdb_guard_forced	0
 duckdb_guard_rejected	0
+duckdb_history_ddl_mixed_windows	0
 duckdb_history_request_failures	0
 duckdb_history_request_rows	0
 duckdb_history_requests	0
 duckdb_history_undo_rows_final	0
-duckdb_lake_file_bytes	12288
+duckdb_lake_file_bytes	274432
 duckdb_lake_free_bytes	0
 duckdb_lake_path	<datadir>/duckdb_data
-duckdb_lake_used_bytes	0
+duckdb_lake_used_bytes	262144
 duckdb_lane_history_bytes	0
 duckdb_lane_history_entries	0
 duckdb_lane_history_hits	0
 duckdb_lane_history_misses	0
-duckdb_memory_used_bytes	0
+duckdb_memory_used_bytes	262144
 duckdb_offload_decimal_reruns	0
 duckdb_offload_explained	0
 duckdb_offload_last_refusal	
@@ -81,5 +82,5 @@ duckdb_query_waits	0
 duckdb_query_waits_heavy	0
 duckdb_query_waits_short	0
 duckdb_temp_spill_bytes	0
-duckdb_version	0.1 (commit duckdb-poc-369340-ge6ce959a05e9-dirty, DuckDB v2.0.1)
-duckdb_wal_bytes	3526
+duckdb_version	0.1 (commit duckdb-poc-369350-g44efaba62201-dirty, DuckDB v2.0.1)
+duckdb_wal_bytes	0

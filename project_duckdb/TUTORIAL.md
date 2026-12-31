@@ -1216,11 +1216,11 @@ SELECT ID, KIND, ROWS_CHANGED, REQUESTED_BY, STATEMENT
 ## 8. Archiving with partitions
 
 A partitioned table can have a copy; DuckDB stores it as one table. The
-usual way to retire old data, `ALTER TABLE ... DROP PARTITION`, is **not**
-an archive operation: the applier sees a DDL, refreshes the copy from
-InnoDB, and the rows of the dropped partition are gone from DuckDB too.
-
-To archive a partition, **purge its rows first, then drop it**:
+usual way to retire old data, `ALTER TABLE ... DROP PARTITION`, archives
+the partition's rows **when it runs in a transaction tagged
+`duckdb_avoid_purge`**, as a purge does. Untagged, the applier refreshes
+the copy from InnoDB and the rows of the dropped partition are gone from
+DuckDB too.
 
 ### 8.1 A partitioned history table
 
@@ -1246,17 +1246,14 @@ ALTER TABLE sales SECONDARY_LOAD;
 ### 8.2 Archive the partition p2023
 
 ```sql
--- 1. purge the partition's rows: archived in DuckDB
 SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
-DELETE FROM sales PARTITION (p2023);
-SET gtid_next = 'AUTOMATIC';
-
--- 2. drop the partition, now empty
 ALTER TABLE sales DROP PARTITION p2023;
+SET gtid_next = 'AUTOMATIC';
 ```
 
-`DELETE ... PARTITION (p)` deletes only that partition, without scanning the
-others. Once the refresh is done (under FULL a query cannot fall back to
+The applier refreshes the copy after the statement and keeps the
+partition's rows as archived rows, with the statement's commit time.
+Once the refresh is done (under FULL a query cannot fall back to
 InnoDB: during the refresh it waits up to `duckdb_offload_wait_timeout_ms`,
 then fails because the copy is being refreshed):
 
@@ -1272,14 +1269,15 @@ SET SESSION duckdb_history_scope = LIVE;
 ### 8.3 What not to do
 
 ```sql
-ALTER TABLE sales DROP PARTITION p2024;             -- no purge first
+ALTER TABLE sales DROP PARTITION p2024;             -- not tagged
 
 SET SESSION duckdb_history_scope = FULL;
 SELECT id, sold_at FROM sales ORDER BY id;          -- 1, 2, 5: rows 3 and 4 are lost
 SET SESSION duckdb_history_scope = LIVE;
 ```
 
-The same holds for `ALTER TABLE ... TRUNCATE PARTITION`.
+The same holds for `ALTER TABLE ... TRUNCATE PARTITION` and `TRUNCATE
+TABLE`: tagged, they archive the rows; untagged, the rows are gone.
 
 ### 8.4 A monthly routine
 
@@ -1301,9 +1299,8 @@ name):
 
 ```text
 SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
-DELETE FROM sales PARTITION (p_oldest);
-SET gtid_next = 'AUTOMATIC';
 ALTER TABLE sales DROP PARTITION p_oldest;
+SET gtid_next = 'AUTOMATIC';
 ```
 
 Notes:
@@ -1315,9 +1312,12 @@ Notes:
   meanwhile. ADD, REORGANIZE and COALESCE PARTITION move rows between
   partitions without changing them: the copy has no partitions, so it
   stays as it is (`duckdb_apply_ddl_refreshes` does not move).
-- For a very large partition, purge it in chunks (several tagged DELETE
-  transactions with `LIMIT`) to keep transactions small; the applier applies
-  a transaction larger than `duckdb_apply_batch_max_rows` in pieces anyway.
+- Purging the partition first (`DELETE ... PARTITION (p)` in a tagged
+  transaction), then dropping it, gives the same history; it is the way
+  for versions without archiving by DROP PARTITION.
+- If tagged and untagged partition statements removed rows of the table
+  before its refresh ran, every removed row is kept, with a warning
+  (`duckdb_history_ddl_mixed_windows`); see the manual, History tables.
 
 ---
 
@@ -2138,7 +2138,6 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
 - Tables without a primary key, with zero dates; with
   `innodb_native_foreign_keys = ON`, children of cascading foreign keys
   (with the default OFF every foreign key works).
-- `DROP PARTITION` / `TRUNCATE PARTITION` as archiving (purge first).
 - UPDATE / DELETE statements on archived rows, or on a history table under
   FULL scope: archived rows are changed only through
   `duckdb_history_delete` / `duckdb_history_update`.

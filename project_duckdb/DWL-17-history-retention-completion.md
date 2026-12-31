@@ -1,6 +1,6 @@
 # DWL#17: History retention completion
 
-Affects: Percona Server 9.7 — Status: planned (created 2026-11-28) — Target: GA
+Affects: Percona Server 9.7 — Status: in progress, design note 2026-12-31 (branch `duckdb-beta-dwl17`) — Target: GA
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -49,15 +49,134 @@ personal data in the copy.
 
 ## High Level Architecture
 
-- Partition DDL arrives as a statement in the binary log: the applier
-  knows the table and partition; archiving needs the partition's rows,
-  which InnoDB no longer has after the DDL: the copy must select them by
-  the partitioning expression.
-- History name: to investigate (data dictionary limits).
+Rule for the whole worklog (Marco, 2026-12-31): **no design may lose
+history, and retention must be exact from the start.** Where exactness and
+keeping the rows conflict, we keep the rows (archived rows too many can be
+removed with `duckdb_history_delete`; archived rows lost cannot be brought
+back), and we say so in the error log and a status counter.
+
+- Partition DDL arrives as a statement in the binary log, with the GTID
+  tag of its transaction (verified 2026-12-31: `ALTER TABLE ... DROP
+  PARTITION` and `TRUNCATE PARTITION` after `SET gtid_next =
+  'AUTOMATIC:duckdb_avoid_purge'` are logged as
+  `<uuid>:duckdb_avoid_purge:N`; today the FULL scope shows none of the
+  partition's rows afterwards). We do not evaluate the partitioning
+  expression: HASH and KEY need MySQL's hashing, and the partition's
+  definition is gone after the DDL. The rows are found by comparison
+  (17a below).
+- History name: to investigate (data dictionary limits), step 17d.
 
 ## Low Level Design
 
-To write when the work starts (design note for Marco's review first).
+Design note for Marco's review (2026-12-31). Steps:
+
+| Step | What | Kind |
+|---|---|---|
+| 17a | Tagged row-removing DDL archives the rows it removes (done 2026-12-31) | code, MTR |
+| 17b | Durability of history copies enforced, not only checked at load | code, MTR |
+| 17c | Erasure procedure with DWL#8 | docs, MTR |
+| 17d | Separate history name: investigation, then a design or a recorded decision not to | design note |
+| 17e | Point-in-time reads and every row change (requirement 5) | design note, measurement |
+
+Requirement 4 (automatic retention, archived rows removed after N days)
+is out of GA: it deletes history automatically, against the rule above.
+If it ever comes, it is explicit and opt-in per table.
+
+### 17a: tagged row-removing DDL (done 2026-12-31)
+
+Statements concerned, on a history copy, in a transaction tagged
+`duckdb_avoid_purge`: `TRUNCATE TABLE` (every row), `ALTER TABLE ...
+DROP PARTITION` and `TRUNCATE PARTITION`. Untagged, they keep the former
+behavior: the rows are deleted, as an untagged DELETE deletes.
+`EXCHANGE PARTITION` is out: the server refuses it for any table with a
+secondary engine (`sql/sql_partition_admin.cc`, ER_SECONDARY_ENGINE_DDL).
+
+1. The parser marks the statements that remove rows
+   (`DdlStatement::removes_rows`). When the reader queues the refresh it
+   records, with the position of the first statement (`RefreshFrom`),
+   whether that statement removed rows, its tag (`m_trx.purge`) and its
+   commit time, the archive time. The record is an extra pair in
+   `lake.__mysql.tables.pending_from` with an empty database name: a
+   version without 17a reads it as a name that matches no table.
+2. The refresh rebuilds the copy from InnoDB as before. The old copy
+   stopped being applied at the first statement; InnoDB is read as it is
+   at the load, so later statements and row changes may be between them
+   (the applier behind the source, or the refresh queued).
+3. The binary log read of the window (`BinlogReader::purged_rows`, which
+   already brings back tagged purges) also replays every row event of the
+   table and every removal statement, per primary key (`DdlReplay`):
+   - a key's first event is an insert (or an update's after image): its
+     old row, if the old copy has it, was removed by a statement before
+     (the insert would have failed otherwise);
+   - a key present when last seen and written again: a statement in
+     between removed that row (its binlog values);
+   - a key present at the end of the window and missing from InnoDB at
+     the load: a statement after it was last seen removed it;
+   - a delete or an update's before image: the row was there until then
+     (a tagged purge is archived as before).
+   Each candidate carries the range of removal statements that may have
+   removed it.
+4. Keys no row event touched: old live rows missing from InnoDB were
+   removed by one of the statements of the window.
+5. A candidate is archived when a statement of its range was tagged, with
+   the time of the first tagged one. A range with tagged and untagged
+   statements: we keep the row (which statement removed it is unknown),
+   log a warning and count the refresh in
+   `duckdb_history_ddl_mixed_windows` (Marco, 2026-12-31). LIVE scope
+   stays equal to InnoDB (archived rows are hidden there).
+6. The rows are written in the load's first transaction, with the rebuilt
+   copy (old rows through `copy_archived_rows`, with their types
+   converted; binlog values through the applier's appender); the swap
+   follows as for every refresh. A crash before it repeats the refresh
+   from `pending_from`.
+7. The rows are matched by primary key: a key with other columns in the
+   same refresh (a reordered key is fine) cannot be matched, so the
+   refresh fails and the copy stays as it was, stale, with every archived
+   row.
+
+Stopping the refresh at each statement would not separate the rows: a
+refresh reads InnoDB as it is now, and an applier behind the source finds
+both statements already done in InnoDB. Hence the replay and point 5.
+
+Tests: MTR `history_ddl_archive` (each statement tagged and untagged, one
+refresh with several statements and row changes, a mixed refresh, a
+primary key change), `history_ddl_archive_rpl` (a replica keeps the same
+archived rows); unit tests `DuckdbDdl.RemovesRows`,
+`EncodeDecodeRefreshFromRemoval`.
+
+### 17b: durability of history copies
+
+A history copy holds the only copy of archived rows. A purge committed in
+InnoDB but lost from the binary log in a crash (`sync_binlog` other than
+1), or a transaction in the binary log that InnoDB lost
+(`innodb_flush_log_at_trx_commit` other than 1), makes the history wrong
+for good.
+
+- `SECONDARY_LOAD` of a history copy: requires `sync_binlog = 1` (today)
+  and `innodb_flush_log_at_trx_commit = 1` (new).
+- While history copies exist, `duckdb_guard` refuses `SET GLOBAL` /
+  `SET PERSIST` of either variable to another value. The server lets an
+  audit plugin stop the statement (`sql/set_var.cc`, the global variable
+  set event is checked before the assignment). Only a constant 1 is
+  accepted (the event carries the value's text).
+- At startup with history copies and either variable not 1 (set in the
+  configuration file): the STOP action of `duckdb_binlog_disk_action`
+  (the server `super_read_only`, a replica `STOP REPLICA IO_THREAD`) with
+  the reason in the error log, until the variables are 1 again (Marco,
+  2026-12-31).
+- A replica applies a source's purges: the same requirements hold on it.
+
+### 17c: erasure requests
+
+A documented procedure: `SET SESSION duckdb_history_undo = OFF`, then
+`duckdb_history_delete` of the subject's rows (live rows deleted in
+InnoDB by the application, untagged, so they are not archived), the
+request log as the audit trail. MTR: the rows are gone from the copy, no
+undo rows kept, the request recorded. Manual: operations page.
+
+### 17d, 17e
+
+Design notes when we reach them.
 
 ## Test Plan
 
@@ -67,9 +186,4 @@ To write when the work starts (design note for Marco's review first).
 
 ## Open points
 
-- Whether a separate history name is worth a design at all.
-- Automatic retention policies: in GA or later.
-- From the comparison (2026-12-21), for Marco: history tables with
-  `sync_binlog` other than 1 are only warned about today, while the copy
-  holds the only copy of purged rows. Refuse `SECONDARY_LOAD` of a history
-  table (and warn at startup), or keep the warning?
+- Whether a separate history name is worth a design at all (17d).

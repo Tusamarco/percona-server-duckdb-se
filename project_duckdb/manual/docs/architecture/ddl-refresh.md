@@ -40,11 +40,14 @@ missed one is not.
 | `DROP TABLE`, `SECONDARY_ENGINE = NULL` | Handled by the server through the plugin, not by the applier ([Load, unload and drop](../using/load-unload.md)). |
 
 !!! note "Partitions and history"
-    `DROP PARTITION` and `TRUNCATE PARTITION` are not archive operations:
-    the copy is rebuilt and the partition's rows are gone from it. To keep
-    them as history, purge the partition first in a transaction tagged
-    `duckdb_avoid_purge` (`DELETE ... PARTITION (p)`), then drop it
-    ([History, purge and scope](../using/history.md)).
+    `TRUNCATE`, `DROP PARTITION` and `TRUNCATE PARTITION` in a transaction
+    tagged `duckdb_avoid_purge` keep the removed rows of a history copy as
+    archived rows. The refresh finds them by replaying the binary log
+    between the statement and its load per primary key, and by comparing
+    the old copy with InnoDB for the keys no row change touched; the rows
+    are written with the rebuilt copy, in its first transaction
+    ([Archiving partitions](../using/history.md#archiving-partitions),
+    DWL-17).
 
 ## Order of operations
 

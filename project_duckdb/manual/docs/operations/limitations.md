@@ -41,11 +41,11 @@ operation.
 
 ## History tables
 
-- `DROP PARTITION` and `TRUNCATE PARTITION` on a history table do not
-  archive: the copy is refreshed and the partition's rows are gone. Purge
-  the partition first (`DELETE ... PARTITION (p)` in a tagged transaction),
-  then drop it (see [History, purge and scope](../using/history.md#purge)
-  and the [Tutorial](../tutorial.md)).
+- `TRUNCATE`, `DROP PARTITION` and `TRUNCATE PARTITION` archive the
+  rows they remove only in a transaction tagged `duckdb_avoid_purge`
+  ([Archiving partitions](../using/history.md#archiving-partitions));
+  untagged, the rows are gone from the copy too. `EXCHANGE PARTITION` is
+  refused by the server for tables with a secondary engine.
 - Archived rows can be deleted and updated (`duckdb_history_delete`,
   `duckdb_history_update`) with constant values only, locally or on every
   server; undo is per server (see

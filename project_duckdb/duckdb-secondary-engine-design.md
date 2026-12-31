@@ -11,7 +11,7 @@ Changes from v0.6 (2026-12-17 to 2026-12-26):
 - `duckdb_offload_ungrouped_columns` (REFUSE | ANY_VALUE, 2026-12-26): columns neither grouped nor aggregated without `ONLY_FULL_GROUP_BY`, offloaded on request (SQL coverage tracker).
 - Bug fixes: the applier refuses a binary log the copies do not follow (2026-12-23, MTR `applier_foreign_binlog`); the reader starts only once the server is operating, so `gtid_executed` is complete after a crash (2026-12-26); a KILL during a loadable function's DuckDB task reports `interrupted` (2026-12-25).
 - Data layout (DWL#24, merged 2026-12-29 as b4eab97c00c): the applier adds the leftmost primary key column's values as an IN list to its key joins (24a); the table attribute `cluster_by` stores a copy sorted by one column, in sorted runs of at most a quarter of `duckdb_memory_limit` (24b, `DUCKDB_TABLES.CLUSTER_BY` / `CLUSTER_RUNS`); the offload tests also run on clustered copies (24c). Section Initial load.
-- MTR suite: 114 tests (119 runs with the clustered combinations); unit tests: 54; 42 variables; 85 status variables; four plugins in the library.
+- MTR suite: 116 tests (121 runs with the clustered combinations); unit tests: 56; 42 variables; 86 status variables; four plugins in the library.
 
 Changes from v0.5 (2026-11-27 to 2026-12-17):
 
@@ -663,7 +663,7 @@ Lag is visible through status variables (in seconds and bytes, the time split re
 
 For tables with history retention, the applier distinguishes two kinds of delete:
 
-- Purge delete: a delete in a transaction whose GTID carries the fixed tag `duckdb_avoid_purge`. The tag belongs to that transaction only: `gtid_next` is a session variable. The row is kept in DuckDB and `__archived_at` is set to the commit time. The tag is written in the same transaction, it replicates to replicas, and setting it requires the server's existing `TRANSACTION_GTID_TAG` privilege, because a mistaken purge keeps data that was meant to disappear. `ALTER TABLE ... DROP PARTITION` / `TRUNCATE PARTITION` are not archive operations: the copy is refreshed and the partition's rows are gone; to archive a partition, purge it first (`DELETE ... PARTITION (p)` in a tagged transaction), then drop it (TUTORIAL section 8). A tagged DROP PARTITION as archiving is designed (record partition bounds at load, archive the partition's rows at the DDL position, then refresh; about 3-4 days) and planned (DWL#17).
+- Purge delete: a delete in a transaction whose GTID carries the fixed tag `duckdb_avoid_purge`. The tag belongs to that transaction only: `gtid_next` is a session variable. The row is kept in DuckDB and `__archived_at` is set to the commit time. The tag is written in the same transaction, it replicates to replicas, and setting it requires the server's existing `TRANSACTION_GTID_TAG` privilege, because a mistaken purge keeps data that was meant to disappear. `TRUNCATE TABLE` and `ALTER TABLE ... DROP PARTITION` / `TRUNCATE PARTITION` in a tagged transaction keep the rows they remove as archived rows (DWL#17 17a, 2026-12-31): the refresh after the statement replays the binary log between the statement and its load per primary key and compares the old copy with InnoDB for the other keys; tagged and untagged statements before one refresh keep every removed row (`duckdb_history_ddl_mixed_windows`). Untagged, the rows are gone from the copy too. `EXCHANGE PARTITION` is refused by the server for tables with a secondary engine.
 - Business delete: any other delete, including cancellations and legal erasure requests. The live row is removed from DuckDB (`WHERE pk = ? AND __archived_at IS NULL`).
 
 A primary key purged and inserted again gives one archived row and one live row with the same key; the key is unique only among live rows.
@@ -1052,7 +1052,7 @@ entries carry their own dates).
 | Tables with a primary key | done | |
 | Tables without a primary key | missing | |
 | Tables with foreign keys | done | 2026-11-17, also cascading keys (binlogged with `innodb_native_foreign_keys = OFF`, the default); with ON a cascading child is refused |
-| Partitioned tables | done | DROP PARTITION as archiving: missing (purge first) |
+| Partitioned tables | done | DROP / TRUNCATE PARTITION as archiving when tagged: done (DWL#17 17a, 2026-12-31) |
 | Read your own writes | done | `duckdb_offload_wait_applied` |
 | Queries in multi-statement transactions (BEGIN, autocommit = 0) | n/a | MySQL never uses a secondary engine there (InnoDB answers) |
 | Isolation | done | each offloaded statement reads the last applied state, which includes every commit of the session |
@@ -1250,7 +1250,7 @@ reference instance; the SQL coverage tracker is updated).
 | 2. Correctness | Type mapping, collation weight columns, function allow list, rejection and fallback, MTR result comparison, Clang build | **mostly done**: weights, every type but VECTOR and DECIMAL above 38 digits (JSON and spatial loaded 2026-11-23), exact decimal division, rejection rules, MTR suite. Open: the translation items of phase 2b | Identical results with use_secondary_engine OFF and FORCED across the test suite: met for everything that is offloaded |
 | 2b. Translation coverage and the TPC-H proof | See "Next steps" 1-3 | **in progress** (TPC-H check: 22 of 22 since 2026-11-23; HammerDB TPROC-H at scale factor 100 runs offloaded on the release build, 2026-11-24) | HammerDB TPROC-H runs with all 22 queries giving InnoDB's results, offloaded where translated; measured speedup at scale factor 1 and 10 |
 | 3. Propagation hardening | Crash tests (DWL#10: crash points at every stage, `crash_*` MTR, kill -9 loop), binlog gap detection (done), catch-up after duckdb_enable=FALSE (done: the applier resumes from the applied position), space reuse under continuous changes (2026-11-25: native storage, no DuckLake compaction or snapshot expiry), incremental refresh after DDL, batch tuning, freshness policy (read your own writes done), apply lag metrics | partly done | Copy stays consistent through crash tests; measured apply lag under write load; disk space stable under continuous changes |
-| 4. History retention complete | DROP PARTITION as archiving (tagged), DUCKDB_HISTORY_READER privilege (done), DDL on history tables (done), confirmed SECONDARY_UNLOAD (done), backup integration, encryption | partly done | Purged rows remain queryable in FULL scope; LIVE results identical to InnoDB; backup and restore preserve history |
+| 4. History retention complete | DROP PARTITION as archiving (tagged, done 2026-12-31), DUCKDB_HISTORY_READER privilege (done), DDL on history tables (done), confirmed SECONDARY_UNLOAD (done), backup integration, encryption | partly done | Purged rows remain queryable in FULL scope; LIVE results identical to InnoDB; backup and restore preserve history |
 | 5. Production readiness (DWL#9 to DWL#23) | Target release (9.7 or 8.4), consistency check (DWL#10: `duckdb_check_copy()`), resource governance, backup, observability, packaging, CI, upgrade policy, wider translation by real usage (see "Production readiness" and "SQL gaps by priority" below) | not started | Agreed workload runs on a staging environment within lag and memory targets; crash and consistency tests pass; lake size stable under continuous changes |
 
 #### Next steps (proposed order, 2026-11-17, for Marco's review)
@@ -1308,9 +1308,9 @@ reference instance; the SQL coverage tracker is updated).
    row identity in the binary log; match on the full before-image or a
    hidden identity), JSON columns loaded as text (functions on them
    refused, the other columns offloaded): done 2026-11-23 (T4).
-9. **History**: tagged DROP PARTITION as archiving (designed: record
-   partition bounds at load, archive the partition's rows at the DDL
-   position; 3-4 days), backup integration (XtraBackup), encryption.
+9. **History**: tagged DROP PARTITION as archiving (done 2026-12-31,
+   DWL#17 17a: replay of the binary log per key, no partition bounds
+   needed), backup integration (XtraBackup, DWL#14), encryption.
 10. **General availability**: observability, packaging, security and
     compliance, upgrade policy, CI (detail below).
 

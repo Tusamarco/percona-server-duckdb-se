@@ -154,6 +154,12 @@ duckdb_guard_forced:
 duckdb_guard_rejected:
   description: FULL scope statements on history tables that the guard stopped with
     an error (plugin off, not a SELECT, lake closed, copy stale).
+duckdb_history_ddl_mixed_windows:
+  description: 'Refreshes of a history copy where TRUNCATE or DROP / TRUNCATE PARTITION
+    statements tagged `duckdb_avoid_purge` and untagged ones removed rows before
+    the refresh ran: which statement removed which row is unknown, so every removed
+    row was kept as an archived row, with a warning in the error log ([History
+    tables](../using/history.md#archiving-partitions)).'
 duckdb_history_request_failures:
   description: History requests refused or failed.
 duckdb_history_request_rows:
