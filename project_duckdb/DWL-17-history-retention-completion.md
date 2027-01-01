@@ -74,7 +74,7 @@ Design note for Marco's review (2026-12-31). Steps:
 |---|---|---|
 | 17a | Tagged row-removing DDL archives the rows it removes (done 2026-12-31) | code, MTR |
 | 17b | Durability of history copies enforced, not only checked at load (done 2026-12-31) | code, MTR |
-| 17c | Erasure procedure with DWL#8 | docs, MTR |
+| 17c | Erasure procedure with DWL#8, request log redaction (done 2027-01-01) | code, docs, MTR |
 | 17d | Separate history name: investigation, then a design or a recorded decision not to | design note |
 | 17e | Point-in-time reads and every row change (requirement 5) | design note, measurement |
 
@@ -197,13 +197,51 @@ fix is not stopped again; no history copy left, the variables change
 freely). The replica stop shares `run_stop()` with the disk check, tested
 by `binlog_disk_stop_rpl`.
 
-### 17c: erasure requests
+### 17c: erasure requests (done 2027-01-01)
 
 A documented procedure: `SET SESSION duckdb_history_undo = OFF`, then
 `duckdb_history_delete` of the subject's rows (live rows deleted in
 InnoDB by the application, untagged, so they are not archived), the
 request log as the audit trail. MTR: the rows are gone from the copy, no
 undo rows kept, the request recorded. Manual: operations page.
+
+Found while testing (the MTR test reads the lake file's bytes): after the
+delete and a compaction, the subject's rows were gone, but the request
+log kept the value an earlier `duckdb_history_update` had written (its
+statement and its DuckDB translation), on both servers and in
+`__duckdb.history_requests`. Marco chose (2027-01-01) a redact function
+over documenting it or no longer logging values.
+
+Done:
+
+- `duckdb_history_redact(id [, replicated])`: replaces `stmt` and
+  `duckdb_sql` of a request in `lake.__mysql.history_requests` with
+  `(redacted)`, keeps id, kind, table, rows, state, undo mode, who, when;
+  records a request of kind `REDACT` whose statement names only the id.
+  Refused while the request can be undone (state `done` with an undo
+  window: `duckdb_history_undo_purge` first), for a `REDACT` record, and
+  in replicated mode for a local request. Redacting twice records a no-op.
+- Replicated: checked on the source first (under the apply mutex, rolled
+  back), then one InnoDB transaction by the plugin session: a `REDACT` row
+  in `__duckdb.history_requests` carrying only the target's
+  `REQUEST_KEY` (in `sets_sql`), and an UPDATE that empties the target's
+  row there (`stmt`, `rowid_sql`, `sets_sql`, `columns_sql`). Each applier
+  redacts its record with that key (`redact_apply_replicated`); a server
+  where it is still undoable records `failed: ...` and goes on. The reader
+  ignores the UPDATE (it reads only new rows of that table).
+- The procedure, manual `operations/erasure.md`: live rows, archived rows
+  without undo (replicated), pending requests final on every server, the
+  log redacted, a check, `duckdb_compact_lake` on every server (the
+  deleted rows keep their bytes in the file until then; a rewrite leaves
+  the old blocks as free space, not measured), and what the plugin cannot erase (binary and
+  relay logs, backups, exports; a restore or import from them needs the
+  erasure again; the redaction's own UPDATE puts one more before-image in
+  the binary log).
+
+Tests: MTR `history_erasure_rpl` (source and replica: the procedure; the
+redaction refused while undoable and for a local request in replicated
+mode; local redaction; the lake files hold each value before the
+compaction and none after it, the log and the InnoDB table redacted).
 
 ### 17d, 17e
 
@@ -212,7 +250,7 @@ Design notes when we reach them.
 ## Test Plan
 
 - MTR `history_ddl_archive`, `history_ddl_archive_rpl` (17a),
-  `history_durability` (17b).
+  `history_durability` (17b), `history_erasure_rpl` (17c).
 
 - MTR: tagged DROP PARTITION archives the rows; FULL scope shows them.
 - Erasure procedure: the rows are gone from the copy, no marked rows kept,

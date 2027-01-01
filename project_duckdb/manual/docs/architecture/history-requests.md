@@ -20,6 +20,7 @@ in every database as long as the plugin is loaded.
 | `duckdb_history_update(statement, force [, replicate])` | text | Sets constant values on the rows an `UPDATE` statement selects. |
 | `duckdb_history_undo(id)` | text | Undoes a request on this server, while its undo window is open. |
 | `duckdb_history_undo_purge(id)` | text | Makes a request with undo final at once. |
+| `duckdb_history_redact(id [, replicate])` | text | Replaces a finished request's statement in the log with `(redacted)` (erasure, DWL#17 17c). |
 | `duckdb_history_restore(table, file [, options])` | text | Adds archived rows of one table from a backup copy of the repository ([Backup and restore](../operations/backup.md#history-restore)). |
 | `duckdb_history_import(options)` | text | Adds archived rows from Parquet, CSV or JSON files ([Import and export](../operations/import-export.md#history-import)). |
 
@@ -171,6 +172,14 @@ SELECT duckdb_history_delete('DELETE FROM shop.orders_h WHERE created_at < ''202
 - **An import** (`duckdb_history_import` with `"replicate": true`) travels
   the same way, one request per table: each server reads the batch from
   its own `duckdb_files_path`, and a file it cannot read stops the applier.
+- **A redaction** (`duckdb_history_redact(id, TRUE)`, DWL#17 17c) travels
+  the same way. In one transaction the plugin session writes a `REDACT` row
+  that carries only the redacted request's key, and empties that request's
+  own row of `__duckdb.history_requests` (statement, translation, values).
+  Each applier replaces the statement of its record with that key by
+  `(redacted)` and records the redaction; a server where the request can
+  still be undone records it as failed. The applier reads only new rows of
+  the table, so the emptied row is not applied again.
 - Each server keeps its own undo and its own request ids. The `GTID` and
   `REQUEST_KEY` columns of `DUCKDB_HISTORY_REQUESTS` are the same on every
   server and link the records.
@@ -287,7 +296,7 @@ and
 | `duckdb_history_delete` | `DUCKDB_HISTORY_ADMIN` and `DELETE` on the table |
 | `duckdb_history_update` | `DUCKDB_HISTORY_ADMIN` and `UPDATE` on the table |
 | `duckdb_history_count` | `DUCKDB_HISTORY_ADMIN` and `SELECT` on the table |
-| `duckdb_history_undo`, `duckdb_history_undo_purge` | `DUCKDB_HISTORY_ADMIN` |
+| `duckdb_history_undo`, `duckdb_history_undo_purge`, `duckdb_history_redact` | `DUCKDB_HISTORY_ADMIN` |
 | `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS` | `PROCESS` |
 
 `DUCKDB_HISTORY_ADMIN` is a dynamic privilege the plugin registers when it

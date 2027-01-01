@@ -2058,6 +2058,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_history_redact" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_redact
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_history_restore" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2214,6 +2225,8 @@
       
         
       
+        
+      
     
     
     
@@ -2302,6 +2315,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2742,6 +2783,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_history_redact" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_redact
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_history_restore" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2871,6 +2923,11 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <td><a href="#duckdb_history_undo_purge"><code>duckdb_history_undo_purge</code></a></td>
 <td>string</td>
 <td>Make a history request final now.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_redact"><code>duckdb_history_redact</code></a></td>
+<td>string</td>
+<td>Remove a finished request's statement from the request log (erasure).</td>
 </tr>
 <tr>
 <td><a href="#duckdb_history_restore"><code>duckdb_history_restore</code></a></td>
@@ -3319,7 +3376,7 @@ applier's lock in one DuckDB transaction with its record in
 <td><code>DUCKDB_HISTORY_ADMIN</code> and <code>UPDATE</code> on the table</td>
 </tr>
 <tr>
-<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code></td>
+<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_redact</code></td>
 <td><code>DUCKDB_HISTORY_ADMIN</code></td>
 </tr>
 <tr>
@@ -3450,6 +3507,53 @@ hour.</p>
   before-image rows dropped</code> or <code>... &lt;n&gt; undo rows dropped</code> (RESTORE, IMPORT).</li>
 <li><strong>Errors</strong>: as for <code>duckdb_history_undo</code>, except the window check.</li>
 </ul>
+<h3 id="duckdb_history_redact">duckdb_history_redact<a class="headerlink" href="#duckdb_history_redact" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_history_redact</span><span class="p">(</span><span class="n">request_id</span><span class="p">)</span>
+<span class="n">duckdb_history_redact</span><span class="p">(</span><span class="n">request_id</span><span class="p">,</span><span class="w"> </span><span class="k">TRUE</span><span class="p">)</span><span class="w">   </span><span class="c1">-- replicated</span>
+</code></pre></div>
+<p>Removes a request's statement from the request log. The log keeps the
+statement of every request, with the values an UPDATE wrote and the
+literals of its WHERE, so after an erasure it can still hold the subject's
+data (<a href="../../operations/erasure/">Erasure requests</a>). The redaction
+replaces <code>STATEMENT</code> (and the DuckDB translation the log keeps) with
+<code>(redacted)</code>; the id, kind, table, rows, state, undo mode, who and when
+stay, as the audit trail. The redaction is recorded as a request of kind
+<code>REDACT</code>, whose statement names only the request id.</p>
+<ul>
+<li><code>request_id</code>: the request's id on this server (<code>ID</code> in
+  <a href="../information-schema/#duckdb_history_requests"><code>DUCKDB_HISTORY_REQUESTS</code></a>).</li>
+<li>Second argument <code>TRUE</code>: the request must be a replicated one. Run on the
+  source, the redaction is written to <code>__duckdb.history_requests</code>, which
+  also loses the request's statement and values, and every server's binlog
+  applier redacts its own record of the request (matched by
+  <code>REQUEST_KEY</code>), in binary log order. The function waits for this server's
+  applier, as a replicated request does. Same requirements as replicated
+  requests: the binary log, <code>sql_log_bin = 1</code>, a server that is not
+  read-only.</li>
+<li>Without it, only this server's log changes. A local request is redacted
+  on each server where it ran.</li>
+<li>A request that can still be undone (state <code>done</code> with an undo window) is
+  refused: make it final first with
+  <a href="#duckdb_history_undo_purge"><code>duckdb_history_undo_purge</code></a>, on every
+  server for a replicated request (undo is per server). A server where it
+  is still undoable records the replicated redaction as <code>failed: ...</code> and
+  goes on; redact it there locally once it is final.</li>
+<li><strong>Result</strong>: <code>request &lt;id&gt; redacted: ...; request &lt;n&gt; records the
+  redaction</code>; <code>... was already redacted ...</code> when there is nothing left.
+  Redacting locally a replicated request adds that the other servers and
+  <code>__duckdb.history_requests</code> still keep it.</li>
+<li><strong>Errors</strong>: no such request on this server; a request that can still be
+  undone; a <code>REDACT</code> record; <code>TRUE</code> with a local request; the common errors
+  above.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_undo_purge</span><span class="p">(</span><span class="mi">12</span><span class="p">);</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_redact</span><span class="p">(</span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="k">TRUE</span><span class="p">);</span>
+<span class="c1">-- request 12 redacted (replicated): its statement is no longer kept here,</span>
+<span class="c1">-- on the other servers or in __duckdb.history_requests; request 15 records</span>
+<span class="c1">-- the redaction</span>
+</code></pre></div>
+<p>The binary logs and backups taken before keep the statement until they
+expire: see <a href="../../operations/erasure/#outside-the-lake">Erasure requests</a>.</p>
 <h3 id="duckdb_history_restore">duckdb_history_restore<a class="headerlink" href="#duckdb_history_restore" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'db.table'</span><span class="p">,</span><span class="w"> </span><span class="s1">'file'</span><span class="w"> </span><span class="p">[,</span><span class="w"> </span><span class="s1">'options'</span><span class="p">])</span>
 </code></pre></div>

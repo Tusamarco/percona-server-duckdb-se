@@ -2622,7 +2622,9 @@ bool BinlogReader::request_row(const TableInfo &info, const Row &row,
   }
   // A restore (DWL#14 14f) or a history import (14g-2) has no rows to
   // select: its parameters are in sets_sql.
-  const bool restore = rq.kind == "RESTORE" || rq.kind == "IMPORT";
+  // A redaction (DWL#17 17c): the key of the request it redacts.
+  const bool restore =
+      rq.kind == "RESTORE" || rq.kind == "IMPORT" || rq.kind == "REDACT";
   if (!have_key || rq.db.empty() || rq.tbl.empty() ||
       (restore ? rq.sets.empty() : rq.rowid_sql.empty()) ||
       (rq.update && rq.sets.empty())) {

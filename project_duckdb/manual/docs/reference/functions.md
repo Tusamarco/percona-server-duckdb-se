@@ -18,6 +18,7 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
 | [`duckdb_history_undo`](#duckdb_history_undo) | string | Undo a history request within its undo window. |
 | [`duckdb_history_undo_purge`](#duckdb_history_undo_purge) | string | Make a history request final now. |
+| [`duckdb_history_redact`](#duckdb_history_redact) | string | Remove a finished request's statement from the request log (erasure). |
 | [`duckdb_history_restore`](#duckdb_history_restore) | string | Bring back archived rows of one table from a backup copy of the repository. |
 | [`duckdb_history_import`](#duckdb_history_import) | string | Put archived rows from Parquet, CSV or JSON files into history copies. |
 
@@ -462,7 +463,7 @@ applier's lock in one DuckDB transaction with its record in
 | `duckdb_history_count` | `DUCKDB_HISTORY_ADMIN` and `SELECT` on the table |
 | `duckdb_history_delete` | `DUCKDB_HISTORY_ADMIN` and `DELETE` on the table |
 | `duckdb_history_update` | `DUCKDB_HISTORY_ADMIN` and `UPDATE` on the table |
-| `duckdb_history_undo`, `duckdb_history_undo_purge` | `DUCKDB_HISTORY_ADMIN` |
+| `duckdb_history_undo`, `duckdb_history_undo_purge`, `duckdb_history_redact` | `DUCKDB_HISTORY_ADMIN` |
 | `duckdb_history_restore` | `DUCKDB_HISTORY_ADMIN` and `INSERT` on the table (`INSERT` and `UPDATE` with mode `replace`, `SELECT` with `duckdb_history_check_only`) |
 | `duckdb_history_import` | `FILE`, `DUCKDB_HISTORY_ADMIN` and, on every table of the batch, the privileges of `duckdb_history_restore` |
 
@@ -612,6 +613,59 @@ hour.
 - **Result**: `request <id> is final: <n> marked rows deleted` or `... <n>
   before-image rows dropped` or `... <n> undo rows dropped` (RESTORE, IMPORT).
 - **Errors**: as for `duckdb_history_undo`, except the window check.
+
+### duckdb_history_redact
+
+```sql
+duckdb_history_redact(request_id)
+duckdb_history_redact(request_id, TRUE)   -- replicated
+```
+
+Removes a request's statement from the request log. The log keeps the
+statement of every request, with the values an UPDATE wrote and the
+literals of its WHERE, so after an erasure it can still hold the subject's
+data ([Erasure requests](../operations/erasure.md)). The redaction
+replaces `STATEMENT` (and the DuckDB translation the log keeps) with
+`(redacted)`; the id, kind, table, rows, state, undo mode, who and when
+stay, as the audit trail. The redaction is recorded as a request of kind
+`REDACT`, whose statement names only the request id.
+
+- `request_id`: the request's id on this server (`ID` in
+  [`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests)).
+- Second argument `TRUE`: the request must be a replicated one. Run on the
+  source, the redaction is written to `__duckdb.history_requests`, which
+  also loses the request's statement and values, and every server's binlog
+  applier redacts its own record of the request (matched by
+  `REQUEST_KEY`), in binary log order. The function waits for this server's
+  applier, as a replicated request does. Same requirements as replicated
+  requests: the binary log, `sql_log_bin = 1`, a server that is not
+  read-only.
+- Without it, only this server's log changes. A local request is redacted
+  on each server where it ran.
+- A request that can still be undone (state `done` with an undo window) is
+  refused: make it final first with
+  [`duckdb_history_undo_purge`](#duckdb_history_undo_purge), on every
+  server for a replicated request (undo is per server). A server where it
+  is still undoable records the replicated redaction as `failed: ...` and
+  goes on; redact it there locally once it is final.
+- **Result**: `request <id> redacted: ...; request <n> records the
+  redaction`; `... was already redacted ...` when there is nothing left.
+  Redacting locally a replicated request adds that the other servers and
+  `__duckdb.history_requests` still keep it.
+- **Errors**: no such request on this server; a request that can still be
+  undone; a `REDACT` record; `TRUE` with a local request; the common errors
+  above.
+
+```sql
+SELECT duckdb_history_undo_purge(12);
+SELECT duckdb_history_redact(12, TRUE);
+-- request 12 redacted (replicated): its statement is no longer kept here,
+-- on the other servers or in __duckdb.history_requests; request 15 records
+-- the redaction
+```
+
+The binary logs and backups taken before keep the statement until they
+expire: see [Erasure requests](../operations/erasure.md#outside-the-lake).
 
 ### duckdb_history_restore
 

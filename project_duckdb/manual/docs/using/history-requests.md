@@ -27,6 +27,8 @@ SELECT duckdb_history_update('UPDATE shop.orders_h SET obsolete = 1, note = ''mi
 Archived rows deleted by mistake, after their undo window, come back from a
 backup with `duckdb_history_restore`: see
 [Restore one table's history](../operations/backup.md#history-restore).
+To erase a person's data everywhere, see
+[Erasure requests](../operations/erasure.md).
 
 ## The statement
 
@@ -191,7 +193,11 @@ How undo works:
   requests, even on such a table. This is for legal erasure, when the data
   must really go. The result, the record (`UNDO_MODE = skipped (session)`)
   and the error log say so. See
-  [`duckdb_history_undo`](../reference/variables.md#duckdb_history_undo).
+  [`duckdb_history_undo`](../reference/variables.md#duckdb_history_undo)
+  and the full procedure in [Erasure requests](../operations/erasure.md).
+- `duckdb_history_redact(id [, TRUE])` replaces a finished request's
+  statement in the log with `(redacted)`, for statements that hold data
+  that must go ([`duckdb_history_redact`](../reference/functions.md#duckdb_history_redact)).
 - A DDL that reloads the copy, a resync or reattach, and an unload first
   make the pending requests final (`final (DDL)`). A column change applied
   in place does the same.

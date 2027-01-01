@@ -11,7 +11,7 @@ Changes from v0.6 (2026-12-17 to 2026-12-26):
 - `duckdb_offload_ungrouped_columns` (REFUSE | ANY_VALUE, 2026-12-26): columns neither grouped nor aggregated without `ONLY_FULL_GROUP_BY`, offloaded on request (SQL coverage tracker).
 - Bug fixes: the applier refuses a binary log the copies do not follow (2026-12-23, MTR `applier_foreign_binlog`); the reader starts only once the server is operating, so `gtid_executed` is complete after a crash (2026-12-26); a KILL during a loadable function's DuckDB task reports `interrupted` (2026-12-25).
 - Data layout (DWL#24, merged 2026-12-29 as b4eab97c00c): the applier adds the leftmost primary key column's values as an IN list to its key joins (24a); the table attribute `cluster_by` stores a copy sorted by one column, in sorted runs of at most a quarter of `duckdb_memory_limit` (24b, `DUCKDB_TABLES.CLUSTER_BY` / `CLUSTER_RUNS`); the offload tests also run on clustered copies (24c). Section Initial load.
-- MTR suite: 117 tests (122 runs with the clustered combinations); unit tests: 56; 42 variables; 86 status variables; four plugins in the library.
+- MTR suite: 118 tests (123 runs with the clustered combinations); unit tests: 56; 42 variables; 86 status variables; four plugins in the library.
 
 Changes from v0.5 (2026-11-27 to 2026-12-17):
 
@@ -153,7 +153,7 @@ The library `ha_duckdb.so` contains four plugins:
 - `DUCKDB_TABLES`: an INFORMATION_SCHEMA plugin, `INFORMATION_SCHEMA.DUCKDB_TABLES`, one row per copy in the lake (state, including `REFRESHING` with its progress, history flag, primary key, weight columns, load position, and since DWL#11 11f `APPLY_LAG_SECONDS` and `APPLIED_ROWS`).
 - `DUCKDB_HISTORY_REQUESTS`: an INFORMATION_SCHEMA plugin, `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`, the history maintenance requests applied on this server (DWL#8).
 
-The library also registers loadable functions when it is loaded: `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, `duckdb_history_undo`, `duckdb_history_undo_purge` (DWL#8), `duckdb_check_copy` (DWL#10), `duckdb_backup_begin` and `duckdb_backup_end` (DWL#14 14a, 14b), `duckdb_history_restore` (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import` (14g), `duckdb_rewrite_copy` and `duckdb_compact_lake` (DWL#13 step 4).
+The library also registers loadable functions when it is loaded: `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, `duckdb_history_undo`, `duckdb_history_undo_purge` (DWL#8), `duckdb_history_redact` (DWL#17 17c), `duckdb_check_copy` (DWL#10), `duckdb_backup_begin` and `duckdb_backup_end` (DWL#14 14a, 14b), `duckdb_history_restore` (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import` (14g), `duckdb_rewrite_copy` and `duckdb_compact_lake` (DWL#13 step 4).
 
 ## Paths through the code
 
@@ -788,6 +788,18 @@ clustered delete). Phase 4 done 2026-11-29: the replicated mode.
   applier makes requests final when their window ends, when idle;
   `duckdb_history_undo_purge(<id>)` does it at once; `SET SESSION
   duckdb_history_undo = OFF` skips undo (legal erasure).
+- Erasure (DWL#17 17c, 2027-01-01): a documented procedure (manual,
+  operations/erasure.md): plain DELETE of the live rows, replicated
+  `duckdb_history_delete` with undo OFF, pending requests made final,
+  `duckdb_history_redact(id [, TRUE])` for request statements that hold
+  the subject's data (the log keeps statements and UPDATE values; the
+  redaction keeps the audit fields and records a `REDACT` request;
+  replicated, it also empties the request's row in
+  `__duckdb.history_requests`; refused while the request is undoable),
+  then `duckdb_compact_lake` on every server (a deleted row keeps its bytes
+  in the file until then). Binary logs, backups and exports keep the data
+  until they expire; a restore or import from them needs the erasure
+  again.
 - Privilege `DUCKDB_HISTORY_ADMIN` plus DELETE / UPDATE on the table.
 
 ## Operations

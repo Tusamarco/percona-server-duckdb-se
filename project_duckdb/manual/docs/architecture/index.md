@@ -46,9 +46,11 @@ four plugins:
 | `DUCKDB_HISTORY_REQUESTS` | INFORMATION_SCHEMA | `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`: the history maintenance requests applied on this server |
 
 The `duckdb` plugin also registers loadable functions while it is loaded:
-`duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`,
-`duckdb_history_undo`, `duckdb_history_undo_purge` and `duckdb_check_copy`
-(see [Functions](../reference/functions.md)). [Plugin structure](plugin.md)
+history maintenance (`duckdb_history_delete`, `_update`, `_count`,
+`_undo`, `_undo_purge`, `_redact`, `_restore`, `_import`), copy checks and
+maintenance (`duckdb_check_copy`, `duckdb_rewrite_copy`,
+`duckdb_compact_lake`), backup (`duckdb_backup_begin`, `_end`) and files
+(`duckdb_export`, `duckdb_import`); see [Functions](../reference/functions.md). [Plugin structure](plugin.md)
 gives the details.
 
 ## Components

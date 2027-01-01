@@ -918,20 +918,56 @@ std::string new_source_key() {
 // a plugin session with the binary log on (its own transaction and GTID), on
 // a thread of its own; every server's applier, this one included, applies
 // it in binary log order.
+std::string requests_table() {
+  return std::string("`") + kRequestsDb + "`.`" + kRequestsTable + "`";
+}
+
+// The InnoDB table of replicated requests, created at the first use.
+std::vector<std::string> requests_table_ddl() {
+  return {std::string("CREATE DATABASE IF NOT EXISTS `") + kRequestsDb + "`",
+          "CREATE TABLE IF NOT EXISTS " + requests_table() +
+              " (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, request_key "
+              "VARCHAR(128) NOT NULL, kind VARCHAR(8) NOT NULL, db "
+              "VARCHAR(64) NOT NULL, tbl VARCHAR(64) NOT NULL, force_live "
+              "TINYINT NOT NULL, with_undo TINYINT NOT NULL, rowid_sql "
+              "LONGTEXT NOT NULL, sets_sql LONGTEXT NOT NULL, columns_sql "
+              "LONGTEXT NOT NULL, stmt LONGTEXT NOT NULL, requested_by "
+              "VARCHAR(288) NOT NULL, requested_at TIMESTAMP(6) NOT NULL "
+              "DEFAULT CURRENT_TIMESTAMP(6)) ENGINE = InnoDB DEFAULT CHARSET "
+              "= utf8mb4"};
+}
+
+// Runs statements in a plugin session with the binary log on, on a thread
+// of its own (replicated mode).
+bool run_logged_statements(const std::vector<std::string> &stmts,
+                           const char *what, std::string *err) {
+  std::string session_err;
+  bool attach_failed = false, failed = false;
+  std::thread worker([&] {
+    attach_failed = session_thread_attach();
+    if (!attach_failed) {
+      unsigned sql_errno = 0;
+      failed = run_internal_statements(stmts, &session_err, &sql_errno, true);
+    }
+    session_thread_end(!attach_failed);
+  });
+  worker.join();
+  if (attach_failed) {
+    *err = std::string("cannot start the session that writes the ") + what;
+    return true;
+  }
+  if (failed) {
+    *err = std::string("cannot write the replicated ") + what + ": " +
+           session_err;
+    return true;
+  }
+  return false;
+}
+
 bool write_replicated(const ChangeSpec &spec, std::string *err) {
-  const std::string table =
-      std::string("`") + kRequestsDb + "`.`" + kRequestsTable + "`";
-  const std::vector<std::string> stmts = {
-      std::string("CREATE DATABASE IF NOT EXISTS `") + kRequestsDb + "`",
-      "CREATE TABLE IF NOT EXISTS " + table +
-          " (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, request_key "
-          "VARCHAR(128) NOT NULL, kind VARCHAR(8) NOT NULL, db VARCHAR(64) "
-          "NOT NULL, tbl VARCHAR(64) NOT NULL, force_live TINYINT NOT NULL, "
-          "with_undo TINYINT NOT NULL, rowid_sql LONGTEXT NOT NULL, sets_sql "
-          "LONGTEXT NOT NULL, columns_sql LONGTEXT NOT NULL, stmt LONGTEXT "
-          "NOT NULL, requested_by VARCHAR(288) NOT NULL, requested_at "
-          "TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE = "
-          "InnoDB DEFAULT CHARSET = utf8mb4",
+  const std::string table = requests_table();
+  std::vector<std::string> stmts = requests_table_ddl();
+  stmts.push_back(
       "INSERT INTO " + table +
           " (request_key, kind, db, tbl, force_live, with_undo, rowid_sql, "
           "sets_sql, columns_sql, stmt, requested_by) VALUES (" +
@@ -946,27 +982,8 @@ bool write_replicated(const ChangeSpec &spec, std::string *err) {
           mysql_hex_string(spec.rowid_sql) + ", " +
           mysql_hex_string(spec.sets) + ", " + mysql_hex_string(spec.columns) +
           ", " + mysql_hex_string(spec.stmt) + ", " +
-          mysql_hex_string(spec.requested_by) + ")"};
-  std::string session_err;
-  bool attach_failed = false, failed = false;
-  std::thread worker([&] {
-    attach_failed = session_thread_attach();
-    if (!attach_failed) {
-      unsigned sql_errno = 0;
-      failed = run_internal_statements(stmts, &session_err, &sql_errno, true);
-    }
-    session_thread_end(!attach_failed);
-  });
-  worker.join();
-  if (attach_failed) {
-    *err = "cannot start the session that writes the request";
-    return true;
-  }
-  if (failed) {
-    *err = "cannot write the replicated request: " + session_err;
-    return true;
-  }
-  return false;
+          mysql_hex_string(spec.requested_by) + ")");
+  return run_logged_statements(stmts, "request", err);
 }
 
 // Replicated mode, after the write: this server's applier applied it too;
@@ -2868,6 +2885,153 @@ bool import_apply_replicated(duckdb_connection c, const ReplicatedRequest &rq,
   return false;
 }
 
+// ------------------------------------------------ redaction (DWL#17 17c)
+//
+// duckdb_history_redact(id [, replicated]): an erasure must not leave the
+// subject's data in the request log, whose statements keep the values an
+// UPDATE wrote and the literals of a WHERE. The redaction replaces the
+// statement and its DuckDB translation with kRedacted and keeps the rest
+// (id, kind, table, rows, who, when, undo mode) as the audit trail; the
+// redaction itself is recorded as a request of kind REDACT. A request that
+// can still be undone is refused: it is made final first.
+
+const char kRedacted[] = "(redacted)";
+
+struct RedactOutcome {
+  unsigned long long target{0};  // the redacted request, on this server
+  unsigned long long record{0};  // the REDACT record
+  bool already{false};           // it was redacted before
+  std::string target_mode;       // local or replicated
+};
+
+// Inside the caller's open DuckDB transaction: redacts the request `where`
+// selects (one row) and records the redaction. *refusal when this server
+// cannot redact it; nothing changed then (the caller rolls back).
+bool redact_core(duckdb_connection c, const std::string &where,
+                 const std::string &name, ChangeSpec *spec, RedactOutcome *r,
+                 std::string *refusal, std::string *err) {
+  duckdb_result res;
+  const std::string q =
+      "SELECT id, mode, kind, db, tbl, state, undo_until IS NOT NULL, stmt = " +
+      quote_literal(kRedacted) +
+      " AND duckdb_sql = " + quote_literal(kRedacted) +
+      " FROM lake.__mysql.history_requests WHERE " + where;
+  if (duckdb_query(c, q.c_str(), &res) == DuckDBError) {
+    const char *m = duckdb_result_error(&res);
+    *err = m != nullptr ? m : "cannot read the history requests";
+    duckdb_destroy_result(&res);
+    return true;
+  }
+  if (duckdb_row_count(&res) == 0) {
+    duckdb_destroy_result(&res);
+    *refusal = "there is no history request " + name + " on this server";
+    return false;
+  }
+  auto text_at = [&](idx_t col) {
+    char *v = duckdb_value_varchar(&res, col, 0);
+    std::string out = v != nullptr ? v : "";
+    duckdb_free(v);
+    return out;
+  };
+  r->target = duckdb_value_uint64(&res, 0, 0);
+  r->target_mode = text_at(1);
+  const std::string kind = text_at(2);
+  spec->db = text_at(3);
+  spec->tbl = text_at(4);
+  const std::string state = text_at(5);
+  const bool has_undo = duckdb_value_boolean(&res, 6, 0);
+  r->already = duckdb_value_boolean(&res, 7, 0);
+  duckdb_destroy_result(&res);
+  const std::string target = "request " + std::to_string(r->target);
+  if (kind == "REDACT") {
+    *refusal = target + " records a redaction: it keeps no statement";
+    return false;
+  }
+  // The undo of a request does not need its statement, but a redaction is
+  // for data that must go: the rows and before-images the undo keeps go
+  // first, when the request becomes final.
+  if (state == "done" && has_undo) {
+    *refusal = target +
+               " can still be undone: make it final first (SELECT "
+               "duckdb_history_undo_purge(" +
+               std::to_string(r->target) + "))";
+    return false;
+  }
+  if (!r->already &&
+      run_sql(c,
+              "UPDATE lake.__mysql.history_requests SET stmt = " +
+                  quote_literal(kRedacted) +
+                  ", duckdb_sql = " + quote_literal(kRedacted) +
+                  " WHERE id = " + std::to_string(r->target),
+              err))
+    return true;
+  spec->kind = "REDACT";
+  spec->stmt = "duckdb_history_redact(" + std::to_string(r->target) + ")";
+  Outcome out;
+  out.undo.clear();
+  out.rows = r->already ? 0 : 1;
+  if (next_request_id(c, &out.id, err) ||
+      record_request(c, *spec, out, "", "done", "", err))
+    return true;
+  r->record = out.id;
+  return false;
+}
+
+// Replicated: each server redacts its own request with the source's key
+// (rq.sets), this one included.
+bool redact_apply_replicated(duckdb_connection c, const ReplicatedRequest &rq,
+                             const BinlogPos &pos, const std::string &gtid,
+                             std::string *err) {
+  ChangeSpec spec;
+  spec.mode = "replicated";
+  spec.requested_by = rq.requested_by;
+  spec.gtid = gtid;
+  spec.source_key = rq.key;
+  RedactOutcome r;
+  std::string refusal, ignored;
+  if (run_sql(c, "BEGIN TRANSACTION", err)) return true;
+  if (redact_core(c, "source_key = " + quote_literal(rq.sets),
+                  "with the key " + rq.sets, &spec, &r, &refusal, err)) {
+    run_sql(c, "ROLLBACK", &ignored);
+    return true;
+  }
+  if (!refusal.empty()) {
+    // Recorded, so the caller on the source and the administrator see why;
+    // the applier goes on.
+    run_sql(c, "ROLLBACK", &ignored);
+    if (run_sql(c, "BEGIN TRANSACTION", err)) return true;
+    spec.kind = "REDACT";
+    spec.db = rq.db;
+    spec.tbl = rq.tbl;
+    spec.stmt = "duckdb_history_redact(request key " + rq.sets + ")";
+    Outcome none;
+    none.undo.clear();
+    if (next_request_id(c, &none.id, err) ||
+        record_request(c, spec, none, "", "failed: " + refusal, "", err) ||
+        write_applied_position(c, pos, gtid, err)) {
+      run_sql(c, "ROLLBACK", &ignored);
+      return true;
+    }
+    if (run_sql(c, "COMMIT", err)) return true;
+    g_failures++;
+    DUCKDB_LOG_WARNING("replicated history redaction %s (%s.%s) not applied "
+                       "here: %s",
+                       rq.key.c_str(), rq.db.c_str(), rq.tbl.c_str(),
+                       refusal.c_str());
+    return false;
+  }
+  if (write_applied_position(c, pos, gtid, err) ||
+      run_sql(c, "COMMIT", err)) {
+    run_sql(c, "ROLLBACK", &ignored);
+    return true;
+  }
+  g_requests++;
+  DUCKDB_LOG_INFO("history request %llu redacted (replicated %s, request "
+                  "%llu) by %s",
+                  r.target, rq.key.c_str(), r.record, rq.requested_by.c_str());
+  return false;
+}
+
 }  // namespace
 
 // A replicated request, applied by this server's binlog applier (which holds
@@ -2879,6 +3043,8 @@ bool history_apply_replicated(duckdb_connection c, const ReplicatedRequest &rq,
     return restore_apply_replicated(c, rq, pos, gtid, err);
   if (rq.kind == "IMPORT")
     return import_apply_replicated(c, rq, pos, gtid, err);
+  if (rq.kind == "REDACT")
+    return redact_apply_replicated(c, rq, pos, gtid, err);
   ChangeSpec spec;
   spec.update = rq.update;
   spec.db = rq.db;
@@ -3639,6 +3805,257 @@ bool run_undo(THD *thd, unsigned long long id, bool purge, std::string *text,
   return false;
 }
 
+// duckdb_history_redact(id [, replicated]) (DWL#17 17c).
+bool run_redact(THD *thd, unsigned long long id, bool replicate,
+                std::string *text, std::string *err) {
+  if (thd->in_active_multi_stmt_transaction()) {
+    *err = "not accepted inside a transaction";
+    return true;
+  }
+  if (!Lake::instance().is_open()) {
+    *err = "the DuckDB repository is not open (duckdb_enable)";
+    return true;
+  }
+  if (!thd->security_context()
+           ->has_global_grant(STRING_WITH_LEN(kHistoryAdminPrivilege))
+           .first) {
+    *err = std::string("the ") + kHistoryAdminPrivilege +
+           " privilege is required";
+    return true;
+  }
+  if (replicate) {
+    if (!opt_bin_log) {
+      *err = "replicated mode needs the binary log (log_bin)";
+      return true;
+    }
+    if ((thd->variables.option_bits & OPTION_BIN_LOG) == 0) {
+      *err = "replicated mode with sql_log_bin = 0: the redaction would not "
+             "reach the other servers";
+      return true;
+    }
+    if (read_only || super_read_only) {
+      *err = "replicated mode on a read-only server: run it on the source";
+      return true;
+    }
+  }
+  std::string lake_err;
+  std::unique_ptr<Lake::Connection> con =
+      Lake::instance().connect(thd, &lake_err);
+  if (con == nullptr) {
+    *err = lake_err;
+    return true;
+  }
+  const std::string name = std::to_string(id);
+  const std::string where = "id = " + name;
+
+  if (replicate) {
+    // Checked here first, so a request that cannot be redacted here is
+    // refused before anything reaches the binary log.
+    std::string key, db, tbl, refusal;
+    std::unique_lock<std::mutex> probe_guard(Lake::instance().apply_mutex());
+    if (con->execute(
+            [&](duckdb_connection c, std::string *e) {
+              ChangeSpec probe;
+              RedactOutcome r;
+              if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
+              const bool failed =
+                  redact_core(c, where, name, &probe, &r, &refusal, e);
+              std::string ignored;
+              run_sql(c, "ROLLBACK", &ignored);  // a check only
+              if (failed || !refusal.empty()) return failed;
+              if (r.target_mode != "replicated") {
+                refusal = "request " + name +
+                          " is local: redact it on each server with "
+                          "duckdb_history_redact(id)";
+                return false;
+              }
+              duckdb_result res;
+              const std::string q =
+                  "SELECT source_key FROM lake.__mysql.history_requests "
+                  "WHERE " + where;
+              if (duckdb_query(c, q.c_str(), &res) == DuckDBError) {
+                const char *m = duckdb_result_error(&res);
+                *e = m != nullptr ? m : "cannot read the history requests";
+                duckdb_destroy_result(&res);
+                return true;
+              }
+              char *v = duckdb_value_varchar(&res, 0, 0);
+              key = v != nullptr ? v : "";
+              duckdb_free(v);
+              duckdb_destroy_result(&res);
+              db = probe.db;
+              tbl = probe.tbl;
+              if (key.empty())
+                refusal = "request " + name + " has no request key";
+              return false;
+            },
+            &lake_err)) {
+      *err = lake_err;
+      return true;
+    }
+    probe_guard.unlock();  // our applier applies the redaction
+    if (!refusal.empty()) {
+      *err = refusal;
+      return true;
+    }
+    // One transaction: the REDACT request, which names only the key, and
+    // the request's own row in the InnoDB table, emptied as in the log.
+    const std::string table = requests_table();
+    const std::string new_key = new_source_key();
+    const std::string redacted = mysql_hex_string(kRedacted);
+    std::vector<std::string> stmts = requests_table_ddl();
+    stmts.push_back("BEGIN");
+    stmts.push_back(
+        "INSERT INTO " + table +
+        " (request_key, kind, db, tbl, force_live, with_undo, rowid_sql, "
+        "sets_sql, columns_sql, stmt, requested_by) VALUES (" +
+        mysql_hex_string(new_key) + ", 'REDACT', " + mysql_hex_string(db) +
+        ", " + mysql_hex_string(tbl) + ", 0, 0, '', " + mysql_hex_string(key) +
+        ", '', " +
+        mysql_hex_string("duckdb_history_redact(request key " + key + ")") +
+        ", " + mysql_hex_string(requester(thd)) + ")");
+    stmts.push_back("UPDATE " + table + " SET rowid_sql = " + redacted +
+                    ", sets_sql = " + redacted + ", columns_sql = " +
+                    redacted + ", stmt = " + redacted +
+                    " WHERE request_key = " + mysql_hex_string(key));
+    stmts.push_back("COMMIT");
+    if (run_logged_statements(stmts, "redaction", err)) return true;
+    bool timed_out = false;
+    if (wait_binlog_end(thd, "the replicated redaction", &timed_out, err)) {
+      if (timed_out) {
+        err->clear();
+        *text = "redaction of request " + name +
+                " pending (replicated): every server applies it when its "
+                "applier gets there (REQUEST_KEY " + new_key + ")";
+        return false;
+      }
+      return true;
+    }
+    Outcome out;
+    std::string state;
+    if (con->execute(
+            [&](duckdb_connection c, std::string *e) {
+              return read_replicated_outcome(c, new_key, &out, &state, e);
+            },
+            &lake_err)) {
+      *err = lake_err;
+      return true;
+    }
+    if (state != "done") {
+      *err = "the replicated redaction was not applied on this server (" +
+             state + ")";
+      return true;
+    }
+    *text = "request " + name + " redacted (replicated): its statement is " +
+            "no longer kept here, on the other servers or in " +
+            kRequestsDb + "." + kRequestsTable + "; request " +
+            std::to_string(out.id) + " records the redaction";
+    return false;
+  }
+
+  std::lock_guard<std::mutex> apply_guard(Lake::instance().apply_mutex());
+  ChangeSpec spec;
+  spec.requested_by = requester(thd);
+  RedactOutcome r;
+  std::string refusal;
+  bool began = false;
+  const bool failed = con->execute(
+      [&](duckdb_connection c, std::string *e) {
+        if (run_sql(c, "BEGIN TRANSACTION", e)) return true;
+        began = true;
+        if (redact_core(c, where, name, &spec, &r, &refusal, e)) return true;
+        began = false;
+        return run_sql(c, refusal.empty() ? "COMMIT" : "ROLLBACK", e);
+      },
+      &lake_err);
+  if (failed) {
+    if (began) {
+      std::string ignored;
+      con->execute_cleanup(
+          [](duckdb_connection c, std::string *e) {
+            return run_sql(c, "ROLLBACK", e);
+          },
+          &ignored);
+    }
+    *err = lake_err;
+    return true;
+  }
+  if (!refusal.empty()) {
+    *err = refusal;
+    return true;
+  }
+  g_requests++;
+  *text = "request " + name +
+          (r.already ? " was already redacted" : " redacted") +
+          ": its statement is no longer kept on this server; request " +
+          std::to_string(r.record) + " records the redaction";
+  if (r.target_mode == "replicated")
+    *text += std::string("; it was replicated: the other servers and ") +
+             kRequestsDb + "." + kRequestsTable +
+             " still keep it (duckdb_history_redact(" + name +
+             ", TRUE) on the source)";
+  DUCKDB_LOG_INFO("history request %s redacted (request %llu) by %s",
+                  name.c_str(), r.record, spec.requested_by.c_str());
+  return false;
+}
+
+bool redact_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  udf_result_text(initid);
+  if (args->arg_count < 1 || args->arg_count > 2 ||
+      args->args[0] == nullptr ||
+      (args->arg_count == 2 && args->args[1] == nullptr)) {
+    snprintf(message, MYSQL_ERRMSG_SIZE,
+             "duckdb_history_redact(request id [, replicated]): constant "
+             "arguments");
+    return true;
+  }
+  args->arg_type[0] = INT_RESULT;
+  if (args->arg_count == 2) args->arg_type[1] = INT_RESULT;
+  initid->maybe_null = false;
+  initid->const_item = false;
+  initid->max_length = 512;
+  try {
+    initid->ptr = reinterpret_cast<char *>(new UdfState);
+  } catch (...) {
+    snprintf(message, MYSQL_ERRMSG_SIZE,
+             "duckdb_history_redact: out of memory");
+    return true;
+  }
+  return false;
+}
+
+char *redact_main(UDF_INIT *initid, UDF_ARGS *args, char *result,
+                  unsigned long *length, unsigned char *is_null,
+                  unsigned char *error) {
+  auto *st = reinterpret_cast<UdfState *>(initid->ptr);
+  if (!st->done) {
+    st->done = true;
+    THD *thd = current_thd;
+    std::string err;
+    bool failed = true;
+    try {
+      const bool replicate =
+          args->arg_count == 2 &&
+          *reinterpret_cast<long long *>(args->args[1]) != 0;
+      failed = run_redact(thd,
+                          static_cast<unsigned long long>(
+                              *reinterpret_cast<long long *>(args->args[0])),
+                          replicate, &st->text, &err);
+    } catch (const std::exception &e) {
+      err = std::string("internal error: ") + e.what();
+    } catch (...) {
+      err = "internal error";
+    }
+    if (failed) {
+      st->failed = true;
+      if (!thd->is_error())
+        my_error(ER_UDF_ERROR, MYF(0), "duckdb_history_redact",
+                 udf_error_text(err).c_str());
+    }
+  }
+  return text_result(st, result, length, is_null, error);
+}
+
 bool undo_init_common(const char *name, UDF_INIT *initid, UDF_ARGS *args,
                       char *message) {
   udf_result_text(initid);
@@ -3747,6 +4164,8 @@ const FunctionDef kFunctions[] = {
      reinterpret_cast<Udf_func_any>(restore_main), restore_init},
     {"duckdb_history_import", STRING_RESULT,
      reinterpret_cast<Udf_func_any>(import_main), import_init},
+    {"duckdb_history_redact", STRING_RESULT,
+     reinterpret_cast<Udf_func_any>(redact_main), redact_init},
 };
 
 // ------------------------------------------- INFORMATION_SCHEMA table
