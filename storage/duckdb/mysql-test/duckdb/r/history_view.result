@@ -20,7 +20,7 @@ result
 view test.h_history: the full history of test.h (definer root@localhost)
 SHOW CREATE VIEW h_history;
 View	Create View	character_set_client	collation_connection
-h_history	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `h_history` AS select `h`.`id` AS `id`,`h`.`grp` AS `grp`,`h`.`note` AS `note` from `h` where (duckdb_history(`h`.`id` AS `id`) = 1) WITH CASCADED CHECK OPTION	utf8mb4	utf8mb4_general_ci
+h_history	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `h_history` AS select `h`.`id` AS `id`,`h`.`grp` AS `grp`,`h`.`note` AS `note` from `h` where (duckdb_history() = 1) WITH CASCADED CHECK OPTION	utf8mb4	utf8mb4_general_ci
 SELECT * FROM h_history ORDER BY id;
 id	grp	note
 1	1	old-a
@@ -55,11 +55,11 @@ all_rows	live_rows
 EXPLAIN FORMAT=TREE SELECT l.id, hh.id FROM h_history hh LEFT JOIN h l
 ON l.id = hh.id;
 EXPLAIN
--> Left hash join (l.id = h.id)  (cost=1.2 rows=1)
-    -> Filter: (duckdb_history(h.id AS id) = 1)  (cost=0.6 rows=1)
+-> Filter: (duckdb_history() = 1)  (cost=1.2 rows=1)
+    -> Left hash join (l.id = h.id)  (cost=1.2 rows=1)
         -> Table scan on h in secondary engine DUCKDB  (cost=0.6 rows=1)
-    -> Hash
-        -> Table scan on l in secondary engine DUCKDB  (cost=0.6 rows=1)
+        -> Hash
+            -> Table scan on l in secondary engine DUCKDB  (cost=0.6 rows=1)
 
 SHOW WARNINGS LIMIT 1;
 Level	Code	Message
@@ -177,7 +177,63 @@ SELECT duckdb_history_view('h', 'h2');
 ERROR HY000: duckdb_history_view UDF failed; not accepted inside a transaction
 ROLLBACK;
 #
-# 4. DDL on the table: the view keeps its columns; the helper again
+# 4. Equalities and a key present twice: the view's own table reads
+#    the full history, the other instances the live rows
+#
+# a key purged and inserted again: two rows with id 1 in the history
+INSERT INTO h VALUES (1, 3, 'new-a');
+SELECT hh.id, hh.note AS hist, l.note AS live FROM h l JOIN h_history hh
+ON l.id = hh.id ORDER BY hh.id, hh.note;
+id	hist	live
+1	new-a	new-a
+1	old-a	new-a
+3	live-c	live-c
+4	live-d	live-d
+SELECT hh.id, hh.note AS hist, l.note AS live FROM h_history hh JOIN h l
+ON l.id = hh.id ORDER BY hh.id, hh.note;
+id	hist	live
+1	new-a	new-a
+1	old-a	new-a
+3	live-c	live-c
+4	live-d	live-d
+SELECT a.note, b.note FROM h_history a JOIN h_history b ON a.id = b.id
+WHERE a.id = 1 ORDER BY 1, 2;
+note	note
+new-a	new-a
+new-a	old-a
+old-a	new-a
+old-a	old-a
+# a subquery on the key: no row repeated
+SELECT id FROM h WHERE id IN (SELECT id FROM h_history) ORDER BY id;
+id
+1
+3
+4
+SELECT id, note FROM h_history WHERE id IN (SELECT id FROM h)
+ORDER BY id, note;
+id	note
+1	new-a
+1	old-a
+3	live-c
+4	live-d
+SELECT id FROM h WHERE EXISTS (SELECT 1 FROM h_history x WHERE x.id = h.id)
+ORDER BY id;
+id
+1
+3
+4
+# the marker in a query, linked by an equality to another table
+SELECT l.note FROM h l JOIN h x ON l.id = x.id WHERE duckdb_history(x.id) = 1;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_marker_ambiguous
+# a view that calls the marker must read one table
+CREATE VIEW two_tables AS SELECT a.id, b.v FROM h a JOIN t b ON a.id = b.id
+WHERE duckdb_history() = 1;
+SELECT * FROM two_tables;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_view_shape:test.two_tables
+DROP VIEW two_tables;
+DELETE FROM h WHERE id = 1;
+#
+# 5. DDL on the table: the view keeps its columns; the helper again
 #    adds the new one
 #
 ALTER TABLE h ADD COLUMN extra INT;

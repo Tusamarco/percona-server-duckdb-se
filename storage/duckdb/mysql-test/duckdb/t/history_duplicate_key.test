@@ -1,0 +1,100 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# Bug fix found with DWL#17 17d-3 (2027-01-01): read with its archived rows
+# (FULL scope, a history view), a history table's primary key is not
+# unique: a purged row and a row inserted later with the same key. MySQL
+# accepts a column neither grouped nor aggregated when it depends on the
+# grouped primary key (ONLY_FULL_GROUP_BY); the translator took any value
+# of the group, a silently arbitrary answer. Now refused
+# (history_key_not_unique); every choice of a row by key (ANY_VALUE mode,
+# grouped spelling, GROUP_CONCAT order) breaks ties on __archived_at.
+# MySQL also pulls a table out of a semi-join when the subquery compares
+# its primary key (a plain join, repeating outer rows): a statement that
+# reads archived rows runs without semi-joins.
+--source ../include/have_duckdb.inc
+
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE h (id INT PRIMARY KEY, grp INT, note VARCHAR(20)
+  COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 1, 'first'), (2, 1, 'two'), (3, 2, 'three');
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+--echo # a new row with the purged key
+INSERT INTO h VALUES (1, 2, 'again');
+--source ../include/wait_applier.inc
+SELECT duckdb_history_view('h', 'h_history') AS result;
+
+--echo # 1. LIVE: the key is unique, the dependent column is offloaded
+SELECT id, note FROM h GROUP BY id ORDER BY id;
+
+--echo # 2. With archived rows id 1 has two rows: no single note per group
+SELECT * FROM h_history ORDER BY id, note;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, note FROM h_history GROUP BY id;
+--echo # its weight alone (ORDER BY): refused as well
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id FROM h_history GROUP BY id ORDER BY note;
+SET SESSION duckdb_history_scope = FULL;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, note FROM h GROUP BY id;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, grp, COUNT(*) FROM h GROUP BY id;
+SELECT VARIABLE_VALUE AS reason FROM performance_schema.global_status
+  WHERE VARIABLE_NAME = 'duckdb_offload_last_refusal';
+--echo # aggregates, or every shown column grouped: answered
+SELECT id, MIN(note), MAX(note), COUNT(*) FROM h GROUP BY id ORDER BY id;
+SELECT id, note, COUNT(*) FROM h GROUP BY id, note ORDER BY id, note;
+SELECT grp, GROUP_CONCAT(note ORDER BY id SEPARATOR ',') AS notes
+  FROM h GROUP BY grp ORDER BY grp;
+
+--echo # a subquery on the key: MySQL would pull its table out of the
+--echo # semi-join into a plain join (the key is unique in InnoDB), repeating
+--echo # outer rows; the statement runs without semi-joins
+SET SESSION duckdb_history_scope = LIVE;
+SELECT id FROM h WHERE id IN (SELECT id FROM h_history) ORDER BY id;
+SELECT @@optimizer_switch LIKE '%semijoin=on%' AS semijoin_restored;
+SET SESSION duckdb_history_scope = FULL;
+CREATE TABLE k (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+INSERT INTO k VALUES (1), (2);
+ALTER TABLE k SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+SELECT id FROM k WHERE id IN (SELECT id FROM h) ORDER BY id;
+SELECT id FROM k WHERE EXISTS (SELECT 1 FROM h WHERE h.id = k.id) ORDER BY id;
+SELECT COUNT(*) FROM h WHERE id IN (SELECT id FROM h);
+
+--echo # 3. ANY_VALUE (no ONLY_FULL_GROUP_BY): one row chosen by the key and
+--echo #    __archived_at, value and weight from the same row
+SET SESSION sql_mode = '';
+SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
+SELECT id, note FROM h GROUP BY id ORDER BY id;
+--disable_warnings
+EXPLAIN FORMAT=TREE SELECT id, note FROM h GROUP BY id;
+SHOW WARNINGS LIMIT 1;
+--enable_warnings
+SET SESSION duckdb_offload_ungrouped_columns = DEFAULT;
+SET SESSION sql_mode = DEFAULT;
+SET SESSION duckdb_history_scope = LIVE;
+
+DROP VIEW h_history;
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE h SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE h, k;
+--source ../include/wait_applier.inc
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

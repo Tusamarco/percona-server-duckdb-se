@@ -76,15 +76,7 @@ int stop(THD *, const std::string &msg) {
 // DWL#17 17d: whether a text names the marker function (a history view's
 // definition, or the statement).
 bool mentions_marker(const char *text, size_t length) {
-  if (text == nullptr) return false;
-  static const std::string needle = std::string(kHistoryMarker) + "(";
-  const std::string s(text, length);
-  auto it = std::search(s.begin(), s.end(), needle.begin(), needle.end(),
-                        [](char a, char b) {
-                          return std::tolower(static_cast<unsigned char>(a)) ==
-                                 std::tolower(static_cast<unsigned char>(b));
-                        });
-  return it != s.end();
+  return count_history_markers(text, length) > 0;
 }
 
 // The statement reads db.table through a history view (*view: its name),
@@ -108,6 +100,29 @@ bool history_view_access(THD *thd, const std::string &db,
   view->clear();
   return mentions_marker(thd->query().str, thd->query().length);
 }
+
+}  // namespace
+
+bool statement_reads_archived_rows(THD *thd) {
+  if (thd == nullptr || thd->lex == nullptr) return false;
+  const bool full = history_scope_full(thd);
+  for (Table_ref *t = thd->lex->query_tables; t != nullptr;
+       t = t->next_global) {
+    if (t->is_view_or_derived() || t->db == nullptr ||
+        t->table_name == nullptr)
+      continue;
+    TableState state;
+    if (!Registry::instance().snapshot(t->db, t->table_name, &state) ||
+        !state.retain_history)
+      continue;
+    std::string view;
+    if (full || history_view_access(thd, t->db, t->table_name, &view))
+      return true;
+  }
+  return false;
+}
+
+namespace {
 
 // DWL#17 17d: an INSERT into a history view (or naming the marker) is
 // stopped like an UPDATE or DELETE through it. MySQL would evaluate the

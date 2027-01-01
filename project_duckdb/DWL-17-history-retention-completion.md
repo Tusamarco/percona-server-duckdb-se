@@ -313,8 +313,8 @@ Design sketch (option C):
   privilege. The merged table keeps its view (`Table_ref::referencing_view`,
   with `definer` and `view_suid`), so the check is made per table instance.
 - `duckdb_history_view('shop.orders', 'orders_history')`: a helper that
-  creates (or replaces) the view with the right definition, the primary
-  key column as the marker's argument, `WITH CHECK OPTION`. A view lists
+  creates (or replaces) the view with the right definition (since the
+  fix of 2027-01-01, the marker without argument), `WITH CHECK OPTION`. A view lists
   its columns when it is created: after `ADD COLUMN` on `orders` the view
   lacks the new column until it is created again; after `DROP COLUMN` of a
   listed column the view fails. Neither gives a wrong answer.
@@ -350,6 +350,32 @@ refuses the row should the guard be bypassed. The helper requires the
 guard active, as FULL does. Not covered by MTR: the plugin unloaded
 (checked on a throwaway: `DROP FUNCTION` makes the view fail with 1584,
 a missing function at `CREATE VIEW` fails with 1305).
+
+Bug fix found while designing 17d-3 (2027-01-01, its own commit): read
+with its archived rows (FULL scope since DWL#5, and history views), a
+history table's primary key is not unique (a purged row and a later row
+with its key). A column MySQL accepts as dependent on the grouped key was
+translated as `any_value()`: an arbitrary row's value, silently. Now
+refused (`history_key_not_unique`); the choices by key (ANY_VALUE mode,
+grouped spelling, padded MIN / MAX, GROUP_CONCAT order) break ties on
+`__archived_at`. MySQL also pulls a table out of a semi-join when the
+subquery compares its key (`x IN (SELECT id FROM orders_history)` became a
+plain join, repeating rows): a statement that reads archived rows now runs
+without semi-joins. MTR `history_duplicate_key`.
+
+Bug fix in 17d-2, found the same day: the history instance was taken from
+the marker's argument, but MySQL substitutes equal columns in conditions
+(a numeric column also inside a function): in `o AS l JOIN
+orders_history AS h ON l.id = h.id` the view's `duckdb_history(h.id)`
+arrived as `duckdb_history(l.id)`, and the live instance read the history
+(a wrong answer, silently). With a constant (`WHERE id = 1`) the call
+became constant and MySQL evaluated it while optimizing. Now a view's
+marker has no argument (`duckdb_history() = 1`, which stays
+non-deterministic) and the instance is the view's one table, found from
+`referencing_view` (a view that calls the marker must read one table,
+`history_view_shape`); a marker written in a query keeps its column,
+refused when an equality links it to another table
+(`history_marker_ambiguous`), and every such marker must be found.
 
 ### 17e
 

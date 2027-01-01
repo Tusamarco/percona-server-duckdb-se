@@ -15,6 +15,7 @@
 
 #include "storage/duckdb/duckdb_history_view.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -82,12 +83,19 @@ bool split_name(THD *thd, const std::string &spec, std::string *db,
 // ----------------------------------------------------- duckdb_history()
 // The marker: never run successfully. Nullable and never constant, so the
 // optimizer keeps the condition and MySQL evaluates it when it runs the
-// query itself.
+// query itself. In a history view it has no argument: the view's one
+// table is the instance, and a call without column arguments stays
+// non-deterministic (Item_udf_func::m_non_deterministic, set when it is
+// resolved); with a column, MySQL may replace the column by an equal one or
+// by a constant (WHERE id = 1), and a constant call is evaluated while the
+// query is optimized. In a query, the argument names the table instance.
 
 bool marker_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
-  if (args->arg_count != 1) {
+  if (args->arg_count > 1) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
-             "%s(column): one column of the history table", kHistoryMarker);
+             "%s() in a history view, %s(column) in a query: at most one "
+             "argument",
+             kHistoryMarker, kHistoryMarker);
     return true;
   }
   initid->maybe_null = true;
@@ -166,19 +174,13 @@ bool create_view(THD *thd, const std::string &table_spec,
     *err = db + "." + table + " does not keep history (retain_history)";
     return true;
   }
-  // Any column of the table binds the marker to it: the first primary key
-  // column (registry lists are \x1f separated).
-  const std::string pk = state.pk_columns.substr(0, state.pk_columns.find('\x1f'));
-  if (pk.empty()) {
-    *err = db + "." + table + ": its primary key is not recorded yet";
-    return true;
-  }
+  // The marker without argument: the view reads one table, which is the
+  // instance (find_history_markers() in the translator).
   const std::string qtable = mysql_ident(db) + "." + mysql_ident(table);
   const std::string sql =
       "CREATE OR REPLACE SQL SECURITY DEFINER VIEW " + mysql_ident(vdb) + "." +
       mysql_ident(view) + " AS SELECT * FROM " + qtable + " WHERE " +
-      kHistoryMarker + "(" + qtable + "." + mysql_ident(pk) +
-      ") = 1 WITH CHECK OPTION";
+      kHistoryMarker + "() = 1 WITH CHECK OPTION";
   // The caller's account (MySQL checks CREATE VIEW, SELECT, DROP for a
   // replacement) and the caller's sql_log_bin: the view replicates as the
   // caller's own DDL would.
@@ -261,6 +263,23 @@ char *view_main(UDF_INIT *initid, UDF_ARGS *args, char *,
 using UdfRegistrator = my_service<SERVICE_TYPE(udf_registration)>;
 
 }  // namespace
+
+size_t count_history_markers(const char *text, size_t length) {
+  if (text == nullptr) return 0;
+  static const std::string needle = std::string(kHistoryMarker) + "(";
+  size_t n = 0;
+  for (size_t i = 0; i + needle.size() <= length; i++) {
+    size_t k = 0;
+    while (k < needle.size() &&
+           std::tolower(static_cast<unsigned char>(text[i + k])) == needle[k])
+      k++;
+    if (k == needle.size()) {
+      n++;
+      i += k - 1;
+    }
+  }
+  return n;
+}
 
 bool is_history_marker(const Item *item) {
   if (item == nullptr || item->type() != Item::FUNC_ITEM) return false;

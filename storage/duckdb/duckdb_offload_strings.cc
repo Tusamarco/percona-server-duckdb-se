@@ -254,6 +254,11 @@ bool Generator::weight_expr(Item *item, const CHARSET_INFO *cs,
                       " (no key to choose the row)");
       *out = "arg_min_null(" + *out + ", " + ti.pk + ")";
     } else {
+      // As for the value (field()): with archived rows the key is not
+      // unique.
+      if (ti.history)
+        return refuse(std::string("history_key_not_unique:") +
+                      f->field_name);
       *out = "any_value(" + *out + ")";
     }
   }

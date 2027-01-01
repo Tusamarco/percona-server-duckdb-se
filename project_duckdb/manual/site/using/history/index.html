@@ -2720,6 +2720,16 @@ engine, sends it to DuckDB whatever its cost, or stops it with an error:</p>
 <li>with <code>duckdb_enable = OFF</code>;</li>
 <li>when the copy is stale.</li>
 </ul>
+<p>With the archived rows a primary key is no longer unique: a purged row
+and a row inserted later with its key are both there. A query that shows
+a column neither grouped nor aggregated because it depends on the grouped
+key (<code>SELECT id, status FROM orders GROUP BY id</code>, accepted by MySQL under
+<code>ONLY_FULL_GROUP_BY</code>) has no single answer there, and is refused with
+<a href="../../reference/refusals/#aggregates-grouping-and-windows"><code>history_key_not_unique</code></a>;
+group by the column too, or aggregate it. For the same reason a statement
+that reads archived rows runs without semi-joins: MySQL would turn <code>WHERE
+x IN (SELECT id FROM orders)</code> into a plain join on the key, which repeats
+rows when the key is there twice; the subquery stays a subquery.</p>
 <p><code>FULL</code> cannot be set while the guard is disabled. How the guard works is
 described in <a href="../../architecture/guard/">FULL scope guard</a>.</p>
 <div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">FULL</span><span class="p">;</span>
@@ -2741,11 +2751,11 @@ separate name such as <code>orders_history</code>, we create a history view:</p>
 creates, in the table's database (or the one named in the second argument,
 <code>'db.view'</code>), the view</p>
 <div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">OR</span><span class="w"> </span><span class="k">REPLACE</span><span class="w"> </span><span class="k">SQL</span><span class="w"> </span><span class="k">SECURITY</span><span class="w"> </span><span class="k">DEFINER</span><span class="w"> </span><span class="k">VIEW</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders_history</span><span class="w"> </span><span class="k">AS</span>
-<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">(</span><span class="n">orders</span><span class="p">.</span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
 <span class="w">  </span><span class="k">WITH</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="k">OPTION</span><span class="p">;</span>
 </code></pre></div>
-<p><code>duckdb_history()</code> is a marker: DuckDB reads every row of <code>orders</code> for
-that table reference, live and archived, and drops the condition. The
+<p><code>duckdb_history()</code> is a marker: DuckDB reads every row of the view's table
+for that table reference, live and archived, and drops the condition. The
 other references to <code>orders</code> in the query keep the scope of the session:</p>
 <div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">status</span><span class="p">,</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="k">IS</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">still_live</span>
 <span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span><span class="w"> </span><span class="n">h</span><span class="w"> </span><span class="k">LEFT</span><span class="w"> </span><span class="k">JOIN</span><span class="w"> </span><span class="n">orders</span><span class="w"> </span><span class="n">o</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">id</span><span class="p">;</span>
@@ -2764,13 +2774,29 @@ other references to <code>orders</code> in the query keep the scope of the sessi
   = OFF</code>, <code>duckdb_enable = OFF</code>, a stale copy, and for a statement that
   writes through the view (<code>INSERT</code>, <code>REPLACE</code>, <code>UPDATE</code>, <code>DELETE</code>) or
   reads it in a write (<code>INSERT ... SELECT</code>). Rows change through the table.</li>
+<li>A view that calls the marker reads exactly one table, a history table
+  (what <code>duckdb_history_view</code> creates); otherwise the query is refused
+  (<code>history_view_shape</code>, <code>history_marker_not_history</code>). In a view the
+  marker has no argument: the view's table is the one that reads the
+  history, whatever the optimizer does with the query's equalities.</li>
+<li>In a query, without a view, the marker names its table with a column:
+  <code>WHERE duckdb_history(o.id) = 1</code>. MySQL may replace a column in a
+  condition by an equal one (<code>JOIN ... ON l.id = o.id</code>) or by a constant
+  (<code>WHERE o.id = 5</code>), so the marker's column must not be linked by an
+  equality to another table (refused <code>history_marker_ambiguous</code>), and
+  with a constant the query fails with the marker's error. A history view
+  has neither limit.</li>
 <li>The marker is accepted only as a condition of <code>WHERE</code> or of a join's
-  <code>ON</code>, combined with <code>AND</code>, as <code>duckdb_history(t.pk) = 1</code>, <code>&lt;&gt; 0</code> or
-  alone; its argument is a column of a history table. Anywhere else the
-  query is refused (<code>history_marker_misplaced</code>, <code>history_marker_argument</code>,
-  <code>history_marker_not_history</code>). If MySQL evaluates the marker (a query
-  not sent to DuckDB), it fails with "a history view (or duckdb_history())
-  can be read only in DuckDB": a history view never returns live rows only.</li>
+  <code>ON</code>, combined with <code>AND</code>, as <code>... = 1</code>, <code>&lt;&gt; 0</code> or alone. Anywhere else
+  the query is refused (<code>history_marker_misplaced</code>,
+  <code>history_marker_argument</code>). If MySQL evaluates the marker (a query not
+  sent to DuckDB), it fails with "a history view (or duckdb_history()) can
+  be read only in DuckDB": a history view never returns live rows only.</li>
+<li>The history's rows repeat a primary key (a purged row and a later row
+  with its key): a column shown because it depends on the grouped key is
+  refused (<code>history_key_not_unique</code>), and a statement that reads a history
+  view runs without semi-joins, so a subquery on the key never repeats
+  outer rows.</li>
 <li><code>SELECT *</code> is expanded when the view is created: after <code>ALTER TABLE ...
   ADD COLUMN</code> the view keeps its columns until we call
   <code>duckdb_history_view</code> again, which replaces it. A <code>RENAME</code> or <code>DROP</code> of

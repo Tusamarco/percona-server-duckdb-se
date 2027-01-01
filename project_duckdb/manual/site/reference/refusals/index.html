@@ -2852,13 +2852,23 @@ translator does not handle; they are rare, and a report of the query helps.</p>
 </tr>
 <tr>
 <td><code>history_marker_misplaced</code></td>
-<td><code>duckdb_history()</code> outside a <code>WHERE</code> or <code>ON</code> condition joined with <code>AND</code> (select list, <code>OR</code>, <code>NOT</code>, ...).</td>
-<td>Write it as <code>duckdb_history(t.pk) = 1</code>, a conjunct of <code>WHERE</code> or <code>ON</code>.</td>
+<td><code>duckdb_history()</code> outside a <code>WHERE</code> or <code>ON</code> condition joined with <code>AND</code> (select list, <code>OR</code>, <code>NOT</code>, ...), or a marker of the statement not found as such a condition.</td>
+<td>Use a history view, or write it as <code>duckdb_history(t.col) = 1</code>, a conjunct of <code>WHERE</code> or <code>ON</code>.</td>
 </tr>
 <tr>
 <td><code>history_marker_argument</code></td>
-<td>The argument of <code>duckdb_history()</code> is not a column of a base table (an expression, a derived table's column).</td>
-<td>Pass a column of the history table.</td>
+<td>A marker written in the query without a column, or whose argument is not a column of a base table (an expression, a derived table's column).</td>
+<td>Use a history view, or pass a column of the history table.</td>
+</tr>
+<tr>
+<td><code>history_marker_ambiguous</code></td>
+<td>A marker written in the query whose column an equality links to another table: MySQL may have moved it to the other table's column.</td>
+<td>Use a <a href="../../using/history/#history-views">history view</a>: its table reads the history whatever the equalities.</td>
+</tr>
+<tr>
+<td><code>history_view_shape:&lt;db&gt;.&lt;view&gt;</code></td>
+<td>A view that calls <code>duckdb_history()</code> reads more than one table.</td>
+<td>Create the view with <code>duckdb_history_view</code> (one table); join it with other tables in the query.</td>
 </tr>
 <tr>
 <td><code>history_marker_not_history:&lt;db&gt;.&lt;table&gt;</code></td>
@@ -3290,6 +3300,10 @@ answers the query.</p>
 <tr>
 <td><code>ungrouped_column:&lt;column&gt;</code></td>
 <td>A column shown or sorted without an aggregate and not in GROUP BY (or beside aggregates in a query without GROUP BY), without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows the value of a row its plan chooses), under <a href="../variables/#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a> <code>= REFUSE</code> (the default); with <code>ANY_VALUE</code>, a <code>_ci</code> or PAD SPACE string of a derived table (<code>(no key to choose the row)</code>).</td>
+</tr>
+<tr>
+<td><code>history_key_not_unique:&lt;column&gt;</code></td>
+<td>A column neither grouped nor aggregated that MySQL accepts as dependent on the grouped primary key (<code>ONLY_FULL_GROUP_BY</code>), in a history table read with its archived rows (<code>FULL</code> scope, a <a href="../../using/history/#history-views">history view</a>): there the key is not unique (a purged row and a later row with its key), so the group may hold different values.</td>
 </tr>
 <tr>
 <td><code>group_concat_charset</code>, <code>group_concat_arguments</code>, <code>group_concat_distinct_argument</code></td>

@@ -252,6 +252,11 @@ class Generator {
     // (DWL#9, 2026-12-11).
     std::set<std::string> indexes;
     std::vector<const Field *> pk_fields;  // base tables
+    // Reads archived rows (FULL scope, a history view, a history request):
+    // the primary key is not unique there (a purged row and a new one with
+    // its key), so pk and pk_parts add __archived_at and pk_fields is empty
+    // (no "grouped by the key, one row per group").
+    bool history{false};
   };
   // What is being printed in one query block.
   struct Block {
@@ -324,6 +329,9 @@ class Generator {
   // the table instances they give their archived rows.
   std::set<const Item *> m_history_conds;
   std::set<const TABLE *> m_history_tables;
+  // The marker conditions found (condition, marker call), before the
+  // instances are decided (find_history_markers()).
+  std::vector<std::pair<Item *, Item *>> m_history_found;
   bool find_history_markers(LEX *lex);
   bool history_conjuncts(Item *cond);
   bool history_nest(const mem_root_deque<Table_ref *> &nest);

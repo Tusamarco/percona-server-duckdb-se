@@ -21,11 +21,11 @@
   table, as a view whose WHERE calls the marker function:
 
     CREATE VIEW shop.orders_history AS SELECT * FROM shop.orders
-      WHERE duckdb_history(orders.id) = 1 WITH CHECK OPTION;
+      WHERE duckdb_history() = 1 WITH CHECK OPTION;
 
-  The offload translator finds the marker, gives that table instance its
-  archived rows (the other instances keep the session's scope) and drops
-  the condition. MySQL never runs it successfully: run by MySQL (the query
+  The offload translator gives the view's one table instance its archived
+  rows (the other instances keep the session's scope) and drops the
+  condition. In a query the marker names its table: duckdb_history(t.col). MySQL never runs it successfully: run by MySQL (the query
   was not offloaded, a write through the view) the function fails, and
   without the plugin the view fails to resolve. So a history view never
   answers with live rows only.
@@ -35,6 +35,8 @@
   history is readable through it only while the definer has
   DUCKDB_HISTORY_READER.
 */
+
+#include <cstddef>
 
 #include "mysql/components/services/registry.h"
 
@@ -47,6 +49,10 @@ extern const char kHistoryMarker[];
 
 /** Whether item is a call of the marker function. */
 bool is_history_marker(const Item *item);
+
+/** How many times a text (a view's definition, a statement) calls the
+    marker: "duckdb_history(" in any letter case. */
+size_t count_history_markers(const char *text, size_t length);
 
 bool register_history_view_functions(SERVICE_TYPE(registry) * reg);
 void unregister_history_view_functions(SERVICE_TYPE(registry) * reg);

@@ -178,6 +178,17 @@ engine, sends it to DuckDB whatever its cost, or stops it with an error:
 - with `duckdb_enable = OFF`;
 - when the copy is stale.
 
+With the archived rows a primary key is no longer unique: a purged row
+and a row inserted later with its key are both there. A query that shows
+a column neither grouped nor aggregated because it depends on the grouped
+key (`SELECT id, status FROM orders GROUP BY id`, accepted by MySQL under
+`ONLY_FULL_GROUP_BY`) has no single answer there, and is refused with
+[`history_key_not_unique`](../reference/refusals.md#aggregates-grouping-and-windows);
+group by the column too, or aggregate it. For the same reason a statement
+that reads archived rows runs without semi-joins: MySQL would turn `WHERE
+x IN (SELECT id FROM orders)` into a plain join on the key, which repeats
+rows when the key is there twice; the subquery stays a subquery.
+
 `FULL` cannot be set while the guard is disabled. How the guard works is
 described in [FULL scope guard](../architecture/guard.md).
 
@@ -209,12 +220,12 @@ creates, in the table's database (or the one named in the second argument,
 
 ```sql
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW shop.orders_history AS
-  SELECT * FROM shop.orders WHERE duckdb_history(orders.id) = 1
+  SELECT * FROM shop.orders WHERE duckdb_history() = 1
   WITH CHECK OPTION;
 ```
 
-`duckdb_history()` is a marker: DuckDB reads every row of `orders` for
-that table reference, live and archived, and drops the condition. The
+`duckdb_history()` is a marker: DuckDB reads every row of the view's table
+for that table reference, live and archived, and drops the condition. The
 other references to `orders` in the query keep the scope of the session:
 
 ```sql
@@ -236,13 +247,29 @@ Rules:
   = OFF`, `duckdb_enable = OFF`, a stale copy, and for a statement that
   writes through the view (`INSERT`, `REPLACE`, `UPDATE`, `DELETE`) or
   reads it in a write (`INSERT ... SELECT`). Rows change through the table.
+- A view that calls the marker reads exactly one table, a history table
+  (what `duckdb_history_view` creates); otherwise the query is refused
+  (`history_view_shape`, `history_marker_not_history`). In a view the
+  marker has no argument: the view's table is the one that reads the
+  history, whatever the optimizer does with the query's equalities.
+- In a query, without a view, the marker names its table with a column:
+  `WHERE duckdb_history(o.id) = 1`. MySQL may replace a column in a
+  condition by an equal one (`JOIN ... ON l.id = o.id`) or by a constant
+  (`WHERE o.id = 5`), so the marker's column must not be linked by an
+  equality to another table (refused `history_marker_ambiguous`), and
+  with a constant the query fails with the marker's error. A history view
+  has neither limit.
 - The marker is accepted only as a condition of `WHERE` or of a join's
-  `ON`, combined with `AND`, as `duckdb_history(t.pk) = 1`, `<> 0` or
-  alone; its argument is a column of a history table. Anywhere else the
-  query is refused (`history_marker_misplaced`, `history_marker_argument`,
-  `history_marker_not_history`). If MySQL evaluates the marker (a query
-  not sent to DuckDB), it fails with "a history view (or duckdb_history())
-  can be read only in DuckDB": a history view never returns live rows only.
+  `ON`, combined with `AND`, as `... = 1`, `<> 0` or alone. Anywhere else
+  the query is refused (`history_marker_misplaced`,
+  `history_marker_argument`). If MySQL evaluates the marker (a query not
+  sent to DuckDB), it fails with "a history view (or duckdb_history()) can
+  be read only in DuckDB": a history view never returns live rows only.
+- The history's rows repeat a primary key (a purged row and a later row
+  with its key): a column shown because it depends on the grouped key is
+  refused (`history_key_not_unique`), and a statement that reads a history
+  view runs without semi-joins, so a subquery on the key never repeats
+  outer rows.
 - `SELECT *` is expanded when the view is created: after `ALTER TABLE ...
   ADD COLUMN` the view keeps its columns until we call
   `duckdb_history_view` again, which replaces it. A `RENAME` or `DROP` of

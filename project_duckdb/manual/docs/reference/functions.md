@@ -426,10 +426,10 @@ database), named `view` (`'db.v'` or `'v'` in the table's database):
 
 ```sql
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW db.v AS
-  SELECT * FROM db.t WHERE duckdb_history(t.pk) = 1 WITH CHECK OPTION
+  SELECT * FROM db.t WHERE duckdb_history() = 1 WITH CHECK OPTION
 ```
 
-where `pk` is the first column of the primary key. Reading the view
+Reading the view
 returns the live and the archived rows of `t`, under LIVE scope and next to
 the table itself in one query. How it works and its rules: [History
 views](../using/history.md#history-views).
@@ -450,13 +450,15 @@ views](../using/history.md#history-views).
 ## duckdb_history
 
 ```sql
-duckdb_history(column)
+duckdb_history()          -- in a history view
+duckdb_history(column)    -- in a query: a column of the history table
 ```
 
-The marker of a history view, written as a condition `duckdb_history(t.pk)
-= 1` on a column of a history table. The offload translator reads the
-table reference without the archived filter and drops the condition; the
-guard sends the query to DuckDB. MySQL never evaluates it for a valid
+The marker of a history view, written as a condition `duckdb_history() =
+1`. The offload translator reads the view's table reference without the
+archived filter and drops the condition; the guard sends the query to
+DuckDB. Written in a query, its column names the table reference (refused
+when an equality links the column to another table). MySQL never evaluates it for a valid
 query: when it does (the query was not sent to DuckDB), it fails with
 `a history view (or duckdb_history()) can be read only in DuckDB, with a
 SELECT ...`, so the query never returns live rows in place of the history.

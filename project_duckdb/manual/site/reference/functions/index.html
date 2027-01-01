@@ -3375,9 +3375,9 @@ the error gives the call that resumes. <code>KILL</code> is acted on between chu
 <p>Creates a history view of <code>table</code> (<code>'db.t'</code> or <code>'t'</code> in the current
 database), named <code>view</code> (<code>'db.v'</code> or <code>'v'</code> in the table's database):</p>
 <div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">OR</span><span class="w"> </span><span class="k">REPLACE</span><span class="w"> </span><span class="k">SQL</span><span class="w"> </span><span class="k">SECURITY</span><span class="w"> </span><span class="k">DEFINER</span><span class="w"> </span><span class="k">VIEW</span><span class="w"> </span><span class="n">db</span><span class="p">.</span><span class="n">v</span><span class="w"> </span><span class="k">AS</span>
-<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">db</span><span class="p">.</span><span class="n">t</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">(</span><span class="n">t</span><span class="p">.</span><span class="n">pk</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="k">OPTION</span>
+<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">db</span><span class="p">.</span><span class="n">t</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="k">OPTION</span>
 </code></pre></div>
-<p>where <code>pk</code> is the first column of the primary key. Reading the view
+<p>Reading the view
 returns the live and the archived rows of <code>t</code>, under LIVE scope and next to
 the table itself in one query. How it works and its rules: <a href="../../using/history/#history-views">History
 views</a>.</p>
@@ -3396,12 +3396,14 @@ views</a>.</p>
   <code>not accepted inside a transaction</code>; the server's <code>CREATE VIEW</code> errors.</li>
 </ul>
 <h2 id="duckdb_history">duckdb_history<a class="headerlink" href="#duckdb_history" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><span class="n">duckdb_history</span><span class="p">(</span><span class="k">column</span><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_history</span><span class="p">()</span><span class="w">          </span><span class="c1">-- in a history view</span>
+<span class="n">duckdb_history</span><span class="p">(</span><span class="k">column</span><span class="p">)</span><span class="w">    </span><span class="c1">-- in a query: a column of the history table</span>
 </code></pre></div>
-<p>The marker of a history view, written as a condition <code>duckdb_history(t.pk)
-= 1</code> on a column of a history table. The offload translator reads the
-table reference without the archived filter and drops the condition; the
-guard sends the query to DuckDB. MySQL never evaluates it for a valid
+<p>The marker of a history view, written as a condition <code>duckdb_history() =
+1</code>. The offload translator reads the view's table reference without the
+archived filter and drops the condition; the guard sends the query to
+DuckDB. Written in a query, its column names the table reference (refused
+when an equality links the column to another table). MySQL never evaluates it for a valid
 query: when it does (the query was not sent to DuckDB), it fails with
 <code>a history view (or duckdb_history()) can be read only in DuckDB, with a
 SELECT ...</code>, so the query never returns live rows in place of the history.

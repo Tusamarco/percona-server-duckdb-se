@@ -1,0 +1,111 @@
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE h (id INT PRIMARY KEY, grp INT, note VARCHAR(20)
+COLLATE utf8mb4_0900_ai_ci) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 1, 'first'), (2, 1, 'two'), (3, 2, 'three');
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+# a new row with the purged key
+INSERT INTO h VALUES (1, 2, 'again');
+SELECT duckdb_history_view('h', 'h_history') AS result;
+result
+view test.h_history: the full history of test.h (definer root@localhost)
+# 1. LIVE: the key is unique, the dependent column is offloaded
+SELECT id, note FROM h GROUP BY id ORDER BY id;
+id	note
+1	again
+2	two
+3	three
+# 2. With archived rows id 1 has two rows: no single note per group
+SELECT * FROM h_history ORDER BY id, note;
+id	grp	note
+1	2	again
+1	1	first
+2	1	two
+3	2	three
+SELECT id, note FROM h_history GROUP BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_key_not_unique:note
+# its weight alone (ORDER BY): refused as well
+SELECT id FROM h_history GROUP BY id ORDER BY note;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_key_not_unique:note
+SET SESSION duckdb_history_scope = FULL;
+SELECT id, note FROM h GROUP BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_key_not_unique:note
+SELECT id, grp, COUNT(*) FROM h GROUP BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_key_not_unique:grp
+SELECT VARIABLE_VALUE AS reason FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'duckdb_offload_last_refusal';
+reason
+history_key_not_unique:grp
+# aggregates, or every shown column grouped: answered
+SELECT id, MIN(note), MAX(note), COUNT(*) FROM h GROUP BY id ORDER BY id;
+id	MIN(note)	MAX(note)	COUNT(*)
+1	again	first	2
+2	two	two	1
+3	three	three	1
+SELECT id, note, COUNT(*) FROM h GROUP BY id, note ORDER BY id, note;
+id	note	COUNT(*)
+1	again	1
+1	first	1
+2	two	1
+3	three	1
+SELECT grp, GROUP_CONCAT(note ORDER BY id SEPARATOR ',') AS notes
+FROM h GROUP BY grp ORDER BY grp;
+grp	notes
+1	first,two
+2	again,three
+# a subquery on the key: MySQL would pull its table out of the
+# semi-join into a plain join (the key is unique in InnoDB), repeating
+# outer rows; the statement runs without semi-joins
+SET SESSION duckdb_history_scope = LIVE;
+SELECT id FROM h WHERE id IN (SELECT id FROM h_history) ORDER BY id;
+id
+1
+2
+3
+SELECT @@optimizer_switch LIKE '%semijoin=on%' AS semijoin_restored;
+semijoin_restored
+1
+SET SESSION duckdb_history_scope = FULL;
+CREATE TABLE k (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+INSERT INTO k VALUES (1), (2);
+ALTER TABLE k SECONDARY_LOAD;
+SELECT id FROM k WHERE id IN (SELECT id FROM h) ORDER BY id;
+id
+1
+2
+SELECT id FROM k WHERE EXISTS (SELECT 1 FROM h WHERE h.id = k.id) ORDER BY id;
+id
+1
+2
+SELECT COUNT(*) FROM h WHERE id IN (SELECT id FROM h);
+COUNT(*)
+4
+# 3. ANY_VALUE (no ONLY_FULL_GROUP_BY): one row chosen by the key and
+#    __archived_at, value and weight from the same row
+SET SESSION sql_mode = '';
+SET SESSION duckdb_offload_ungrouped_columns = ANY_VALUE;
+SELECT id, note FROM h GROUP BY id ORDER BY id;
+id	note
+1	first
+2	two
+3	three
+EXPLAIN FORMAT=TREE SELECT id, note FROM h GROUP BY id;
+EXPLAIN
+-> Table scan on h in secondary engine DUCKDB  (cost=0.8 rows=3)
+
+SHOW WARNINGS LIMIT 1;
+Level	Code	Message
+Note	3877	DuckDB SQL:
+SELECT CAST(t0."id" AS BIGINT), CAST(arg_min_null(t0."note", row(t0."id", t0."__archived_at")) AS VARCHAR) FROM lake."test"."h" AS t0 GROUP BY t0."id"
+SET SESSION duckdb_offload_ungrouped_columns = DEFAULT;
+SET SESSION sql_mode = DEFAULT;
+SET SESSION duckdb_history_scope = LIVE;
+DROP VIEW h_history;
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE h SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE h, k;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
