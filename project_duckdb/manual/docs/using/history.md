@@ -191,3 +191,70 @@ SHOW GLOBAL STATUS LIKE 'duckdb_guard%';   -- forced, rejected
 the statements sent to DuckDB only, and
 [`duckdb_guard_rejected`](../reference/status.md#duckdb_guard_rejected) the
 statements stopped with an error.
+
+## A name for the full history: history views {#history-views}
+
+`FULL` changes what the table's own name means for a whole query. To read
+the live rows and the full history in the same query, or to give readers a
+separate name such as `orders_history`, we create a history view:
+
+```sql
+GRANT DUCKDB_HISTORY_READER ON *.* TO 'dba'@'localhost';   -- the view's definer
+SELECT duckdb_history_view('shop.orders', 'orders_history');
+```
+
+[`duckdb_history_view`](../reference/functions.md#duckdb_history_view)
+creates, in the table's database (or the one named in the second argument,
+`'db.view'`), the view
+
+```sql
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW shop.orders_history AS
+  SELECT * FROM shop.orders WHERE duckdb_history(orders.id) = 1
+  WITH CHECK OPTION;
+```
+
+`duckdb_history()` is a marker: DuckDB reads every row of `orders` for
+that table reference, live and archived, and drops the condition. The
+other references to `orders` in the query keep the scope of the session:
+
+```sql
+SELECT h.id, h.status, o.id IS NOT NULL AS still_live
+  FROM orders_history h LEFT JOIN orders o ON o.id = h.id;
+SELECT COUNT(*) FROM orders_history WHERE id NOT IN (SELECT id FROM orders);
+```
+
+Rules:
+
+- The view's definer needs `DUCKDB_HISTORY_READER`, as under `FULL`; the
+  users who read a `SQL SECURITY DEFINER` view need only `SELECT` on it.
+  `duckdb_history_view` makes the caller the definer, and refuses a caller
+  without the privilege. For `SQL SECURITY INVOKER`, and for the marker
+  written in a query, the reader needs it. Without it the query is refused
+  with [`history_view_without_privilege`](../reference/refusals.md#session-statement-and-freshness).
+- A history view runs only in DuckDB, as a `SELECT`. The guard sends every
+  query that reads one to DuckDB, or stops it: with `use_secondary_engine
+  = OFF`, `duckdb_enable = OFF`, a stale copy, and for a statement that
+  writes through the view (`INSERT`, `REPLACE`, `UPDATE`, `DELETE`) or
+  reads it in a write (`INSERT ... SELECT`). Rows change through the table.
+- The marker is accepted only as a condition of `WHERE` or of a join's
+  `ON`, combined with `AND`, as `duckdb_history(t.pk) = 1`, `<> 0` or
+  alone; its argument is a column of a history table. Anywhere else the
+  query is refused (`history_marker_misplaced`, `history_marker_argument`,
+  `history_marker_not_history`). If MySQL evaluates the marker (a query
+  not sent to DuckDB), it fails with "a history view (or duckdb_history())
+  can be read only in DuckDB": a history view never returns live rows only.
+- `SELECT *` is expanded when the view is created: after `ALTER TABLE ...
+  ADD COLUMN` the view keeps its columns until we call
+  `duckdb_history_view` again, which replaces it. A `RENAME` or `DROP` of
+  the table breaks the view, as for any view.
+- `duckdb_history_view` requires the `duckdb_guard` plugin active, as
+  `FULL` does, and is refused inside a transaction.
+
+!!! warning "Replicas"
+    The `CREATE VIEW` is written to the binary log like any other. Every
+    replica that applies it needs the plugin loaded (the view names
+    `duckdb_history`; without it replication stops with error 1305), and
+    the view's definer needs `DUCKDB_HISTORY_READER` there too. When the
+    source has no plugin (a DuckDB replica of a plain source), we create
+    the view on each replica with `SET sql_log_bin = 0`:
+    `duckdb_history_view` follows the session's `sql_log_bin`.

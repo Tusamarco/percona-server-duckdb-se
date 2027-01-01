@@ -1300,6 +1300,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#history-views" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A name for the full history: history views
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2513,6 +2524,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#history-views" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A name for the full history: history views
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2708,6 +2730,64 @@ described in <a href="../../architecture/guard/">FULL scope guard</a>.</p>
 the statements sent to DuckDB only, and
 <a href="../../reference/status/#duckdb_guard_rejected"><code>duckdb_guard_rejected</code></a> the
 statements stopped with an error.</p>
+<h2 id="history-views">A name for the full history: history views<a class="headerlink" href="#history-views" title="Permanent link">&para;</a></h2>
+<p><code>FULL</code> changes what the table's own name means for a whole query. To read
+the live rows and the full history in the same query, or to give readers a
+separate name such as <code>orders_history</code>, we create a history view:</p>
+<div class="highlight"><pre><span></span><code><span class="k">GRANT</span><span class="w"> </span><span class="n">DUCKDB_HISTORY_READER</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="o">*</span><span class="p">.</span><span class="o">*</span><span class="w"> </span><span class="k">TO</span><span class="w"> </span><span class="s1">'dba'</span><span class="o">@</span><span class="s1">'localhost'</span><span class="p">;</span><span class="w">   </span><span class="c1">-- the view's definer</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_view</span><span class="p">(</span><span class="s1">'shop.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'orders_history'</span><span class="p">);</span>
+</code></pre></div>
+<p><a href="../../reference/functions/#duckdb_history_view"><code>duckdb_history_view</code></a>
+creates, in the table's database (or the one named in the second argument,
+<code>'db.view'</code>), the view</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">OR</span><span class="w"> </span><span class="k">REPLACE</span><span class="w"> </span><span class="k">SQL</span><span class="w"> </span><span class="k">SECURITY</span><span class="w"> </span><span class="k">DEFINER</span><span class="w"> </span><span class="k">VIEW</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders_history</span><span class="w"> </span><span class="k">AS</span>
+<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">(</span><span class="n">orders</span><span class="p">.</span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">  </span><span class="k">WITH</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="k">OPTION</span><span class="p">;</span>
+</code></pre></div>
+<p><code>duckdb_history()</code> is a marker: DuckDB reads every row of <code>orders</code> for
+that table reference, live and archived, and drops the condition. The
+other references to <code>orders</code> in the query keep the scope of the session:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">status</span><span class="p">,</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="k">IS</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">still_live</span>
+<span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span><span class="w"> </span><span class="n">h</span><span class="w"> </span><span class="k">LEFT</span><span class="w"> </span><span class="k">JOIN</span><span class="w"> </span><span class="n">orders</span><span class="w"> </span><span class="n">o</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">id</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="k">SELECT</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders</span><span class="p">);</span>
+</code></pre></div>
+<p>Rules:</p>
+<ul>
+<li>The view's definer needs <code>DUCKDB_HISTORY_READER</code>, as under <code>FULL</code>; the
+  users who read a <code>SQL SECURITY DEFINER</code> view need only <code>SELECT</code> on it.
+  <code>duckdb_history_view</code> makes the caller the definer, and refuses a caller
+  without the privilege. For <code>SQL SECURITY INVOKER</code>, and for the marker
+  written in a query, the reader needs it. Without it the query is refused
+  with <a href="../../reference/refusals/#session-statement-and-freshness"><code>history_view_without_privilege</code></a>.</li>
+<li>A history view runs only in DuckDB, as a <code>SELECT</code>. The guard sends every
+  query that reads one to DuckDB, or stops it: with <code>use_secondary_engine
+  = OFF</code>, <code>duckdb_enable = OFF</code>, a stale copy, and for a statement that
+  writes through the view (<code>INSERT</code>, <code>REPLACE</code>, <code>UPDATE</code>, <code>DELETE</code>) or
+  reads it in a write (<code>INSERT ... SELECT</code>). Rows change through the table.</li>
+<li>The marker is accepted only as a condition of <code>WHERE</code> or of a join's
+  <code>ON</code>, combined with <code>AND</code>, as <code>duckdb_history(t.pk) = 1</code>, <code>&lt;&gt; 0</code> or
+  alone; its argument is a column of a history table. Anywhere else the
+  query is refused (<code>history_marker_misplaced</code>, <code>history_marker_argument</code>,
+  <code>history_marker_not_history</code>). If MySQL evaluates the marker (a query
+  not sent to DuckDB), it fails with "a history view (or duckdb_history())
+  can be read only in DuckDB": a history view never returns live rows only.</li>
+<li><code>SELECT *</code> is expanded when the view is created: after <code>ALTER TABLE ...
+  ADD COLUMN</code> the view keeps its columns until we call
+  <code>duckdb_history_view</code> again, which replaces it. A <code>RENAME</code> or <code>DROP</code> of
+  the table breaks the view, as for any view.</li>
+<li><code>duckdb_history_view</code> requires the <code>duckdb_guard</code> plugin active, as
+  <code>FULL</code> does, and is refused inside a transaction.</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">Replicas</p>
+<p>The <code>CREATE VIEW</code> is written to the binary log like any other. Every
+replica that applies it needs the plugin loaded (the view names
+<code>duckdb_history</code>; without it replication stops with error 1305), and
+the view's definer needs <code>DUCKDB_HISTORY_READER</code> there too. When the
+source has no plugin (a DuckDB replica of a plain source), we create
+the view on each replica with <code>SET sql_log_bin = 0</code>:
+<code>duckdb_history_view</code> follows the session's <code>sql_log_bin</code>.</p>
+</div>
 
 
 

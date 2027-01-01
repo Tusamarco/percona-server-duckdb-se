@@ -33,6 +33,7 @@
 #include "sql/temp_table_param.h"
 #include "storage/duckdb/duckdb_collation.h"
 #include "storage/duckdb/duckdb_history_requests.h"
+#include "storage/duckdb/duckdb_history_view.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_ident
@@ -326,6 +327,14 @@ Item *Generator::temp_table_source(const Item_field *f) {
 
 bool Generator::expr(Item *item, std::string *out) {
   item = item->real_item();
+  // A history view's marker (DWL#17 17d): its condition is TRUE here (the
+  // table instance it names has its archived rows); anywhere else it is
+  // refused.
+  if (!m_history_conds.empty() && m_history_conds.count(item) != 0) {
+    *out = "TRUE";
+    return false;
+  }
+  if (is_history_marker(item)) return refuse("history_marker_misplaced");
   if (!m_block->marker_sql.empty()) {
     const auto m = m_block->marker_sql.find(item);
     if (m != m_block->marker_sql.end()) {
@@ -739,7 +748,8 @@ bool Generator::table_ref(Table_ref *tr, std::string *out) {
     // query while the table has any; they are archived rows, so only FULL
     // scope could see them. (A history request translates without this
     // filter and adds it itself.)
-    if (state.retain_history && !m_full)
+    if (state.retain_history && !m_full &&
+        m_history_tables.count(table) == 0)
       *out = "(SELECT * FROM " + lake +
              " WHERE \"__archived_at\" IS NULL) AS " + ti.alias;
     else if (state.has_marks && !history_translating())
@@ -2174,6 +2184,92 @@ bool Generator::setop_sql(Query_term_set_op *t,
   return failed;
 }
 
+// History views (DWL#17 17d): a top-level AND term of a WHERE or of an ON
+// that is the marker, or the marker = 1 (<> 0), names with its column the
+// table instance that reads the full history. The instance must be a
+// history copy, and the view it comes from must be readable with the
+// history: its definer (the invoker for SQL SECURITY INVOKER, or for a
+// marker written in the query itself) needs DUCKDB_HISTORY_READER, as MySQL
+// checks a view's tables with the view's security context.
+bool Generator::history_conjuncts(Item *cond) {
+  if (cond == nullptr) return false;
+  Item *c = cond->real_item();
+  if (c->type() == Item::COND_ITEM &&
+      down_cast<Item_func *>(c)->functype() == Item_func::COND_AND_FUNC) {
+    for (Item &arg : *down_cast<Item_cond *>(c)->argument_list())
+      if (history_conjuncts(&arg)) return true;
+    return false;
+  }
+  Item *marker = nullptr;
+  if (is_history_marker(c)) {
+    marker = c;
+  } else if (c->type() == Item::FUNC_ITEM) {
+    auto *f = down_cast<Item_func *>(c);
+    const bool eq = f->functype() == Item_func::EQ_FUNC;
+    if ((eq || f->functype() == Item_func::NE_FUNC) &&
+        f->argument_count() == 2) {
+      Item *a = f->arguments()[0]->real_item();
+      Item *b = f->arguments()[1]->real_item();
+      auto wanted = [eq](Item *x) {
+        return x->type() == Item::INT_ITEM && x->val_int() == (eq ? 1 : 0);
+      };
+      if (is_history_marker(a) && wanted(b))
+        marker = a;
+      else if (is_history_marker(b) && wanted(a))
+        marker = b;
+    }
+  }
+  if (marker == nullptr) return false;
+  auto *m = down_cast<Item_func *>(marker);
+  Item *arg = m->argument_count() == 1 ? m->arguments()[0]->real_item()
+                                       : nullptr;
+  if (arg == nullptr || arg->type() != Item::FIELD_ITEM ||
+      down_cast<Item_field *>(arg)->field == nullptr)
+    return refuse("history_marker_argument");
+  const TABLE *table = down_cast<Item_field *>(arg)->field->table;
+  Table_ref *tr = table != nullptr ? table->pos_in_table_list : nullptr;
+  if (tr == nullptr || tr->is_derived() || table->s == nullptr)
+    return refuse("history_marker_argument");
+  const std::string db = table->s->db.str;
+  const std::string name = table->s->table_name.str;
+  TableState state;
+  if (!Registry::instance().snapshot(db, name, &state) ||
+      !state.retain_history)
+    return refuse("history_marker_not_history:" + db + "." + name);
+  Table_ref *view = tr->referencing_view;
+  Security_context *ctx = view != nullptr
+                              ? view->find_view_security_context(m_thd)
+                              : m_thd->security_context();
+  if (ctx == nullptr ||
+      !ctx->has_global_grant(STRING_WITH_LEN("DUCKDB_HISTORY_READER")).first)
+    return refuse(
+        "history_view_without_privilege:" +
+        (view != nullptr ? std::string(view->db) + "." + view->table_name
+                         : db + "." + name));
+  m_history_conds.insert(c);
+  m_history_tables.insert(table);
+  return false;
+}
+
+bool Generator::history_nest(const mem_root_deque<Table_ref *> &nest) {
+  for (Table_ref *tr : nest) {
+    if (history_conjuncts(tr->join_cond())) return true;
+    if (tr->nested_join != nullptr &&
+        history_nest(tr->nested_join->m_tables))
+      return true;
+  }
+  return false;
+}
+
+bool Generator::find_history_markers(LEX *lex) {
+  for (Query_block *qb = lex->all_query_blocks_list; qb != nullptr;
+       qb = qb->next_select_in_list()) {
+    if (history_conjuncts(qb->where_cond())) return true;
+    if (history_nest(qb->m_table_nest)) return true;
+  }
+  return false;
+}
+
 bool Generator::generate(LEX *lex, std::string *sql,
                          std::vector<Kind> *kinds) {
   if (lex->sql_command != SQLCOM_SELECT)
@@ -2193,6 +2289,8 @@ bool Generator::generate(LEX *lex, std::string *sql,
                      ->has_global_grant(STRING_WITH_LEN("DUCKDB_HISTORY_READER"))
                      .first)
     return refuse("history_scope_full_without_privilege");
+
+  if (find_history_markers(lex)) return true;
 
   Block top;
   m_block = &top;

@@ -1,0 +1,166 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#17 17d-2: a history view, a second name for the full history of a
+# table (live and archived rows), readable under LIVE scope and in the same
+# query as the table itself. duckdb_history_view() creates it:
+#   CREATE VIEW v AS SELECT * FROM t WHERE duckdb_history(t.pk) = 1
+#   WITH CHECK OPTION
+# The translator drops the archived filter for that table instance and the
+# marker condition; the guard forces DuckDB execution and stops writes.
+# The view's definer (the invoker for SQL SECURITY INVOKER) needs
+# DUCKDB_HISTORY_READER; a reader of a definer view does not.
+--source ../include/have_duckdb.inc
+
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE h (id INT PRIMARY KEY, grp INT, note VARCHAR(20))
+  SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 1, 'old-a'), (2, 2, 'old-b'), (3, 1, 'live-c'),
+  (4, 2, 'live-d');
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 10);
+ALTER TABLE t SECONDARY_LOAD;
+--echo # ids 1 and 2 are purged: archived in DuckDB
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (1, 2);
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+
+--echo #
+--echo # 1. duckdb_history_view creates the view
+--echo #
+SELECT duckdb_history_view('h', 'h_history') AS result;
+SHOW CREATE VIEW h_history;
+SELECT * FROM h_history ORDER BY id;
+SELECT * FROM h ORDER BY id;
+--echo # live and history in one query (LIVE scope)
+SELECT hh.id, hh.note, l.id IS NOT NULL AS live
+  FROM h_history hh LEFT JOIN h l ON l.id = hh.id ORDER BY hh.id;
+SELECT grp, COUNT(*) AS all_rows FROM h_history GROUP BY grp ORDER BY grp;
+SELECT COUNT(*) AS archived FROM h_history
+  WHERE id NOT IN (SELECT id FROM h);
+SELECT (SELECT COUNT(*) FROM h_history) AS all_rows,
+       (SELECT COUNT(*) FROM h) AS live_rows;
+--echo # the live instance keeps its archived filter, the history one has none
+--disable_warnings
+EXPLAIN FORMAT=TREE SELECT l.id, hh.id FROM h_history hh LEFT JOIN h l
+  ON l.id = hh.id;
+SHOW WARNINGS LIMIT 1;
+--enable_warnings
+--echo # the marker written in a query (the invoker needs the privilege)
+SELECT id FROM h WHERE duckdb_history(h.id) = 1 ORDER BY id;
+SELECT id FROM h WHERE duckdb_history(h.id) <> 0 AND grp = 1 ORDER BY id;
+--echo # FULL scope and a prepared statement
+SET SESSION duckdb_history_scope = FULL;
+SELECT COUNT(*) FROM h_history;
+SELECT COUNT(*) FROM h;
+SET SESSION duckdb_history_scope = LIVE;
+PREPARE s FROM 'SELECT COUNT(*) FROM h_history';
+EXECUTE s;
+EXECUTE s;
+DEALLOCATE PREPARE s;
+
+--echo #
+--echo # 2. Privileges
+--echo #
+CREATE USER reader@localhost;
+GRANT SELECT, CREATE VIEW, SHOW VIEW, INSERT, UPDATE, DELETE, DROP
+  ON test.* TO reader@localhost;
+--connect (rd, localhost, reader,,test)
+--echo # a definer view: the definer's privilege counts
+SELECT id FROM h_history ORDER BY id;
+--echo # the user's own view, the marker in a query, the helper: refused
+CREATE VIEW own_history AS SELECT * FROM h WHERE duckdb_history(h.id) = 1;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id FROM own_history;
+CREATE SQL SECURITY INVOKER VIEW inv_history AS
+  SELECT * FROM h WHERE duckdb_history(h.id) = 1;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id FROM inv_history;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id FROM h WHERE duckdb_history(h.id) = 1;
+--error ER_UDF_ERROR
+SELECT duckdb_history_view('h', 'mine');
+--connection default
+--disconnect rd
+--echo # an invoker view works for an invoker with the privilege
+SELECT id FROM inv_history ORDER BY id;
+DROP VIEW own_history, inv_history;
+DROP USER reader@localhost;
+
+--echo #
+--echo # 3. Refusals
+--echo #
+--echo # the marker anywhere but a WHERE / ON conjunct
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT duckdb_history(id) FROM h;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id FROM h WHERE duckdb_history(id) = 1 OR id = 3;
+--echo # its argument must be a column of the table
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id FROM h WHERE duckdb_history(id + 0) = 1;
+--echo # a table without history: the guard does not force DuckDB, the
+--echo # query runs in MySQL and the marker fails there (never a silent answer)
+--error ER_UDF_ERROR
+SELECT id FROM t WHERE duckdb_history(t.id) = 1;
+--echo # DuckDB execution is required
+SET SESSION use_secondary_engine = OFF;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT * FROM h_history;
+SET SESSION use_secondary_engine = ON;
+--echo # writes through the view, or reading it in a write: refused
+--error ER_SECONDARY_ENGINE_PLUGIN
+INSERT INTO h_history VALUES (9, 9, 'x');
+--error ER_SECONDARY_ENGINE_PLUGIN
+REPLACE INTO h_history VALUES (3, 9, 'x');
+--error ER_SECONDARY_ENGINE_PLUGIN
+INSERT INTO h_history SELECT 9, 9, 'x';
+--error ER_SECONDARY_ENGINE_PLUGIN
+UPDATE h_history SET note = 'x' WHERE id = 1;
+--error ER_SECONDARY_ENGINE_PLUGIN
+DELETE FROM h_history WHERE id = 1;
+--error ER_SECONDARY_ENGINE_PLUGIN
+INSERT INTO t SELECT id + 100, grp FROM h_history;
+SELECT * FROM h ORDER BY id;
+SELECT * FROM t ORDER BY id;
+--echo # the helper: no copy with history, or inside a transaction
+--error ER_UDF_ERROR
+SELECT duckdb_history_view('t', 't_history');
+--error ER_UDF_ERROR
+SELECT duckdb_history_view('nosuch', 'n_history');
+BEGIN;
+--error ER_UDF_ERROR
+SELECT duckdb_history_view('h', 'h2');
+ROLLBACK;
+
+--echo #
+--echo # 4. DDL on the table: the view keeps its columns; the helper again
+--echo #    adds the new one
+--echo #
+ALTER TABLE h ADD COLUMN extra INT;
+--source ../include/wait_applier.inc
+SELECT * FROM h_history ORDER BY id;
+SELECT duckdb_history_view('h', 'h_history') AS result;
+SELECT * FROM h_history ORDER BY id;
+
+DROP VIEW h_history;
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE h SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE h, t;
+--source ../include/wait_applier.inc
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

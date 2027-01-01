@@ -13,7 +13,7 @@ registered, the plugin does not load.
 
 | Privilege | Needed for |
 |---|---|
-| [`DUCKDB_HISTORY_READER`](#duckdb_history_reader) | `duckdb_history_scope = FULL`: queries that see the archived rows of history tables. |
+| [`DUCKDB_HISTORY_READER`](#duckdb_history_reader) | `duckdb_history_scope = FULL`: queries that see the archived rows of history tables; the definer of a history view. |
 | [`DUCKDB_HISTORY_ADMIN`](#duckdb_history_admin) | The history maintenance functions `duckdb_history_count`, `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_undo`, `duckdb_history_undo_purge`, `duckdb_history_redact`, `duckdb_history_restore`, `duckdb_history_import`. |
 
 ### DUCKDB_HISTORY_READER
@@ -40,6 +40,13 @@ SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ ...;   -- per query
 - `FULL` also requires the `duckdb_guard` plugin active: otherwise `SET`
   fails with "duckdb_history_scope=FULL requires the duckdb_guard plugin,
   which is not active".
+
+- A [history view](../using/history.md#history-views) needs it for its
+  definer (`SQL SECURITY DEFINER`, what `duckdb_history_view` creates):
+  its readers need only `SELECT` on the view. For `SQL SECURITY INVOKER`,
+  and for `duckdb_history()` written in a query, the reader needs it.
+  Otherwise the query is refused with `history_view_without_privilege`.
+  `duckdb_history_view` requires it of its caller.
 
 See [History, purge and scope](../using/history.md).
 

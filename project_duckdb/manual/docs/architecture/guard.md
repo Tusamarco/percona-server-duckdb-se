@@ -105,6 +105,17 @@ On each READ, UPDATE or DELETE event, `on_table_access()` in
 
 A plain INSERT reads nothing and is not checked for scope.
 
+History views (DWL#17 17d) get the same treatment under `LIVE`. When a
+statement reads a history table through a view whose definition names
+`duckdb_history(` (or names the marker in its own text), step 3 does not
+skip it: checks 4 to 10 apply as under `FULL`, with messages that name the
+view ("the history view db.v ..."). On an INSERT event, an INSERT or
+REPLACE whose target is a history view is stopped too: MySQL would evaluate
+the view's `WITH CHECK OPTION`, and a history view is read-only. The guard
+only forces DuckDB execution; the offload translator decides which table
+reference loses the archived filter, and checks the marker's place and the
+definer's privilege. See [History views](../using/history.md#history-views).
+
 Each stop raises error 3877 with a message that names the table and the
 reason, for example
 `duckdb_history_scope=FULL requires DuckDB execution, but use_secondary_engine=OFF (db.orders is a history table)`,

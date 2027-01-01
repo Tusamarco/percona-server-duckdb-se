@@ -320,6 +320,13 @@ class Generator {
   bool grouped_expression(Item *item, std::string *out);
   std::string *m_reason;
   bool m_full{false};
+  // History views (DWL#17 17d): the marker conditions (printed as TRUE) and
+  // the table instances they give their archived rows.
+  std::set<const Item *> m_history_conds;
+  std::set<const TABLE *> m_history_tables;
+  bool find_history_markers(LEX *lex);
+  bool history_conjuncts(Item *cond);
+  bool history_nest(const mem_root_deque<Table_ref *> &nest);
   std::map<const TABLE *, TableInfo> m_info;
   int m_next_alias{0};
   Block *m_block{nullptr};

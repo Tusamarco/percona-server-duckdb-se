@@ -45,6 +45,7 @@
 #include "string_with_len.h"   // STRING_WITH_LEN
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_binlog_disk.h"
+#include "storage/duckdb/duckdb_history_view.h"
 #include "storage/duckdb/duckdb_backup.h"
 #include "storage/duckdb/duckdb_files.h"
 #include "storage/duckdb/duckdb_check.h"
@@ -1820,6 +1821,7 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
     unregister_maintenance_functions(reg_srv);
     unregister_backup_functions(reg_srv);
     unregister_files_functions(reg_srv);
+    unregister_history_view_functions(reg_srv);
     release_udf_metadata();
     release_privilege();
     unregister_offload_observer(plugin_handle);
@@ -1911,6 +1913,13 @@ int duckdb_init_impl(MYSQL_PLUGIN p) {
         "cannot register the function duckdb_export. Plugin not loaded.");
     return fail();
   }
+  // History views (DWL#17 17d).
+  if (register_history_view_functions(reg_srv)) {
+    DUCKDB_LOG_ERROR(
+        "cannot register the functions duckdb_history and "
+        "duckdb_history_view. Plugin not loaded.");
+    return fail();
+  }
   if (srv_encryption) {
     DUCKDB_LOG_ERROR(
         "duckdb_encryption=ON is not supported in this version. Plugin not "
@@ -1968,6 +1977,7 @@ int duckdb_deinit_impl(MYSQL_PLUGIN) {
   unregister_maintenance_functions(reg_srv);
   unregister_backup_functions(reg_srv);
   unregister_files_functions(reg_srv);
+  unregister_history_view_functions(reg_srv);
   release_udf_metadata();
   release_privilege();
   deinit_container_aware();
@@ -1990,6 +2000,7 @@ void cleanup_failed_init() {
     unregister_maintenance_functions(reg_srv);
     unregister_backup_functions(reg_srv);
     unregister_files_functions(reg_srv);
+    unregister_history_view_functions(reg_srv);
   }
   release_udf_metadata();
   release_privilege();

@@ -2673,6 +2673,16 @@ INSERT for the target and READ for the others.</p>
     increments <a href="../../reference/status/#duckdb_guard_forced"><code>duckdb_guard_forced</code></a>.</li>
 </ol>
 <p>A plain INSERT reads nothing and is not checked for scope.</p>
+<p>History views (DWL#17 17d) get the same treatment under <code>LIVE</code>. When a
+statement reads a history table through a view whose definition names
+<code>duckdb_history(</code> (or names the marker in its own text), step 3 does not
+skip it: checks 4 to 10 apply as under <code>FULL</code>, with messages that name the
+view ("the history view db.v ..."). On an INSERT event, an INSERT or
+REPLACE whose target is a history view is stopped too: MySQL would evaluate
+the view's <code>WITH CHECK OPTION</code>, and a history view is read-only. The guard
+only forces DuckDB execution; the offload translator decides which table
+reference loses the archived filter, and checks the marker's place and the
+definer's privilege. See <a href="../../using/history/#history-views">History views</a>.</p>
 <p>Each stop raises error 3877 with a message that names the table and the
 reason, for example
 <code>duckdb_history_scope=FULL requires DuckDB execution, but use_secondary_engine=OFF (db.orders is a history table)</code>,

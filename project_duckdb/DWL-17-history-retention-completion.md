@@ -64,7 +64,8 @@ back), and we say so in the error log and a status counter.
   expression: HASH and KEY need MySQL's hashing, and the partition's
   definition is gone after the DDL. The rows are found by comparison
   (17a below).
-- History name: to investigate (data dictionary limits), step 17d.
+- History name: a history view with a marker function (17d, 17d-2 done
+  2027-01-01).
 
 ## Low Level Design
 
@@ -75,7 +76,7 @@ Design note for Marco's review (2026-12-31). Steps:
 | 17a | Tagged row-removing DDL archives the rows it removes (done 2026-12-31) | code, MTR |
 | 17b | Durability of history copies enforced, not only checked at load (done 2026-12-31) | code, MTR |
 | 17c | Erasure procedure with DWL#8, request log redaction (done 2027-01-01) | code, docs, MTR |
-| 17d | Separate history name: investigation, then a design or a recorded decision not to | design note |
+| 17d | Separate history name: investigation (note 2027-01-01; Marco chose option C). 17d-2 history views done 2027-01-01; 17d-3 `archived_at` column next | design note, code, docs, MTR |
 | 17e | Point-in-time reads and every row change (requirement 5) | design note, measurement |
 
 Requirement 4 (automatic retention, archived rows removed after N days)
@@ -243,14 +244,122 @@ redaction refused while undoable and for a local request in replicated
 mode; local redaction; the lake files hold each value before the
 compaction and none after it, the log and the InnoDB table redacted).
 
-### 17d, 17e
+### 17d: a separate history name (design note, 2027-01-01)
 
-Design notes when we reach them.
+Today the full history is reached by the table's own name under
+`duckdb_history_scope = FULL` (session, or a `SET_VAR` hint). What a
+separate name such as `orders_history` would add:
+
+1. Live rows and history in one query (`orders` live joined with
+   `orders_history`): impossible today, the scope holds for the whole
+   statement.
+2. Per-object grants (`GRANT SELECT ON shop.orders_history`) instead of
+   the global `DUCKDB_HISTORY_READER`.
+3. Tools that cannot send `SET` or hints (BI tools, reporting users) read
+   the history by name.
+4. `__archived_at` visible as a column (an open question of the design
+   doc).
+
+Options, with what the spike on a throwaway server measured (2027-01-01,
+debug build, `udf_example.so` standing in for a plugin function):
+
+| Option | What it is | Verdict |
+|---|---|---|
+| A. A view with a hint | `CREATE VIEW orders_history AS SELECT /*+ SET_VAR(duckdb_history_scope = FULL) */ ...` | **Does not work.** MySQL drops the hint from the stored view without a warning; the view returns live rows. |
+| B. An alias table | An empty InnoDB table `orders_history` with the same columns (plus `__archived_at`), with a secondary engine attribute naming `orders`; the offload maps the name to the copy, the guard forces DuckDB | **Unsafe.** Whenever the guard is not there (not loaded, started without it) a query reads the empty InnoDB table: a silently empty answer. Its columns must also be changed by hand after every DDL on `orders`. |
+| C. A view with a marker function | `CREATE VIEW orders_history AS SELECT ... FROM orders WHERE duckdb_history(orders.id) WITH CHECK OPTION`; `duckdb_history()` is a plugin function that marks this table instance as full history | **Recommended.** Safe in every failure case measured, see below. |
+| D. Nothing | FULL scope stays the only way | Keeps items 1-4 out. |
+
+Option C, what the spike showed:
+
+- The view is merged into the query (EXPLAIN: a table scan of `orders`),
+  and the offload translator sees the function (today it refuses it:
+  `unsupported_function:myfunc_int`).
+- On InnoDB the condition is kept and evaluated (`Filter: (myfunc_int(o.id)
+  = 0)`), so our function raises an error there: a query the optimizer
+  leaves in InnoDB, or a fallback, fails instead of returning live rows.
+  The condition must not be foldable: `IS NOT NULL` on a function declared
+  never-NULL was removed by the optimizer (with it a fallback would
+  silently return live rows). We declare the function nullable and compare
+  it, or use it bare.
+- Without the plugin: `CREATE VIEW` naming a missing function fails (1305),
+  and once the function is gone, querying the view fails (1584). No silent
+  answer.
+- Writes: the view is updatable. Without `WITH CHECK OPTION` an `INSERT`
+  through it added a live row to the base table; with it the insert is
+  checked against the condition (refused). `UPDATE` / `DELETE` through the
+  view evaluate the condition in InnoDB: refused by our function's error.
+  The guard refuses them first, with a clear message.
+
+Design sketch (option C):
+
+- `duckdb_history(<column of the table>)`: a plugin function. In DuckDB it
+  is never run: the translator finds it as a top-level `AND` term of the
+  `WHERE` (or of the `ON` of that table), marks the table instance of the
+  column as full history (no `__archived_at IS NULL` filter for it, the
+  other instances keep the session scope) and drops the term. Anywhere
+  else it is refused. Run by MySQL, it raises "shop.orders_history can be
+  read only in DuckDB".
+- `duckdb_archived_at(<column>)`: in the view's select list, `CAST(... AS
+  DATETIME(6)) AS archived_at`, translated to the instance's
+  `__archived_at` (a loadable function cannot return a DATETIME itself).
+- The guard marks a statement that reads such a view secondary-only, as
+  under FULL; the FULL rules hold (refused in a transaction that wrote to
+  a history table, with the plugin off, with the copy stale).
+- Privileges, as MySQL checks views: the history is readable through the
+  view only if the view's definer has `DUCKDB_HISTORY_READER` (for `SQL
+  SECURITY INVOKER` views, the invoker). Otherwise a user with `SELECT` on
+  `orders` and `CREATE VIEW` could write their own history view without the
+  privilege. The merged table keeps its view (`Table_ref::referencing_view`,
+  with `definer` and `view_suid`), so the check is made per table instance.
+- `duckdb_history_view('shop.orders', 'orders_history')`: a helper that
+  creates (or replaces) the view with the right definition, the primary
+  key column as the marker's argument, `WITH CHECK OPTION`. A view lists
+  its columns when it is created: after `ADD COLUMN` on `orders` the view
+  lacks the new column until it is created again; after `DROP COLUMN` of a
+  listed column the view fails. Neither gives a wrong answer.
+- Residual risk: on a server without the plugin, a stored function with
+  the same name in the view's schema would be used instead. The names are
+  reserved in the documentation.
+
+Decided (Marco, 2027-01-01): option C, built now in DWL-17 (step 17d-2);
+the history is readable through the view only if its definer (invoker for
+`SQL SECURITY INVOKER`) has `DUCKDB_HISTORY_READER`.
+
+Work: the two functions, the translator (instance
+scope instead of statement scope: the `__archived_at` filter is already
+added per table), the guard (secondary-only, write refusal, definer
+privilege), the helper, MTR (join of live and history, grants through a
+definer view, a user's own view refused, fallback refused, writes refused,
+DDL on the base table, the plugin unloaded, a replica), docs.
+
+17d-2 done (2027-01-01): `duckdb_history_view.cc` (the marker
+`duckdb_history` and the helper `duckdb_history_view`), the translator
+(`find_history_markers` before translation: marker conjuncts of WHERE and
+ON become `TRUE`, their table instance loses the archived filter; the
+marker elsewhere is refused), the guard (a statement reading a history
+view is forced to DuckDB under LIVE with the FULL checks; INSERT, REPLACE,
+UPDATE, DELETE through the view and reading it in a write are stopped).
+Found while testing: `STRING_WITH_LEN` on a `const char *` took 7
+characters of the privilege name (fixed: an array); an INSERT through the
+view crashed a debug server, because `view_check_option()` ignores a
+pending error (the comparison counts as true and the row is written): the
+guard now stops INSERT into a history view, and the marker returns 0
+without an error inside INSERT / REPLACE / LOAD, so the CHECK OPTION
+refuses the row should the guard be bypassed. The helper requires the
+guard active, as FULL does. Not covered by MTR: the plugin unloaded
+(checked on a throwaway: `DROP FUNCTION` makes the view fail with 1584,
+a missing function at `CREATE VIEW` fails with 1305).
+
+### 17e
+
+Design note when we reach it.
 
 ## Test Plan
 
 - MTR `history_ddl_archive`, `history_ddl_archive_rpl` (17a),
-  `history_durability` (17b), `history_erasure_rpl` (17c).
+  `history_durability` (17b), `history_erasure_rpl` (17c), `history_view`,
+  `history_view_rpl` (17d-2).
 
 - MTR: tagged DROP PARTITION archives the rows; FULL scope shows them.
 - Erasure procedure: the rows are gone from the copy, no marked rows kept,
@@ -258,4 +367,4 @@ Design notes when we reach them.
 
 ## Open points
 
-- Whether a separate history name is worth a design at all (17d).
+- 17d-3: the `archived_at` column of a history view.

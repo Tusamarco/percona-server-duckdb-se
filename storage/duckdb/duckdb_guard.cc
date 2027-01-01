@@ -15,6 +15,7 @@
 
 #include "storage/duckdb/duckdb_guard.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstring>
@@ -40,6 +41,7 @@
 #include "storage/duckdb/duckdb_progress.h"  // wait_for_applier
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_history_requests.h"  // kRequestsDb
+#include "storage/duckdb/duckdb_history_view.h"      // kHistoryMarker
 #include "storage/duckdb/duckdb_session.h"  // is_internal_session
 
 namespace duckdb_se {
@@ -71,6 +73,64 @@ int stop(THD *, const std::string &msg) {
 // read sees live rows only, so under FULL they are stopped like any other
 // statement that reads a history table and is not a SELECT. A plain INSERT
 // reads nothing and is not checked.
+// DWL#17 17d: whether a text names the marker function (a history view's
+// definition, or the statement).
+bool mentions_marker(const char *text, size_t length) {
+  if (text == nullptr) return false;
+  static const std::string needle = std::string(kHistoryMarker) + "(";
+  const std::string s(text, length);
+  auto it = std::search(s.begin(), s.end(), needle.begin(), needle.end(),
+                        [](char a, char b) {
+                          return std::tolower(static_cast<unsigned char>(a)) ==
+                                 std::tolower(static_cast<unsigned char>(b));
+                        });
+  return it != s.end();
+}
+
+// The statement reads db.table through a history view (*view: its name),
+// or calls the marker itself (*view empty). The offload translator makes
+// the exact decision; here we only force DuckDB execution, as under FULL.
+// A query we miss here would run the marker in MySQL, which fails.
+bool history_view_access(THD *thd, const std::string &db,
+                         const std::string &table, std::string *view) {
+  for (Table_ref *t = thd->lex->query_tables; t != nullptr;
+       t = t->next_global) {
+    if (t->referencing_view == nullptr || t->db == nullptr ||
+        t->table_name == nullptr || db != t->db || table != t->table_name)
+      continue;
+    for (Table_ref *v = t->referencing_view; v != nullptr;
+         v = v->referencing_view)
+      if (mentions_marker(v->view_body_utf8.str, v->view_body_utf8.length)) {
+        *view = std::string(v->db) + "." + v->table_name;
+        return true;
+      }
+  }
+  view->clear();
+  return mentions_marker(thd->query().str, thd->query().length);
+}
+
+// DWL#17 17d: an INSERT into a history view (or naming the marker) is
+// stopped like an UPDATE or DELETE through it. MySQL would evaluate the
+// view's CHECK OPTION with the marker, and a history view is read-only.
+// Other INSERTs read nothing and are not checked, under FULL too.
+int on_history_view_insert(THD *thd, const mysql_event_table_access *ev) {
+  if (thd->system_thread != NON_SYSTEM_THREAD) return 0;
+  const std::string db(ev->table_database.str, ev->table_database.length);
+  const std::string table(ev->table_name.str, ev->table_name.length);
+  TableState state;
+  if (!Registry::instance().snapshot(db, table, &state) ||
+      !state.retain_history)
+    return 0;
+  std::string hview;
+  if (!history_view_access(thd, db, table, &hview)) return 0;
+  const std::string what = hview.empty()
+                               ? std::string(kHistoryMarker) + "()"
+                               : "the history view " + hview;
+  return stop(thd, what + " reads the archived rows of " + db + "." + table +
+                       " and only a SELECT can read it: change rows through "
+                       "the table itself");
+}
+
 int on_table_access(THD *thd, const mysql_event_table_access *ev) {
   // Replication applier and other system threads read InnoDB as they must.
   if (thd->system_thread != NON_SYSTEM_THREAD) return 0;
@@ -81,7 +141,11 @@ int on_table_access(THD *thd, const mysql_event_table_access *ev) {
       !state.retain_history)
     return 0;
   LEX *lex = thd->lex;
-  if (!history_scope_full(thd)) {
+  const bool full_scope = history_scope_full(thd);
+  std::string hview;
+  const bool via_view =
+      !full_scope && history_view_access(thd, db, table, &hview);
+  if (!full_scope && !via_view) {
     // A statement we marked before (prepared statement) runs under LIVE now.
     std::lock_guard<std::mutex> guard(g_marks_mutex);
     auto it = g_marks.find(thd);
@@ -93,6 +157,45 @@ int on_table_access(THD *thd, const mysql_event_table_access *ev) {
     return 0;
   }
   const std::string full = db + "." + table;
+  if (via_view) {
+    // A history view (DWL#17 17d): the same rules as FULL, for this read.
+    const std::string what =
+        hview.empty() ? std::string(kHistoryMarker) + "()"
+                      : "the history view " + hview;
+    if (ev->event_subclass != MYSQL_AUDIT_TABLE_ACCESS_READ ||
+        lex->sql_command != SQLCOM_SELECT)
+      return stop(thd, what + " reads the archived rows of " + full +
+                           " and only a SELECT can read it: change rows "
+                           "through the table itself");
+    if (thd->variables.use_secondary_engine == SECONDARY_ENGINE_OFF)
+      return stop(thd, what + " requires DuckDB execution, but "
+                              "use_secondary_engine=OFF");
+    if (!Lake::instance().is_open())
+      return stop(thd, what + ": the DuckDB repository is not open "
+                              "(duckdb_enable=OFF?)");
+    if (state.refreshing) {
+      wait_for_refresh(thd, db, table, offload_wait_timeout_ms(thd),
+                       "a history view reads the copy");
+      if (!Registry::instance().snapshot(db, table, &state))
+        return stop(thd, what + ": " + full + " has no DuckDB copy any more");
+      if (state.refreshing)
+        return stop(thd, what + ": the DuckDB copy of " + full +
+                             " is being refreshed after a DDL "
+                             "(duckdb_offload_wait_timeout_ms reached)");
+    }
+    if (!state.usable())
+      return stop(thd, what + ": the DuckDB copy of " + full +
+                           " is not usable (" +
+                           (state.stale ? "stale" : "waiting for a refresh") +
+                           ")");
+    if (!lex->can_execute_only_in_secondary_engine()) {
+      lex->set_execute_only_in_secondary_engine(true, TEMPORARY_TABLE_USAGE);
+      g_forced++;
+      std::lock_guard<std::mutex> guard(g_marks_mutex);
+      g_marks[thd] = lex;
+    }
+    return 0;
+  }
   if (ev->event_subclass != MYSQL_AUDIT_TABLE_ACCESS_READ)
     return stop(thd, "duckdb_history_scope=FULL: " + full +
                          " is a history table; FULL is a read scope and an "
@@ -524,7 +627,8 @@ int guard_notify(MYSQL_THD thd, mysql_event_class_t event_class,
     if (ev->event_subclass != MYSQL_AUDIT_TABLE_ACCESS_READ &&
         check_logged_write(thd, ev))
       return 1;
-    if (ev->event_subclass == MYSQL_AUDIT_TABLE_ACCESS_INSERT) return 0;
+    if (ev->event_subclass == MYSQL_AUDIT_TABLE_ACCESS_INSERT)
+      return on_history_view_insert(thd, ev);
     return on_table_access(thd, ev);
   } catch (...) {
     // Never let an exception reach the server; refuse the statement.

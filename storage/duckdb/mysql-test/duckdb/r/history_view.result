@@ -1,0 +1,204 @@
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE h (id INT PRIMARY KEY, grp INT, note VARCHAR(20))
+SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 1, 'old-a'), (2, 2, 'old-b'), (3, 1, 'live-c'),
+(4, 2, 'live-d');
+ALTER TABLE h SECONDARY_LOAD;
+CREATE TABLE t (id INT PRIMARY KEY, v INT) SECONDARY_ENGINE = duckdb;
+INSERT INTO t VALUES (1, 10);
+ALTER TABLE t SECONDARY_LOAD;
+# ids 1 and 2 are purged: archived in DuckDB
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id IN (1, 2);
+SET gtid_next = 'AUTOMATIC';
+#
+# 1. duckdb_history_view creates the view
+#
+SELECT duckdb_history_view('h', 'h_history') AS result;
+result
+view test.h_history: the full history of test.h (definer root@localhost)
+SHOW CREATE VIEW h_history;
+View	Create View	character_set_client	collation_connection
+h_history	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `h_history` AS select `h`.`id` AS `id`,`h`.`grp` AS `grp`,`h`.`note` AS `note` from `h` where (duckdb_history(`h`.`id` AS `id`) = 1) WITH CASCADED CHECK OPTION	utf8mb4	utf8mb4_general_ci
+SELECT * FROM h_history ORDER BY id;
+id	grp	note
+1	1	old-a
+2	2	old-b
+3	1	live-c
+4	2	live-d
+SELECT * FROM h ORDER BY id;
+id	grp	note
+3	1	live-c
+4	2	live-d
+# live and history in one query (LIVE scope)
+SELECT hh.id, hh.note, l.id IS NOT NULL AS live
+FROM h_history hh LEFT JOIN h l ON l.id = hh.id ORDER BY hh.id;
+id	note	live
+1	old-a	0
+2	old-b	0
+3	live-c	1
+4	live-d	1
+SELECT grp, COUNT(*) AS all_rows FROM h_history GROUP BY grp ORDER BY grp;
+grp	all_rows
+1	2
+2	2
+SELECT COUNT(*) AS archived FROM h_history
+WHERE id NOT IN (SELECT id FROM h);
+archived
+2
+SELECT (SELECT COUNT(*) FROM h_history) AS all_rows,
+(SELECT COUNT(*) FROM h) AS live_rows;
+all_rows	live_rows
+4	2
+# the live instance keeps its archived filter, the history one has none
+EXPLAIN FORMAT=TREE SELECT l.id, hh.id FROM h_history hh LEFT JOIN h l
+ON l.id = hh.id;
+EXPLAIN
+-> Left hash join (l.id = h.id)  (cost=1.2 rows=1)
+    -> Filter: (duckdb_history(h.id AS id) = 1)  (cost=0.6 rows=1)
+        -> Table scan on h in secondary engine DUCKDB  (cost=0.6 rows=1)
+    -> Hash
+        -> Table scan on l in secondary engine DUCKDB  (cost=0.6 rows=1)
+
+SHOW WARNINGS LIMIT 1;
+Level	Code	Message
+Note	3877	DuckDB SQL:
+SELECT CAST(t1."id" AS BIGINT), CAST(t0."id" AS BIGINT) FROM lake."test"."h" AS t0 LEFT JOIN (SELECT * FROM lake."test"."h" WHERE "__archived_at" IS NULL) AS t1 ON (t1."id" = t0."id") WHERE TRUE
+# the marker written in a query (the invoker needs the privilege)
+SELECT id FROM h WHERE duckdb_history(h.id) = 1 ORDER BY id;
+id
+1
+2
+3
+4
+SELECT id FROM h WHERE duckdb_history(h.id) <> 0 AND grp = 1 ORDER BY id;
+id
+1
+3
+# FULL scope and a prepared statement
+SET SESSION duckdb_history_scope = FULL;
+SELECT COUNT(*) FROM h_history;
+COUNT(*)
+4
+SELECT COUNT(*) FROM h;
+COUNT(*)
+4
+SET SESSION duckdb_history_scope = LIVE;
+PREPARE s FROM 'SELECT COUNT(*) FROM h_history';
+EXECUTE s;
+COUNT(*)
+4
+EXECUTE s;
+COUNT(*)
+4
+DEALLOCATE PREPARE s;
+#
+# 2. Privileges
+#
+CREATE USER reader@localhost;
+GRANT SELECT, CREATE VIEW, SHOW VIEW, INSERT, UPDATE, DELETE, DROP
+ON test.* TO reader@localhost;
+# a definer view: the definer's privilege counts
+SELECT id FROM h_history ORDER BY id;
+id
+1
+2
+3
+4
+# the user's own view, the marker in a query, the helper: refused
+CREATE VIEW own_history AS SELECT * FROM h WHERE duckdb_history(h.id) = 1;
+SELECT id FROM own_history;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_view_without_privilege:test.own_history
+CREATE SQL SECURITY INVOKER VIEW inv_history AS
+SELECT * FROM h WHERE duckdb_history(h.id) = 1;
+SELECT id FROM inv_history;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_view_without_privilege:test.inv_history
+SELECT id FROM h WHERE duckdb_history(h.id) = 1;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_view_without_privilege:test.h
+SELECT duckdb_history_view('h', 'mine');
+ERROR HY000: duckdb_history_view UDF failed; the DUCKDB_HISTORY_READER privilege is required (the caller becomes the view's definer, whose privilege the view needs)
+# an invoker view works for an invoker with the privilege
+SELECT id FROM inv_history ORDER BY id;
+id
+1
+2
+3
+4
+DROP VIEW own_history, inv_history;
+DROP USER reader@localhost;
+#
+# 3. Refusals
+#
+# the marker anywhere but a WHERE / ON conjunct
+SELECT duckdb_history(id) FROM h;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_marker_misplaced
+SELECT id FROM h WHERE duckdb_history(id) = 1 OR id = 3;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_marker_misplaced
+# its argument must be a column of the table
+SELECT id FROM h WHERE duckdb_history(id + 0) = 1;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_marker_argument
+# a table without history: the guard does not force DuckDB, the
+# query runs in MySQL and the marker fails there (never a silent answer)
+SELECT id FROM t WHERE duckdb_history(t.id) = 1;
+ERROR HY000: duckdb_history UDF failed; a history view (or duckdb_history()) can be read only in DuckDB, with a SELECT: this statement runs in MySQL (not offloaded, see duckdb_offload_last_refusal; or a write through the view)
+# DuckDB execution is required
+SET SESSION use_secondary_engine = OFF;
+SELECT * FROM h_history;
+ERROR HY000: the history view test.h_history requires DuckDB execution, but use_secondary_engine=OFF
+SET SESSION use_secondary_engine = ON;
+# writes through the view, or reading it in a write: refused
+INSERT INTO h_history VALUES (9, 9, 'x');
+ERROR HY000: the history view test.h_history reads the archived rows of test.h and only a SELECT can read it: change rows through the table itself
+REPLACE INTO h_history VALUES (3, 9, 'x');
+ERROR HY000: the history view test.h_history reads the archived rows of test.h and only a SELECT can read it: change rows through the table itself
+INSERT INTO h_history SELECT 9, 9, 'x';
+ERROR HY000: the history view test.h_history reads the archived rows of test.h and only a SELECT can read it: change rows through the table itself
+UPDATE h_history SET note = 'x' WHERE id = 1;
+ERROR HY000: the history view test.h_history reads the archived rows of test.h and only a SELECT can read it: change rows through the table itself
+DELETE FROM h_history WHERE id = 1;
+ERROR HY000: the history view test.h_history reads the archived rows of test.h and only a SELECT can read it: change rows through the table itself
+INSERT INTO t SELECT id + 100, grp FROM h_history;
+ERROR HY000: the history view test.h_history reads the archived rows of test.h and only a SELECT can read it: change rows through the table itself
+SELECT * FROM h ORDER BY id;
+id	grp	note
+3	1	live-c
+4	2	live-d
+SELECT * FROM t ORDER BY id;
+id	v
+1	10
+# the helper: no copy with history, or inside a transaction
+SELECT duckdb_history_view('t', 't_history');
+ERROR HY000: duckdb_history_view UDF failed; test.t does not keep history (retain_history)
+SELECT duckdb_history_view('nosuch', 'n_history');
+ERROR HY000: duckdb_history_view UDF failed; test.nosuch has no DuckDB copy
+BEGIN;
+SELECT duckdb_history_view('h', 'h2');
+ERROR HY000: duckdb_history_view UDF failed; not accepted inside a transaction
+ROLLBACK;
+#
+# 4. DDL on the table: the view keeps its columns; the helper again
+#    adds the new one
+#
+ALTER TABLE h ADD COLUMN extra INT;
+SELECT * FROM h_history ORDER BY id;
+id	grp	note
+1	1	old-a
+2	2	old-b
+3	1	live-c
+4	2	live-d
+SELECT duckdb_history_view('h', 'h_history') AS result;
+result
+view test.h_history: the full history of test.h (definer root@localhost)
+SELECT * FROM h_history ORDER BY id;
+id	grp	note	extra
+1	1	old-a	NULL
+2	2	old-b	NULL
+3	1	live-c	NULL
+4	2	live-d	NULL
+DROP VIEW h_history;
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE h SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE h, t;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

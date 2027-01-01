@@ -2846,6 +2846,26 @@ translator does not handle; they are rare, and a report of the query helps.</p>
 <td>Grant the <a href="../privileges/#duckdb_history_reader">privilege</a> or use <code>LIVE</code>.</td>
 </tr>
 <tr>
+<td><code>history_view_without_privilege:&lt;db&gt;.&lt;view or table&gt;</code></td>
+<td>A <a href="../../using/history/#history-views">history view</a> whose definer (the invoker for <code>SQL SECURITY INVOKER</code>, or for <code>duckdb_history()</code> in the query) lacks <code>DUCKDB_HISTORY_READER</code>.</td>
+<td>Grant the <a href="../privileges/#duckdb_history_reader">privilege</a> to the definer, or read a view created by <code>duckdb_history_view</code>.</td>
+</tr>
+<tr>
+<td><code>history_marker_misplaced</code></td>
+<td><code>duckdb_history()</code> outside a <code>WHERE</code> or <code>ON</code> condition joined with <code>AND</code> (select list, <code>OR</code>, <code>NOT</code>, ...).</td>
+<td>Write it as <code>duckdb_history(t.pk) = 1</code>, a conjunct of <code>WHERE</code> or <code>ON</code>.</td>
+</tr>
+<tr>
+<td><code>history_marker_argument</code></td>
+<td>The argument of <code>duckdb_history()</code> is not a column of a base table (an expression, a derived table's column).</td>
+<td>Pass a column of the history table.</td>
+</tr>
+<tr>
+<td><code>history_marker_not_history:&lt;db&gt;.&lt;table&gt;</code></td>
+<td><code>duckdb_history()</code> names a table without a history copy.</td>
+<td>Use it only on tables with <code>retain_history</code>.</td>
+</tr>
+<tr>
 <td><code>applier_behind</code></td>
 <td>With <a href="../variables/#duckdb_offload_wait_applied"><code>duckdb_offload_wait_applied</code></a> the applier did not apply the session's last commit within <a href="../variables/#duckdb_offload_wait_timeout_ms"><code>duckdb_offload_wait_timeout_ms</code></a> (or the wait was killed).</td>
 <td>Check the applier lag (<a href="../information-schema/#duckdb_tables"><code>DUCKDB_TABLES.APPLY_LAG_SECONDS</code></a>); raise the timeout.</td>

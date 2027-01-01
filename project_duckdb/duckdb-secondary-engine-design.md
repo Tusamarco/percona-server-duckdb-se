@@ -727,9 +727,9 @@ The variable exists at global and session level and can be set per statement wit
 | orders means | Live rows only | Live and archived rows |
 | Where it can run | InnoDB or DuckDB, same result | DuckDB only |
 | If offload is not possible | Silent fallback to InnoDB | Error, never fallback (duckdb_guard) |
-| Separate history name | orders_history gives the full history | Not needed |
+| Separate history name | a history view (`duckdb_history_view`, DWL#17 17d-2) gives the full history | Not needed |
 
-With this, both models coexist: LIVE gives the separate-name model and FULL gives the same-name model. Exposing orders_history is not possible from a plugin alone, because MySQL resolves table names against the data dictionary (see Open questions).
+With this, both models coexist: LIVE gives the separate-name model and FULL gives the same-name model. A separate table name is not possible from a plugin alone, because MySQL resolves table names against the data dictionary; since DWL#17 17d-2 (2027-01-01) the separate name is a view, `CREATE VIEW orders_history AS SELECT * FROM orders WHERE duckdb_history(orders.id) = 1 WITH CHECK OPTION` (created by `duckdb_history_view()`): the marker function tells the offload translator to read that table reference without the archived filter, the guard forces DuckDB execution and stops writes through it, and the view's definer needs DUCKDB_HISTORY_READER. A `SET_VAR` hint inside a view is dropped by MySQL (measured), and an empty alias table would answer silently empty without the guard, so both were rejected.
 
 ### Rules for FULL scope
 
@@ -973,7 +973,7 @@ the result is exactly InnoDB's.
 **Keep this table current**: every step that adds or removes coverage
 updates it, with the step and its test list. Status: **done**, **partial**
 (what is missing in the notes), **missing**, **n/a** (not part of MySQL, or
-not a read). Last update: 2026-12-27 (ungrouped columns beside aggregates
+not a read). Last update: 2027-01-01 (history views, DWL#17 17d-2; 2026-12-27 ungrouped columns beside aggregates
 without GROUP BY; 2026-12-26 `duckdb_offload_ungrouped_columns`;
 rows checked against DWL#9 as merged on 2026-12-11 on 2026-12-17; earlier
 entries carry their own dates).
@@ -989,6 +989,7 @@ entries carry their own dates).
 | NATURAL / USING joins | done | resolved by MySQL into equalities |
 | LATERAL derived tables | missing | |
 | Derived tables, views, non-recursive CTEs | done | 6c-1 |
+| History views (live and archived rows of a history table under LIVE, next to the table) | done | `duckdb_history(t.pk) = 1` marker in WHERE / ON conjuncts, `duckdb_history_view()` creates the view; guard forces DuckDB, writes refused (DWL#17 17d-2, 2027-01-01, MTR `history_view`, `history_view_rpl`) |
 | Recursive CTEs | missing | |
 | EXISTS / IN / NOT EXISTS inside OR | done | 2026-11-26: printed in place as [NOT] EXISTS when each outer row matches at most one row of MySQL's DISTINCT derived table (`offload_char_or`) |
 | UNION / INTERSECT / EXCEPT, DISTINCT and ALL, nested | done | on `_ci` / PAD SPACE strings the rows compare on the collation keys, the operands combined left to right (UNION ALL + DISTINCT ON; EXISTS / NOT EXISTS with IS NOT DISTINCT FROM; row_number against the right count for the ALL forms) (DWL#9 2c, 2026-12-04); a YEAR result column zero-filled as MySQL (DWL#9 7a, 2026-12-09) |
@@ -1128,6 +1129,7 @@ Decided during development (kept for the record):
 
 - Write-and-read statements under FULL scope: rejected by the guard, including every UPDATE / DELETE / TRUNCATE of a history table (2026-11-16).
 - `__archived_at` is visible in the lake (readable offline); MySQL users see only the table's own columns.
+- The separate history name (`orders_history`): a history view with the `duckdb_history()` marker, created by `duckdb_history_view()`; its definer needs DUCKDB_HISTORY_READER (Marco, 2027-01-01, DWL#17 17d-2).
 - After `duckdb_enable=FALSE` and back, the applier resumes from the applied position; after a binary log gap, `duckdb_apply_gap_action` decides.
 - Batch defaults: 1000 transactions, 100,000 rows, 1000 ms, scaled up to 16 times while behind (DWL#11 11b); `duckdb_apply_workers` closed as not needed (11e, 2026-12-16).
 - Tables with foreign keys: allowed when cascades are binlogged (`innodb_native_foreign_keys=OFF`, 2026-11-17).
@@ -1136,7 +1138,6 @@ Decided during development (kept for the record):
 
 Open:
 
-- How to expose the separate history name (orders_history) without core changes, if at all.
 - Which release we target in the end: decided 2026-12-28, 9.7 (Percona Server and upstream MySQL); the 8.4 port is the last step of GA (DWL#16 16c: the interfaces are there, the query generator and the temporal conversion need a compatibility layer, 8.4 has no SQL-layer foreign keys).
 - How to handle tables without a primary key (excluded for now).
 - DuckDB database encryption of the lake file (WAL, spill files, key rotation) and the crypto library before implementing encryption.

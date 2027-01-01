@@ -1,6 +1,6 @@
 # Functions
 
-The plugin registers fourteen loadable functions when it is loaded, and removes
+The plugin registers sixteen loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
@@ -13,6 +13,8 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup or CLONE: copy the binary log segment for the restore. |
 | [`duckdb_export`](#duckdb_export) | string | Write tables from their copies to Parquet, CSV or JSON files, at one point. |
 | [`duckdb_import`](#duckdb_import) | string | Insert the live rows of Parquet, CSV or JSON files into InnoDB tables. |
+| [`duckdb_history_view`](#duckdb_history_view) | string | Create a history view: a second name for the full history of a table. |
+| [`duckdb_history`](#duckdb_history) | integer | The marker of a history view; never evaluated by MySQL. |
 | [`duckdb_history_count`](#duckdb_history_count) | integer | Count the rows a history DELETE or UPDATE would change. |
 | [`duckdb_history_delete`](#duckdb_history_delete) | string | Delete archived rows of a history table. |
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
@@ -412,6 +414,54 @@ SELECT duckdb_import('{"dir": "2026-12-24"}');
   transaction with its own GTID`; `sql_log_bin = 0: the rows of <db.t>
   would not be written to the binary log, and its DuckDB copy follows the
   binary log ...`.
+
+## duckdb_history_view
+
+```sql
+duckdb_history_view(table, view)
+```
+
+Creates a history view of `table` (`'db.t'` or `'t'` in the current
+database), named `view` (`'db.v'` or `'v'` in the table's database):
+
+```sql
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW db.v AS
+  SELECT * FROM db.t WHERE duckdb_history(t.pk) = 1 WITH CHECK OPTION
+```
+
+where `pk` is the first column of the primary key. Reading the view
+returns the live and the archived rows of `t`, under LIVE scope and next to
+the table itself in one query. How it works and its rules: [History
+views](../using/history.md#history-views).
+
+- **Result**: `view db.v: the full history of db.t (definer user@host)`.
+  Calling it again replaces the view (after `ALTER TABLE ... ADD COLUMN`,
+  to add the new columns).
+- **Privileges**: `DUCKDB_HISTORY_READER`, because the caller becomes the
+  view's definer, and what `CREATE VIEW` needs (`CREATE VIEW`, `SELECT` on
+  the table, `DROP` to replace a view). With `sql_log_bin = 0` in the
+  session the view is not written to the binary log.
+- **Errors**: `the DUCKDB_HISTORY_READER privilege is required (the caller
+  becomes the view's definer, whose privilege the view needs)`; `<db.t>
+  has no DuckDB copy`; `<db.t> does not keep history (retain_history)`; `a
+  history view requires the duckdb_guard plugin, which is not active`;
+  `not accepted inside a transaction`; the server's `CREATE VIEW` errors.
+
+## duckdb_history
+
+```sql
+duckdb_history(column)
+```
+
+The marker of a history view, written as a condition `duckdb_history(t.pk)
+= 1` on a column of a history table. The offload translator reads the
+table reference without the archived filter and drops the condition; the
+guard sends the query to DuckDB. MySQL never evaluates it for a valid
+query: when it does (the query was not sent to DuckDB), it fails with
+`a history view (or duckdb_history()) can be read only in DuckDB, with a
+SELECT ...`, so the query never returns live rows in place of the history.
+Where it is accepted, and the refusals: [History
+views](../using/history.md#history-views).
 
 ## History maintenance functions
 
