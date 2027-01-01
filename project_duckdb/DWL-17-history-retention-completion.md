@@ -73,7 +73,7 @@ Design note for Marco's review (2026-12-31). Steps:
 | Step | What | Kind |
 |---|---|---|
 | 17a | Tagged row-removing DDL archives the rows it removes (done 2026-12-31) | code, MTR |
-| 17b | Durability of history copies enforced, not only checked at load | code, MTR |
+| 17b | Durability of history copies enforced, not only checked at load (done 2026-12-31) | code, MTR |
 | 17c | Erasure procedure with DWL#8 | docs, MTR |
 | 17d | Separate history name: investigation, then a design or a recorded decision not to | design note |
 | 17e | Point-in-time reads and every row change (requirement 5) | design note, measurement |
@@ -144,7 +144,7 @@ primary key change), `history_ddl_archive_rpl` (a replica keeps the same
 archived rows); unit tests `DuckdbDdl.RemovesRows`,
 `EncodeDecodeRefreshFromRemoval`.
 
-### 17b: durability of history copies
+### 17b: durability of history copies (done 2026-12-31)
 
 A history copy holds the only copy of archived rows. A purge committed in
 InnoDB but lost from the binary log in a crash (`sync_binlog` other than
@@ -166,6 +166,37 @@ for good.
   2026-12-31).
 - A replica applies a source's purges: the same requirements hold on it.
 
+Done as designed:
+
+- `check_binlog_settings` (duckdb_load.cc) refuses the load of a history
+  table unless `innodb_flush_log_at_trx_commit` reads 1. InnoDB's variable
+  is read as text through the `mysql_system_variable_reader` service
+  (`innodb_flush_log_at_trx_commit()` in ha_duckdb.cc); a value we cannot
+  read counts as not durable.
+- `duckdb_guard` subscribes to the global variable set event. The event
+  carries the text of the value expression, so only the literal `1` is
+  accepted: `@one`, `2 - 1` are refused too (we cannot evaluate them
+  there; in doubt, the history stays safe). `DEFAULT` raises no event
+  (the default is 1); a quoted value is refused by the server first.
+  History copies: `Registry::first_history_copy()`, stale ones included.
+- The binary log disk watch (duckdb_binlog_disk.cc, 5 s tick) checks both
+  values while history copies exist and stops writes with the same
+  `run_stop()` as the disk check, whatever `duckdb_binlog_disk_action`
+  says. It needs a THD for the service: the watch thread now has one of its
+  own (`create_internal_thd`, as the binlog reader). One stop per weak
+  period: a DBA who undoes it without fixing the values is not stopped
+  again until both have been 1. `duckdb_binlog_disk_stop` is not set by
+  it (the disk is not the cause); the error log says what we ran.
+
+Tests: MTR `history_durability` (the load refused, a classic table loads;
+the guard's refusals of `SET GLOBAL`, `PERSIST`, `PERSIST_ONLY`, a user
+variable and an expression, `1` and `DEFAULT` accepted, other variables
+untouched; a restart with `innodb_flush_log_at_trx_commit=2` stops writes
+until the DBA fixes it; a restart with `sync_binlog=0` undone without the
+fix is not stopped again; no history copy left, the variables change
+freely). The replica stop shares `run_stop()` with the disk check, tested
+by `binlog_disk_stop_rpl`.
+
 ### 17c: erasure requests
 
 A documented procedure: `SET SESSION duckdb_history_undo = OFF`, then
@@ -179,6 +210,9 @@ undo rows kept, the request recorded. Manual: operations page.
 Design notes when we reach them.
 
 ## Test Plan
+
+- MTR `history_ddl_archive`, `history_ddl_archive_rpl` (17a),
+  `history_durability` (17b).
 
 - MTR: tagged DROP PARTITION archives the rows; FULL scope shows them.
 - Erasure procedure: the rows are gone from the copy, no marked rows kept,

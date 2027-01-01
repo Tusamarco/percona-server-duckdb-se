@@ -1,0 +1,197 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#17 17a (2026-12-31): TRUNCATE TABLE and ALTER TABLE ... DROP /
+# TRUNCATE PARTITION in a transaction tagged duckdb_avoid_purge keep the
+# rows they remove as archived rows of a history copy; untagged, the rows
+# are deleted, as an untagged DELETE deletes. With the refresh worker held
+# (debug point), several statements and row changes fall in one refresh:
+# the binary log is replayed per key (a key inserted again proves the old
+# row was removed, a row written in the window and missing from InnoDB was
+# removed too). Tagged and untagged statements in one refresh: the rows are
+# all kept (duckdb_history_ddl_mixed_windows, a warning). A primary key
+# change in the same refresh: the copy is kept as it was, stale.
+--source include/have_debug.inc
+--source ../include/have_duckdb.inc
+--let $pos_regex= / at [^ ]+:[0-9]+/ at <binlog position>/
+call mtr.add_suppression("Plugin duckdb reported: '.*by statements tagged duckdb_avoid_purge and untagged ones");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog applier: test.hk: refresh after DDL failed");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+# The statement after a DDL would wait for the refresh: not here.
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+--let $mixed0= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_history_ddl_mixed_windows', Value, 1)
+
+CREATE TABLE ho (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+                          PARTITION p2 VALUES LESS THAN (2030),
+                          PARTITION p3 VALUES LESS THAN (2040));
+INSERT INTO ho VALUES (1, 2019, 'a'), (2, 2019, 'b'), (3, 2025, 'c'),
+                      (4, 2025, 'd'), (5, 2035, 'e'), (6, 2035, 'f');
+ALTER TABLE ho SECONDARY_LOAD;
+
+--echo # Tagged DROP PARTITION: its rows archived
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE ho DROP PARTITION p1;
+SET gtid_next = 'AUTOMATIC';
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+--echo # Untagged TRUNCATE PARTITION: its rows deleted
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+ALTER TABLE ho TRUNCATE PARTITION p3;
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ho') AS result;
+SET SESSION use_secondary_engine = FORCED;
+--echo # 1, 2 archived; 3, 4 live; 5, 6 gone
+--let $full_query= SELECT id, y, v FROM ho ORDER BY id, v
+--source ../include/full_scope.inc
+SELECT id, y, v FROM ho ORDER BY id, v;
+SET SESSION use_secondary_engine = DEFAULT;
+
+--echo # Tagged TRUNCATE TABLE: every row archived, a new row live
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+TRUNCATE TABLE ho;
+SET gtid_next = 'AUTOMATIC';
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+INSERT INTO ho VALUES (3, 2025, 'c2');
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.ho') AS result;
+SET SESSION use_secondary_engine = FORCED;
+--let $full_query= SELECT id, y, v FROM ho ORDER BY id, v
+--source ../include/full_scope.inc
+SET SESSION use_secondary_engine = DEFAULT;
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE ho SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE ho;
+
+--echo # One refresh, all tagged: rows written in the window and removed
+--echo # later, an old row whose key is inserted again, an untagged DELETE
+CREATE TABLE hw (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+                          PARTITION p2 VALUES LESS THAN (2030));
+INSERT INTO hw VALUES (1, 2019, 'a'), (3, 2025, 'c'), (9, 2029, 'z');
+ALTER TABLE hw SECONDARY_LOAD;
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hw TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+--let $wait_condition= SELECT VARIABLE_VALUE = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_refresh_queue'
+--source include/wait_condition.inc
+INSERT INTO hw VALUES (7, 2026, 'g'), (8, 2027, 'h'), (9, 2029, 'z2');
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hw TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO hw VALUES (8, 2027, 'h2');
+DELETE FROM hw WHERE id = 1;
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.hw') AS result;
+SET SESSION use_secondary_engine = FORCED;
+--echo # 3, z and z2 (9), g, h archived; h2 live; 1 deleted (untagged DELETE)
+--let $full_query= SELECT id, y, v FROM hw ORDER BY id, v
+--source ../include/full_scope.inc
+SELECT id, y, v FROM hw ORDER BY id, v;
+SET SESSION use_secondary_engine = DEFAULT;
+--let $mixed= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_history_ddl_mixed_windows', Value, 1)
+--expr $mixed_diff= $mixed - $mixed0
+--echo # mixed refreshes: $mixed_diff
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE hw SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE hw;
+
+--echo # One refresh, tagged and untagged statements: every removed row kept
+CREATE TABLE hm (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+                          PARTITION p2 VALUES LESS THAN (2030),
+                          PARTITION p3 VALUES LESS THAN (2040));
+INSERT INTO hm VALUES (1, 2019, 'a'), (2, 2019, 'b'), (3, 2025, 'c'),
+                      (4, 2025, 'd'), (5, 2035, 'e'), (6, 2035, 'f');
+ALTER TABLE hm SECONDARY_LOAD;
+--let $refreshes= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_apply_ddl_refreshes', Value, 1)
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hm TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+--let $wait_condition= SELECT VARIABLE_VALUE = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_refresh_queue'
+--source include/wait_condition.inc
+INSERT INTO hm VALUES (3, 2025, 'c2');
+UPDATE hm SET v = 'b2' WHERE id = 2;
+ALTER TABLE hm DROP PARTITION p1;
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+--let $wait_condition= SELECT VARIABLE_VALUE > $refreshes FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_ddl_refreshes'
+--source include/wait_condition.inc
+--replace_regex $pos_regex
+SELECT duckdb_check_copy('test.hm') AS result;
+SET SESSION use_secondary_engine = FORCED;
+--echo # 3 (c) archived exactly (its key inserted again); 1 and 4 kept
+--echo # (either statement may have removed them); 2 updated, then dropped
+--echo # by the untagged statement: gone
+--let $full_query= SELECT id, y, v FROM hm ORDER BY id, v
+--source ../include/full_scope.inc
+SELECT id, y, v FROM hm ORDER BY id, v;
+SET SESSION use_secondary_engine = DEFAULT;
+--let $mixed= query_get_value(SHOW GLOBAL STATUS LIKE 'duckdb_history_ddl_mixed_windows', Value, 1)
+--expr $mixed_diff= $mixed - $mixed0
+--echo # mixed refreshes: $mixed_diff
+--let $pattern= by statements tagged duckdb_avoid_purge and untagged ones
+--source ../include/count_in_error_log.inc
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE hm SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE hm;
+
+--echo # A tagged TRUNCATE PARTITION and a primary key change in one
+--echo # refresh: the copy is kept as it was (stale), nothing lost
+CREATE TABLE hk (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+                          PARTITION p2 VALUES LESS THAN (2030));
+INSERT INTO hk VALUES (1, 2019, 'a'), (3, 2025, 'c');
+ALTER TABLE hk SECONDARY_LOAD;
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hk TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+--let $wait_condition= SELECT VARIABLE_VALUE = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'duckdb_apply_refresh_queue'
+--source include/wait_condition.inc
+ALTER TABLE hk ADD COLUMN z INT NOT NULL DEFAULT 0, DROP PRIMARY KEY,
+  ADD PRIMARY KEY (id, y, z);
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+--let $wait_condition= SELECT STATE = 'STALE' FROM INFORMATION_SCHEMA.DUCKDB_TABLES WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'hk'
+--source include/wait_condition.inc
+SELECT TABLE_NAME, STATE FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+  WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'hk';
+--let $pattern= and a primary key change in the same refresh
+--source ../include/count_in_error_log.inc
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE hk SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE hk;
+
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+--source ../include/cleanup.inc

@@ -1,0 +1,166 @@
+call mtr.add_suppression("Plugin duckdb reported: '.*by statements tagged duckdb_avoid_purge and untagged ones");
+call mtr.add_suppression("Plugin duckdb reported: 'binlog applier: test.hk: refresh after DDL failed");
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+SET SESSION duckdb_ddl_wait_refresh = OFF;
+CREATE TABLE ho (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+PARTITION p2 VALUES LESS THAN (2030),
+PARTITION p3 VALUES LESS THAN (2040));
+INSERT INTO ho VALUES (1, 2019, 'a'), (2, 2019, 'b'), (3, 2025, 'c'),
+(4, 2025, 'd'), (5, 2035, 'e'), (6, 2035, 'f');
+ALTER TABLE ho SECONDARY_LOAD;
+# Tagged DROP PARTITION: its rows archived
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE ho DROP PARTITION p1;
+SET gtid_next = 'AUTOMATIC';
+# Untagged TRUNCATE PARTITION: its rows deleted
+ALTER TABLE ho TRUNCATE PARTITION p3;
+SELECT duckdb_check_copy('test.ho') AS result;
+result
+test.ho: identical, 2 rows in InnoDB and in the copy (2 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED;
+# 1, 2 archived; 3, 4 live; 5, 6 gone
+SELECT id, y, v FROM ho ORDER BY id, v;
+id	y	v
+1	2019	a
+2	2019	b
+3	2025	c
+4	2025	d
+SELECT id, y, v FROM ho ORDER BY id, v;
+id	y	v
+3	2025	c
+4	2025	d
+SET SESSION use_secondary_engine = DEFAULT;
+# Tagged TRUNCATE TABLE: every row archived, a new row live
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+TRUNCATE TABLE ho;
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO ho VALUES (3, 2025, 'c2');
+SELECT duckdb_check_copy('test.ho') AS result;
+result
+test.ho: identical, 1 rows in InnoDB and in the copy (4 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED;
+SELECT id, y, v FROM ho ORDER BY id, v;
+id	y	v
+1	2019	a
+2	2019	b
+3	2025	c
+3	2025	c2
+4	2025	d
+SET SESSION use_secondary_engine = DEFAULT;
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE ho SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE ho;
+# One refresh, all tagged: rows written in the window and removed
+# later, an old row whose key is inserted again, an untagged DELETE
+CREATE TABLE hw (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+PARTITION p2 VALUES LESS THAN (2030));
+INSERT INTO hw VALUES (1, 2019, 'a'), (3, 2025, 'c'), (9, 2029, 'z');
+ALTER TABLE hw SECONDARY_LOAD;
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hw TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO hw VALUES (7, 2026, 'g'), (8, 2027, 'h'), (9, 2029, 'z2');
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hw TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO hw VALUES (8, 2027, 'h2');
+DELETE FROM hw WHERE id = 1;
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+SELECT duckdb_check_copy('test.hw') AS result;
+result
+test.hw: identical, 1 rows in InnoDB and in the copy (5 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED;
+# 3, z and z2 (9), g, h archived; h2 live; 1 deleted (untagged DELETE)
+SELECT id, y, v FROM hw ORDER BY id, v;
+id	y	v
+3	2025	c
+7	2026	g
+8	2027	h
+8	2027	h2
+9	2029	z
+9	2029	z2
+SELECT id, y, v FROM hw ORDER BY id, v;
+id	y	v
+8	2027	h2
+SET SESSION use_secondary_engine = DEFAULT;
+# mixed refreshes: 0
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE hw SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE hw;
+# One refresh, tagged and untagged statements: every removed row kept
+CREATE TABLE hm (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+PARTITION p2 VALUES LESS THAN (2030),
+PARTITION p3 VALUES LESS THAN (2040));
+INSERT INTO hm VALUES (1, 2019, 'a'), (2, 2019, 'b'), (3, 2025, 'c'),
+(4, 2025, 'd'), (5, 2035, 'e'), (6, 2035, 'f');
+ALTER TABLE hm SECONDARY_LOAD;
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hm TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+INSERT INTO hm VALUES (3, 2025, 'c2');
+UPDATE hm SET v = 'b2' WHERE id = 2;
+ALTER TABLE hm DROP PARTITION p1;
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+SELECT duckdb_check_copy('test.hm') AS result;
+result
+test.hm: identical, 3 rows in InnoDB and in the copy (3 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED;
+# 3 (c) archived exactly (its key inserted again); 1 and 4 kept
+# (either statement may have removed them); 2 updated, then dropped
+# by the untagged statement: gone
+SELECT id, y, v FROM hm ORDER BY id, v;
+id	y	v
+1	2019	a
+3	2025	c
+3	2025	c2
+4	2025	d
+5	2035	e
+6	2035	f
+SELECT id, y, v FROM hm ORDER BY id, v;
+id	y	v
+3	2025	c2
+5	2035	e
+6	2035	f
+SET SESSION use_secondary_engine = DEFAULT;
+# mixed refreshes: 1
+# error log: 'by statements tagged duckdb_avoid_purge and untagged ones' found
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE hm SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE hm;
+# A tagged TRUNCATE PARTITION and a primary key change in one
+# refresh: the copy is kept as it was (stale), nothing lost
+CREATE TABLE hk (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+PARTITION p2 VALUES LESS THAN (2030));
+INSERT INTO hk VALUES (1, 2019, 'a'), (3, 2025, 'c');
+ALTER TABLE hk SECONDARY_LOAD;
+SET GLOBAL debug = '+d,duckdb_hold_refresh_worker';
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hk TRUNCATE PARTITION p2;
+SET gtid_next = 'AUTOMATIC';
+ALTER TABLE hk ADD COLUMN z INT NOT NULL DEFAULT 0, DROP PRIMARY KEY,
+ADD PRIMARY KEY (id, y, z);
+SET GLOBAL debug = '-d,duckdb_hold_refresh_worker';
+SELECT TABLE_NAME, STATE FROM INFORMATION_SCHEMA.DUCKDB_TABLES
+WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'hk';
+TABLE_NAME	STATE
+hk	STALE
+# error log: 'and a primary key change in the same refresh' found
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE hk SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+DROP TABLE hk;
+SET SESSION duckdb_ddl_wait_refresh = DEFAULT;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;

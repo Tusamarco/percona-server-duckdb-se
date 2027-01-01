@@ -16,6 +16,7 @@
 #include "storage/duckdb/duckdb_load.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -61,6 +62,7 @@
 #include "storage/duckdb/duckdb_progress.h"
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_types.h"
+#include "storage/duckdb/ha_duckdb.h"
 
 namespace duckdb_se {
 
@@ -92,6 +94,16 @@ bool parse_table_name(const std::string &spec, const std::string &default_db,
          table->find('.') != std::string::npos;
 }
 
+// DWL#17 17b: with innodb_flush_log_at_trx_commit other than 1, a crash
+// can lose from InnoDB transactions that the binary log, and so DuckDB,
+// already has.
+// A value we cannot read counts as not durable: we never guess in favour of
+// a setting that can lose history.
+bool innodb_durable() {
+  unsigned long value = 0;
+  return innodb_flush_log_at_trx_commit(&value) && value == 1;
+}
+
 // Change propagation (DWL#4) reads the binlog, so the load requires the
 // settings it depends on.
 bool check_binlog_settings(THD *thd, bool retain_history, std::string *err) {
@@ -118,6 +130,9 @@ bool check_binlog_settings(THD *thd, bool retain_history, std::string *err) {
   else if (sync_binlog_period != 1 && retain_history)
     *err = "SECONDARY_LOAD of a table with retain_history requires "
            "sync_binlog=1";
+  else if (retain_history && !innodb_durable())
+    *err = "SECONDARY_LOAD of a table with retain_history requires "
+           "innodb_flush_log_at_trx_commit=1";
   else {
     const std::string expiry = BinlogReader::expiry_warning();
     if (!expiry.empty())
@@ -388,8 +403,13 @@ bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
                         const std::vector<Field *> &indexed,
                         const std::string &order_by,
                         unsigned long long run_rows, unsigned long long *runs,
-                        std::string *err) {
+                        std::string *err, const std::string &where = "",
+                        const std::string &archived_at = "") {
   if (runs != nullptr) *runs = 0;
+  // DWL#17 17a: other rows of the old copy (live rows a statement removed),
+  // with their archive time.
+  const std::string filter =
+      where.empty() ? "t.\"__archived_at\" IS NOT NULL" : where;
   std::set<std::string> old_columns;
   if (lake_columns(c, old_db, old_table, &old_columns, err)) return true;
   std::string select;
@@ -412,7 +432,8 @@ bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
         return true;
     select += v;
   }
-  select += ", t.\"__archived_at\"";
+  select += archived_at.empty() ? ", t.\"__archived_at\""
+                                : ", " + archived_at;
   // Weights are recomputed after the copy (backfill_archived_weights): the
   // collation may have changed, and older copies have none.
   for (size_t i = 0; i < weight_columns; i++) select += ", NULL";
@@ -429,7 +450,7 @@ bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
   const std::string insert = "INSERT INTO " + lake_table(db, new_table) +
                              " SELECT " + select + " FROM " +
                              lake_table(old_db, old_table) +
-                             " AS t WHERE t.\"__archived_at\" IS NOT NULL";
+                             " AS t WHERE " + filter;
   if (order_by.empty() || run_rows == 0) return run_sql(c, insert, err);
   std::string max_rowid, count;
   const std::string run = "(t.rowid // " + std::to_string(run_rows) + ")";
@@ -440,7 +461,7 @@ bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
       query_value_sql(c,
                       "SELECT count(DISTINCT " + run + ") FROM " +
                           lake_table(old_db, old_table) +
-                          " AS t WHERE t.\"__archived_at\" IS NOT NULL",
+                          " AS t WHERE " + filter,
                       &count, err))
     return true;
   if (runs != nullptr && !count.empty()) *runs = std::stoull(count);
@@ -451,6 +472,224 @@ bool copy_archived_rows(duckdb_connection c, const std::string &old_db,
                 insert + " AND " + run + " = " + std::to_string(r) + order_by,
                 err))
       return true;
+  return false;
+}
+
+// DWL#17 17a: whether a row that one of the removal statements [lo, hi]
+// removed is archived: when one of them was tagged duckdb_avoid_purge, with
+// the time of the first tagged one. Tagged and untagged together: we cannot
+// tell which removed it, so we keep it (mixed).
+struct RemovalDecision {
+  bool archive{false};
+  bool mixed{false};
+  unsigned long long time{0};
+};
+RemovalDecision decide_removal(const BinlogReader::DdlReplay &replay,
+                               size_t lo, size_t hi) {
+  RemovalDecision d;
+  bool untagged = false;
+  for (size_t i = lo; i <= hi && i < replay.removals.size(); i++) {
+    if (replay.removals[i].tagged) {
+      if (!d.archive) d.time = replay.removals[i].time;
+      d.archive = true;
+    } else {
+      untagged = true;
+    }
+  }
+  d.mixed = d.archive && untagged;
+  return d;
+}
+
+std::atomic<unsigned long long> g_ddl_mixed_windows{0};
+
+// DWL#17 17a: the rows statements removed without row events (TRUNCATE
+// TABLE, DROP / TRUNCATE PARTITION) while the refresh of a history copy
+// waited, archived in the build table (the load's T1, before its commit).
+// old: the old copy (still in place), build: the build table, filled with
+// InnoDB's rows and the purges read back. old_pk / new_pk: the primary key
+// columns of each, same order. *archived: rows archived; *mixed: some were
+// kept because tagged and untagged statements both may have removed them.
+bool archive_ddl_removed(
+    duckdb_connection c, const std::string &db, const std::string &old_table,
+    const std::string &build, const BinlogReader::DdlReplay &replay,
+    const std::vector<std::pair<std::string, std::string>> &column_types,
+    const ColumnRenames &renames, size_t weight_columns,
+    const std::vector<Field *> &indexed,
+    const std::vector<std::string> &old_pk,
+    const std::vector<std::string> &new_pk, unsigned long long *archived,
+    bool *mixed, std::string *err) {
+  *archived = 0;
+  *mixed = false;
+  if (replay.removals.empty() ||
+      std::none_of(replay.removals.begin(), replay.removals.end(),
+                   [](const auto &r) { return r.tagged; }))
+    return false;
+  // The rows are matched by primary key: a key changed in the same refresh
+  // cannot be matched, so we refuse; the copy is kept as it is (stale), no
+  // archived row lost.
+  // The old key's columns under their new names, in the old key's order.
+  std::vector<std::string> mapped;
+  for (std::string col : old_pk) {
+    for (const auto &[from, to] : renames)
+      if (from == col) col = to;
+    mapped.push_back(col);
+  }
+  {
+    std::vector<std::string> a = mapped, b = new_pk;
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    if (a != b || b.empty()) {
+      *err = "rows removed by a statement tagged duckdb_avoid_purge (TRUNCATE "
+             "or DROP / TRUNCATE PARTITION) and a primary key change in the "
+             "same refresh: the removed rows cannot be told apart, so the "
+             "copy is kept as it was, with every archived row; load it again "
+             "to follow the table";
+      return true;
+    }
+  }
+  const std::string target = lake_table(db, build);
+  const std::string touched = build + "__rm_touched";
+  const std::string old_keys = build + "__rm_old";
+  const std::string present = build + "__rm_present";
+  auto match = [&](const std::string &a, const std::vector<std::string> &acols,
+                   const std::string &b, const std::vector<std::string> &bcols) {
+    std::string on;
+    for (size_t i = 0; i < acols.size(); i++)
+      on += (on.empty() ? "" : " AND ") + a + "." + quote_ident(acols[i]) +
+            " = " + b + "." + quote_ident(bcols[i]);
+    return on;
+  };
+  std::string new_cols;
+  for (const std::string &col : new_pk)
+    new_cols += (new_cols.empty() ? "" : ", ") + quote_ident(col);
+  auto drop_helpers = [&](std::string *e) {
+    return run_sql(c, "DROP TABLE IF EXISTS " + lake_table(db, touched), e) ||
+           run_sql(c, "DROP TABLE IF EXISTS " + lake_table(db, old_keys), e) ||
+           run_sql(c, "DROP TABLE IF EXISTS " + lake_table(db, present), e);
+  };
+  // Candidates appended through the binlog-row appender, grouped by their
+  // Table_map (the columns are mapped by name).
+  using Candidates = std::vector<BinlogReader::DdlReplay::Candidate>;
+  auto append = [&](const std::string &table, const Candidates &cands,
+                    const std::function<bool(const Candidates::value_type &,
+                                             unsigned long long *)> &take,
+                    unsigned long long *count) {
+    size_t i = 0;
+    while (i < cands.size()) {
+      const TableInfo *info = cands[i].info.get();
+      std::vector<ArchivedRow> rows;
+      for (; i < cands.size() && cands[i].info.get() == info; i++) {
+        unsigned long long time = 0;
+        if (take(cands[i], &time)) rows.push_back({cands[i].row, time});
+      }
+      if (count != nullptr) *count += rows.size();
+      if (append_archived_rows(c, *info, db, table, rows, err)) return true;
+    }
+    return false;
+  };
+  if (drop_helpers(err) ||
+      run_sql(c,
+              "CREATE TABLE " + lake_table(db, touched) + " AS SELECT " +
+                  new_cols + " FROM " + target + " LIMIT 0",
+              err) ||
+      run_sql(c,
+              "CREATE TABLE " + lake_table(db, old_keys) + " AS SELECT " +
+                  new_cols + ", \"__archived_at\" FROM " + target + " LIMIT 0",
+              err) ||
+      run_sql(c,
+              "CREATE TABLE " + lake_table(db, present) + " AS SELECT * FROM " +
+                  target + " LIMIT 0",
+              err))
+    return true;
+  auto note = [&](const RemovalDecision &d) {
+    if (d.mixed) *mixed = true;
+    return d.archive;
+  };
+  // Keys touched by row events: not compared below.
+  if (append(touched, replay.touched,
+             [](const auto &, unsigned long long *) { return true; }, nullptr))
+    return true;
+  // Keys no row event touched: removed if InnoDB no longer has them.
+  const size_t last = replay.removals.size() - 1;
+  const RemovalDecision all = decide_removal(replay, 0, last);
+  if (note(all)) {
+    const std::string where =
+        "t.\"__archived_at\" IS NULL AND NOT EXISTS (SELECT 1 FROM " + target +
+        " AS n WHERE n.\"__archived_at\" IS NULL AND " +
+        match("n", mapped, "t", old_pk) + ") AND NOT EXISTS (SELECT 1 FROM " +
+        lake_table(db, touched) + " AS k WHERE " +
+        match("k", mapped, "t", old_pk) + ")";
+    std::string count;
+    if (query_value_sql(c,
+                        "SELECT count(*) FROM " + lake_table(db, old_table) +
+                            " AS t WHERE " + where,
+                        &count, err) ||
+        copy_archived_rows(c, db, old_table, db, build, column_types, renames,
+                           weight_columns, indexed, "", 0, nullptr, err, where,
+                           "make_timestamp(" + std::to_string(all.time) +
+                               "::BIGINT)"))
+      return true;
+    if (!count.empty()) *archived += std::stoull(count);
+  }
+  // Old rows a later insert of their key proves removed: from the old copy.
+  unsigned long long n_old = 0;
+  if (append(old_keys, replay.removed_old,
+             [&](const auto &cand, unsigned long long *time) {
+               const RemovalDecision d =
+                   decide_removal(replay, cand.lo, cand.hi);
+               *time = d.time;
+               return note(d);
+             },
+             &n_old))
+    return true;
+  if (n_old > 0) {
+    const std::string k = lake_table(db, old_keys);
+    const std::string where = "t.\"__archived_at\" IS NULL AND EXISTS (SELECT 1 FROM " +
+                              k + " AS k WHERE " +
+                              match("k", mapped, "t", old_pk) + ")";
+    std::string count;
+    if (query_value_sql(c,
+                        "SELECT count(*) FROM " + lake_table(db, old_table) +
+                            " AS t WHERE " + where,
+                        &count, err) ||
+        copy_archived_rows(c, db, old_table, db, build, column_types, renames,
+                           weight_columns, indexed, "", 0, nullptr, err, where,
+                           "(SELECT max(k.\"__archived_at\") FROM " + k +
+                               " AS k WHERE " +
+                               match("k", mapped, "t", old_pk) + ")"))
+      return true;
+    if (!count.empty()) *archived += std::stoull(count);
+  }
+  // Rows written in the window and removed by a later statement.
+  auto take_decided = [&](const auto &cand, unsigned long long *time) {
+    const RemovalDecision d = decide_removal(replay, cand.lo, cand.hi);
+    *time = d.time;
+    return note(d);
+  };
+  if (append(build, replay.removed_values, take_decided, archived))
+    return true;
+  // Rows present at the end of the window: removed if InnoDB does not have
+  // their key.
+  unsigned long long n_present = 0;
+  if (append(present, replay.present_values, take_decided, &n_present))
+    return true;
+  if (n_present > 0) {
+    const std::string p = lake_table(db, present);
+    const std::string where =
+        " WHERE NOT EXISTS (SELECT 1 FROM " + target +
+        " AS n WHERE n.\"__archived_at\" IS NULL AND " +
+        match("n", new_pk, "p", new_pk) + ")";
+    std::string count;
+    if (query_value_sql(c, "SELECT count(*) FROM " + p + " AS p" + where,
+                        &count, err) ||
+        run_sql(c, "INSERT INTO " + target + " SELECT p.* FROM " + p +
+                       " AS p" + where,
+                err))
+      return true;
+    if (!count.empty()) *archived += std::stoull(count);
+  }
+  if (drop_helpers(err)) return true;
+  if (*mixed) g_ddl_mixed_windows++;
   return false;
 }
 
@@ -1917,6 +2156,11 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
   // blocked during the load, so nothing after load_position concerns it.
   std::vector<BinlogReader::PurgedRows> purged;
   size_t purged_count = 0;
+  // DWL#17 17a: rows removed by TRUNCATE / DROP / TRUNCATE PARTITION in the
+  // same window, archived when tagged duckdb_avoid_purge.
+  BinlogReader::DdlReplay replay;
+  unsigned long long ddl_archived = 0;
+  bool ddl_mixed = false;
   // Sorted runs in the copy (DWL#24 24b): live runs, the purged rows read
   // back from the binary log (appended as they come: one run), the archived
   // runs.
@@ -1925,15 +2169,19 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
     const unsigned long long live =
         rows == 0 ? 0 : (rows + run_rows - 1) / run_rows;
     return std::max<unsigned long long>(
-        1, live + (purged_count > 0 ? 1 : 0) + archived_runs);
+        1, live + (purged_count > 0 ? 1 : 0) + (ddl_archived > 0 ? 1 : 0) +
+               archived_runs);
   };
   if (ddl_refresh && retain_history && !refresh_from.empty()) {
     progress.phase("reading purges from the binary log");
     std::vector<TableName> names = refresh_from.names;
     if (names.empty()) names.push_back(TableName{db, name});
+    if (refresh_from.first_removes)
+      replay.removals.push_back(
+          {refresh_from.first_tagged, refresh_from.first_time});
     if (BinlogReader::purged_rows(
             BinlogPos{refresh_from.file, refresh_from.pos}, load_position,
-            names, &purged, &err))
+            names, &purged, &err, &replay))
       return rollback("cannot read the purges of the table since the DDL "
                       "from the binary log (their rows would be lost from "
                       "the history): " +
@@ -1969,6 +2217,14 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
             for (const auto &p : purged)
               if (append_archived_rows(c, p.info, db, build_name, p.rows, e))
                 return true;
+            // Only a refresh after DDL has removals (and an old copy).
+            if (!replay.removals.empty() && existing != nullptr &&
+                archive_ddl_removed(c, db, src_table, build_name, replay,
+                                    column_types, column_renames,
+                                    weighted.size(), indexed,
+                                    split_names(existing->pk_columns),
+                                    pk_names, &ddl_archived, &ddl_mixed, e))
+              return true;
             // MTR (DWL#10 10c): a copy that differs from InnoDB, for the
             // consistency check to find: one value of the first non-key
             // column of one row set to NULL.
@@ -1993,6 +2249,19 @@ bool load_table_into_lake(THD *thd, const TABLE &table) {
           &err))
     return rollback(err);
   crash_point("duckdb_crash_load_between");
+  if (ddl_mixed)
+    DUCKDB_LOG_WARNING(
+        "%s: rows removed by TRUNCATE or DROP / TRUNCATE PARTITION while its "
+        "copy waited for its refresh, by statements tagged duckdb_avoid_purge "
+        "and untagged ones: which removed which rows is unknown, so they are "
+        "all kept as archived rows (duckdb_history_ddl_mixed_windows); "
+        "duckdb_history_delete removes those that should be gone",
+        full.c_str());
+  if (ddl_archived > 0)
+    DUCKDB_LOG_INFO(
+        "%s: %llu rows removed by TRUNCATE or DROP / TRUNCATE PARTITION "
+        "tagged duckdb_avoid_purge kept as archived rows",
+        full.c_str(), ddl_archived);
 
   // From here a failure rolls back T2 and drops the build table.
   auto fail_t2 = [&](const std::string &msg) {
@@ -2532,5 +2801,7 @@ bool rewrite_copy(THD *thd, const std::string &db, const std::string &name,
   DUCKDB_LOG_INFO("%s", text);
   return false;
 }
+
+unsigned long long ddl_mixed_windows() { return g_ddl_mixed_windows.load(); }
 
 }  // namespace duckdb_se

@@ -2553,7 +2553,7 @@ in <a href="../../architecture/ddl-refresh/">DDL refresh</a>.</p>
 </tr>
 <tr>
 <td><code>ALTER TABLE ... MODIFY</code> / <code>CHANGE</code> with another type, nullability or collation; <code>ADD COLUMN</code> with a computed value (<code>AUTO_INCREMENT</code>, <code>CURRENT_TIMESTAMP</code>, an expression, a generated column, <code>NOT NULL</code> without a default); <code>CONVERT TO</code>; a primary key change; <code>TRUNCATE</code>; <code>DROP PARTITION</code></td>
-<td><strong>Refreshed</strong> from InnoDB. Archived rows are kept and converted to the new types; renamed columns keep their values; rows purged between the DDL and the refresh are read back from the binary log and kept as archived rows.</td>
+<td><strong>Refreshed</strong> from InnoDB. Archived rows are kept and converted to the new types; renamed columns keep their values; rows purged between the DDL and the refresh are read back from the binary log and kept as archived rows. In a tagged transaction, <code>TRUNCATE</code> and <code>DROP</code> / <code>TRUNCATE PARTITION</code> keep the rows they remove as archived rows (<a href="../history/#archiving-partitions">Archiving partitions</a>).</td>
 </tr>
 <tr>
 <td><code>ADD</code> / <code>DROP INDEX</code>, <code>COMMENT</code>, <code>ALGORITHM</code>, <code>SET DEFAULT</code>, <code>ADD</code> / <code>REORGANIZE</code> / <code>COALESCE PARTITION</code> and other index, partition layout or option changes</td>

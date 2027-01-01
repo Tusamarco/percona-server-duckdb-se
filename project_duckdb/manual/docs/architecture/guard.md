@@ -184,7 +184,7 @@ errant transaction. See [Replicas](../config/replicas.md) and
 
 ## The guard's other duties
 
-The same audit plugin carries four checks that are not about scope,
+The same audit plugin carries five checks that are not about scope,
 because they need the same server events:
 
 - **`SET_VAR` hints the server would ignore.** A `SET_VAR` hint on a
@@ -223,6 +223,13 @@ because they need the same server events:
   held) it waits for the copy's refresh
   ([`duckdb_ddl_wait_refresh`](../reference/variables.md#duckdb_ddl_wait_refresh)).
   See [DDL refresh](ddl-refresh.md).
+- **Durability of history copies.** While history copies exist, the
+  guard refuses `SET GLOBAL`, `SET PERSIST` and `SET PERSIST_ONLY` of
+  `sync_binlog` or `innodb_flush_log_at_trx_commit` to anything but the
+  constant 1, at the global variable set event, before the value changes.
+  The event carries the text of the value, not its result, so an
+  expression or a user variable is refused even when it is 1. See
+  [Durability of history copies](../config/server.md#history-copies).
 - **Internal sessions and read-only servers.** The plugin's internal
   sessions (the refresh after a DDL) write only to DuckDB; at their
   pre-parse event the guard lets them pass `read_only` and
@@ -241,7 +248,7 @@ SHOW GLOBAL STATUS LIKE 'duckdb_guard%';
 | Status variable | Counts |
 |---|---|
 | [`duckdb_guard_forced`](../reference/status.md#duckdb_guard_forced) | statements marked secondary-only (FULL scope reads sent to DuckDB) |
-| [`duckdb_guard_rejected`](../reference/status.md#duckdb_guard_rejected) | statements the guard stopped with an error: the scope checks above, and the writes refused because the binary log would not carry them in full |
+| [`duckdb_guard_rejected`](../reference/status.md#duckdb_guard_rejected) | statements the guard stopped with an error: the scope checks above and the other duties (writes the binary log would not carry in full, ignored `SET_VAR` hints, history requests tables, durability settings) |
 
 A `FULL` query that the guard let through but DuckDB could not run is
 counted in

@@ -68,6 +68,11 @@ struct DdlStatement {
       load decides whether a rebuild is needed (retain_history) or only
       metadata (history_undo_days). */
   std::vector<TableName> attribute_only;
+  /** Tables whose rows the statement removes without row events (DWL#17
+      17a): TRUNCATE TABLE, ALTER TABLE ... DROP / TRUNCATE PARTITION. Each
+      is in `refresh` too. In a duckdb_avoid_purge transaction a history
+      copy keeps the removed rows as archived rows. */
+  std::vector<TableName> removes_rows;
 
   bool empty() const {
     return refresh.empty() && renames.empty() && attribute_only.empty();
@@ -117,6 +122,13 @@ struct RefreshFrom {
   std::string file;
   unsigned long long pos{0};
   std::vector<TableName> names;
+  /** DWL#17 17a: the statement at `file:pos` (the first of the refresh)
+      removes rows of the table, in a transaction tagged duckdb_avoid_purge
+      or not, committed at `first_time` (microseconds since the epoch). The
+      later statements of the refresh are read from the binary log. */
+  bool first_removes{false};
+  bool first_tagged{false};
+  unsigned long long first_time{0};
   bool empty() const { return file.empty(); }
 };
 /** For lake.__mysql.tables.pending_from, and back (empty if invalid). */

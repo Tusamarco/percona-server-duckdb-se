@@ -191,6 +191,9 @@ class Registry {
     TableState state;
     std::string load_gtid_set;
   };
+  /** A history copy in the lake ("db.table", stale ones included: they
+      hold archived rows too), or empty if there is none (DWL#17 17b). */
+  std::string first_history_copy();
   /** Every table in the lake, sorted by schema and name. */
   std::vector<Listed> list();
   /** Earliest load position among usable tables; false if there is none. */

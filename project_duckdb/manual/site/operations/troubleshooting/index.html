@@ -2204,6 +2204,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#durability-stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Writes stopped: durability of history copies
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#gap" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2598,6 +2609,17 @@
     <span class="md-ellipsis">
       
         The binary log disk runs short
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#durability-stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Writes stopped: durability of history copies
       
     </span>
   </a>
@@ -3093,6 +3115,20 @@ Ways out:</p>
 still short, we do not stop again until the free space has risen above the
 limit and fallen below it again. With <code>duckdb_binlog_disk_action = NONE</code>
 nothing of this happens.</p>
+<h3 id="durability-stop">Writes stopped: durability of history copies<a class="headerlink" href="#durability-stop" title="Permanent link">&para;</a></h3>
+<p>A server started with <code>sync_binlog</code> or <code>innodb_flush_log_at_trx_commit</code>
+other than 1 while history copies exist stops writes the same way, within
+about five seconds, whatever <code>duckdb_binlog_disk_action</code> says: a source
+becomes <code>super_read_only</code>, a replica stops its receiver. The error log
+names the values, one history copy and what we ran
+(<code>... while history copies exist (db.h is one) ...</code>);
+<code>duckdb_binlog_disk_stop</code> stays <code>OFF</code>, as the disk is not the cause.</p>
+<p>Way out: <code>SET GLOBAL sync_binlog = 1</code> and <code>SET GLOBAL
+innodb_flush_log_at_trx_commit = 1</code>, fix the configuration file (or <code>SET
+PERSIST</code>), then <code>SET GLOBAL super_read_only = OFF</code> (and <code>read_only = OFF</code>)
+or <code>START REPLICA IO_THREAD</code>. We never undo the stop; if it is undone
+without fixing the values, we stop again only after both have been 1. See
+<a href="../../config/server/#history-copies">Durability of history copies</a>.</p>
 <h3 id="gap">Binary logs purged before the applier read them<a class="headerlink" href="#gap" title="Permanent link">&para;</a></h3>
 <p>This happens when binary logs are purged while <code>duckdb_enable = OFF</code>, when
 the server was down too long, or when <code>binlog_expire_logs_seconds</code> is

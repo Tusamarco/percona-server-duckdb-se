@@ -1,0 +1,75 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#17 17a (2026-12-31): a tagged DROP PARTITION and an untagged
+# TRUNCATE PARTITION on the source reach the replica with their GTIDs (the
+# tag kept); the replica's applier reads them from its own binary log and
+# its copy keeps the same archived rows as the source's.
+--source include/have_binlog_format_row.inc
+--let $rpl_skip_start_slave= 0
+--source include/rpl/init_source_replica.inc
+--source ../include/have_duckdb.inc
+--connection slave
+--source ../include/have_duckdb.inc
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+--connection master
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+
+CREATE TABLE hr (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+  SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+                          PARTITION p2 VALUES LESS THAN (2030),
+                          PARTITION p3 VALUES LESS THAN (2040));
+INSERT INTO hr VALUES (1, 2019, 'a'), (2, 2019, 'b'), (3, 2025, 'c'),
+                      (5, 2035, 'e');
+ALTER TABLE hr SECONDARY_LOAD;
+--source include/rpl/sync_to_replica.inc
+--connection master
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hr DROP PARTITION p1;
+SET gtid_next = 'AUTOMATIC';
+ALTER TABLE hr TRUNCATE PARTITION p3;
+--replace_regex / at [^ ]+:[0-9]+/ at <binlog position>/
+SELECT duckdb_check_copy('test.hr') AS result;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+--echo # source: 1, 2 archived, 3 live, 5 gone
+SELECT id, y, v FROM hr ORDER BY id;
+SET SESSION use_secondary_engine = DEFAULT, duckdb_history_scope = LIVE;
+--source include/rpl/sync_to_replica.inc
+--replace_regex / at [^ ]+:[0-9]+/ at <binlog position>/
+SELECT duckdb_check_copy('test.hr') AS result;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+--echo # replica: the same
+SELECT id, y, v FROM hr ORDER BY id;
+SET SESSION use_secondary_engine = DEFAULT, duckdb_history_scope = LIVE;
+
+--connection master
+DROP TABLE hr;
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.hr';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--source include/rpl/sync_to_replica.inc
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.hr';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+--connection master
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+--source include/rpl/deinit.inc

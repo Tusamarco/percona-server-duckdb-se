@@ -27,6 +27,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "my_sys.h"
@@ -1842,7 +1843,9 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
     // position: it is refreshed too.
     if (to_refresh(t))
       refresh_copy(t, ddl.column_renames, at, false,
-                   ddl.in_place_candidate ? &ddl.column_ops : nullptr);
+                   ddl.in_place_candidate ? &ddl.column_ops : nullptr,
+                   std::find(ddl.removes_rows.begin(), ddl.removes_rows.end(),
+                             t) != ddl.removes_rows.end());
   }
   // SECONDARY_ENGINE_ATTRIBUTE alone (DWL#8): the load applies a
   // history_undo_days change as metadata, a retain_history change as a
@@ -1866,7 +1869,8 @@ bool BinlogReader::handle_ddl(const DdlStatement &ddl, const BinlogPos &at,
 void BinlogReader::refresh_copy(const TableName &t,
                                 const ColumnRenames &ddl_renames,
                                 const BinlogPos &at, bool attribute_only,
-                                const ColumnOps *in_place_ops) {
+                                const ColumnOps *in_place_ops,
+                                bool removes_rows) {
   TableState state;
   if (!Registry::instance().snapshot(t.db, t.table, &state)) return;
   // Where the copy stopped being applied (DWL#11 11c-1): this statement, or
@@ -1888,6 +1892,11 @@ void BinlogReader::refresh_copy(const TableName &t,
     from.file = at.file;
     from.pos = at.pos;
     from.names = {t};
+    // DWL#17 17a: whether this statement removed rows, and its tag: the
+    // refresh reads only the statements after it from the binary log.
+    from.first_removes = removes_rows;
+    from.first_tagged = removes_rows && m_trx.purge;
+    from.first_time = removes_rows ? m_trx.commit_time : 0;
   }
   const bool in_place = in_place_ops != nullptr && !state.refresh_pending;
   if (attribute_only) {
@@ -2174,17 +2183,71 @@ bool BinlogReader::handle_payload(const char *buf,
 
 bool BinlogReader::purged_rows(const BinlogPos &from, const BinlogPos &to,
                                const std::vector<TableName> &names,
-                               std::vector<PurgedRows> *out, std::string *err) {
+                               std::vector<PurgedRows> *out, std::string *err,
+                               DdlReplay *replay) {
   if (from.empty() || !(from < to)) return false;
   const auto start = std::chrono::steady_clock::now();
   bool purge = false;
   uint64_t commit_time = 0;
-  std::map<unsigned long long, TableInfo> tables;  // Table_map id -> info
+  // Table_map id -> info, of the current transaction.
+  std::map<unsigned long long, std::shared_ptr<const TableInfo>> tables;
   const TableInfo *grouped = nullptr;  // the info of out->back()
   auto wanted = [&names](const std::string &db, const std::string &table) {
     return std::any_of(names.begin(), names.end(), [&](const TableName &t) {
       return t.db == db && t.table == table;
     });
+  };
+  // DWL#17 17a: the replay per primary key (DdlReplay). A key's old row
+  // (in the old copy) is there until its first row event says otherwise.
+  enum class KeySt { OLD, PRESENT, ABSENT };
+  struct KeyState {
+    KeySt st{KeySt::OLD};
+    std::shared_ptr<const TableInfo> info;
+    Row row;
+    size_t epoch{0};  // removal statements before the row was last seen
+  };
+  std::unordered_map<std::string, KeyState> keys;
+  auto key_of = [](const TableInfo &info, const Row &row) {
+    return TableChanges(info.primary_key, true).key_of(row);
+  };
+  auto epoch = [&replay]() { return replay->removals.size(); };
+  // A row written under its key (an insert, an update's after image).
+  auto written = [&](const std::shared_ptr<const TableInfo> &info,
+                     Row &&row) {
+    auto [it, fresh] = keys.try_emplace(key_of(*info, row));
+    KeyState &ks = it->second;
+    if (fresh) {
+      // The key's old row, if the old copy has it, was removed by one of
+      // the statements so far: the insert would have failed otherwise.
+      if (epoch() > 0)
+        replay->removed_old.push_back({info, row, 0, epoch() - 1});
+      replay->touched.push_back({info, row, 0, 0});
+    } else if (ks.st == KeySt::PRESENT && ks.epoch < epoch()) {
+      // Present when last seen, written again: a statement in between
+      // removed that row.
+      replay->removed_values.push_back(
+          {ks.info, std::move(ks.row), ks.epoch, epoch() - 1});
+    }
+    ks.st = KeySt::PRESENT;
+    ks.info = info;
+    ks.row = std::move(row);
+    ks.epoch = epoch();
+  };
+  // A row removed under its key (a delete, an update's before image): it
+  // was there until then.
+  auto removed = [&](const std::shared_ptr<const TableInfo> &info,
+                     const Row &row) {
+    auto [it, fresh] = keys.try_emplace(key_of(*info, row));
+    if (fresh) replay->touched.push_back({info, row, 0, 0});
+    it->second.st = KeySt::ABSENT;
+    it->second.row.clear();
+    it->second.info.reset();
+  };
+  auto complete = [](const TableInfo &info, const std::vector<uint8_t> &bits) {
+    for (size_t i = 0; i < info.columns.size(); i++)
+      if (i / 8 >= bits.size() || ((bits[i / 8] >> (i % 8)) & 1) == 0)
+        return false;
+    return true;
   };
   // One event; a compressed transaction payload calls it for its events.
   std::function<bool(const unsigned char *, const BinlogPos &,
@@ -2196,7 +2259,8 @@ bool BinlogReader::purged_rows(const BinlogPos &from, const BinlogPos &to,
       *err = "format description of " + at.file + " not read before its events";
       return true;
     }
-    switch (static_cast<bev::Log_event_type>(data[EVENT_TYPE_OFFSET])) {
+    const auto type = static_cast<bev::Log_event_type>(data[EVENT_TYPE_OFFSET]);
+    switch (type) {
       case bev::GTID_LOG_EVENT:
       case bev::GTID_TAGGED_LOG_EVENT: {
         bev::Gtid_event ev(buf, &fde);
@@ -2210,14 +2274,32 @@ bool BinlogReader::purged_rows(const BinlogPos &from, const BinlogPos &to,
         grouped = nullptr;
         return false;
       }
+      case bev::QUERY_EVENT: {
+        // DWL#17 17a: a statement that removes rows of the table.
+        if (replay == nullptr) return false;
+        bev::Query_event ev(buf, &fde, bev::QUERY_EVENT);
+        if (!ev.header()->get_is_valid()) return invalid_event("Query", at, err);
+        const std::string query(ev.query, ev.q_len);
+        if (query == "BEGIN" || query == "COMMIT") return false;
+        const std::string db =
+            ev.db != nullptr ? std::string(ev.db, ev.db_len) : std::string();
+        const DdlStatement ddl =
+            parse_ddl(query, db, lower_case_table_names != 0);
+        for (const TableName &t : ddl.removes_rows)
+          if (wanted(t.db, t.table)) {
+            replay->removals.push_back({purge, commit_time});
+            break;
+          }
+        return false;
+      }
       case bev::TABLE_MAP_EVENT: {
-        if (!purge) return false;
+        if (!purge && replay == nullptr) return false;
         bev::Table_map_event ev(buf, &fde);
         if (!ev.header()->get_is_valid())
           return invalid_event("Table_map", at, err);
         if (!wanted(ev.m_dbnam, ev.m_tblnam)) return false;
-        TableInfo info;
-        if (table_info(ev, &info, err)) {
+        auto info = std::make_shared<TableInfo>();
+        if (table_info(ev, info.get(), err)) {
           *err = ev.m_dbnam + "." + ev.m_tblnam + ": " + *err;
           return true;
         }
@@ -2225,34 +2307,57 @@ bool BinlogReader::purged_rows(const BinlogPos &from, const BinlogPos &to,
         grouped = nullptr;
         return false;
       }
+      case bev::WRITE_ROWS_EVENT:
+      case bev::UPDATE_ROWS_EVENT:
+      case bev::PARTIAL_UPDATE_ROWS_EVENT:
       case bev::DELETE_ROWS_EVENT: {
-        if (!purge || tables.empty()) return false;
+        const bool is_delete = type == bev::DELETE_ROWS_EVENT;
+        if (tables.empty() || (replay == nullptr && !(purge && is_delete)))
+          return false;
         RowsEventHeader ev(buf, &fde);
         if (!ev.header()->get_is_valid())
-          return invalid_event("Delete_rows", at, err);
+          return invalid_event("Rows", at, err);
         auto it = tables.find(ev.table_id());
         if (it == tables.end()) return false;
-        const TableInfo &info = it->second;
-        const std::vector<uint8_t> &bits = ev.before_columns();
-        for (size_t i = 0; i < info.columns.size(); i++)
-          if (i / 8 >= bits.size() || ((bits[i / 8] >> (i % 8)) & 1) == 0) {
-            *err = "partial row image in a purge of " + info.db + "." +
-                   info.table + " before " + at.file + ":" +
-                   std::to_string(at.pos);
-            return true;
-          }
-        if (grouped != &info) {
-          out->push_back(PurgedRows{info, {}});
-          grouped = &info;
+        const std::shared_ptr<const TableInfo> &info = it->second;
+        if (type == bev::PARTIAL_UPDATE_ROWS_EVENT) {
+          *err = "partial JSON update of " + info->db + "." + info->table +
+                 " before " + at.file + ":" + std::to_string(at.pos);
+          return true;
+        }
+        const bool needs_before = type != bev::WRITE_ROWS_EVENT;
+        const bool needs_after = !is_delete;
+        if ((needs_before && !complete(*info, ev.before_columns())) ||
+            (needs_after && !complete(*info, ev.after_columns()))) {
+          *err = std::string("partial row image in ") +
+                 (purge && is_delete ? "a purge" : "a change") + " of " +
+                 info->db + "." + info->table + " before " + at.file + ":" +
+                 std::to_string(at.pos);
+          return true;
+        }
+        if (purge && is_delete && grouped != info.get()) {
+          out->push_back(PurgedRows{*info, {}});
+          grouped = info.get();
         }
         const std::vector<uint8_t> &rows = ev.rows();
         const unsigned char *pos = rows.data();
         // The event library appends one zero byte after the row data.
         const unsigned char *end = pos + (rows.empty() ? 0 : rows.size() - 1);
         while (pos < end) {
-          Row before;
-          if (decode_row(info, bits, &pos, end, &before, err)) return true;
-          out->back().rows.push_back(ArchivedRow{std::move(before), commit_time});
+          Row before, after;
+          if (needs_before &&
+              decode_row(*info, ev.before_columns(), &pos, end, &before, err))
+            return true;
+          if (needs_after &&
+              decode_row(*info, ev.after_columns(), &pos, end, &after, err))
+            return true;
+          if (replay != nullptr) {
+            if (needs_before) removed(info, before);
+            if (needs_after) written(info, std::move(after));
+          }
+          if (purge && is_delete)
+            out->back().rows.push_back(
+                ArchivedRow{std::move(before), commit_time});
         }
         return false;
       }
@@ -2326,6 +2431,11 @@ bool BinlogReader::purged_rows(const BinlogPos &from, const BinlogPos &to,
     }
     at = BinlogPos{next, 0};
   }
+  if (replay != nullptr)
+    for (auto &[key, ks] : keys)
+      if (ks.st == KeySt::PRESENT && ks.epoch < epoch())
+        replay->present_values.push_back(
+            {ks.info, std::move(ks.row), ks.epoch, epoch() - 1});
   size_t rows = 0;
   for (const PurgedRows &p : *out) rows += p.rows.size();
   if (rows > 0)

@@ -429,9 +429,53 @@ int check_unapplied_hints(THD *thd) {
   });
 }
 
+// DWL#17 17b: a history copy holds rows that exist nowhere else, and a
+// crash may only lose what InnoDB and the binary log lose together. While
+// history copies exist, SET GLOBAL / PERSIST / PERSIST_ONLY of sync_binlog
+// or innodb_flush_log_at_trx_commit must set the constant 1. The event
+// carries the text of the value expression (set_var::check), so we accept
+// the literal 1 (the server refuses a quoted one for these numeric
+// variables before the event) and refuse anything else, expressions and
+// variables included: we cannot evaluate them here, and in doubt we keep
+// the history safe. SET ... = DEFAULT raises no event (its value is 1).
+bool durable_value_text(const MYSQL_LEX_CSTRING &value) {
+  std::string text(value.str == nullptr ? "" : value.str,
+                   value.str == nullptr ? 0 : value.length);
+  const auto first = text.find_first_not_of(" \t");
+  if (first == std::string::npos) return false;
+  text = text.substr(first, text.find_last_not_of(" \t") - first + 1);
+  return text == "1";
+}
+
+int on_global_variable_set(THD *thd, const mysql_event_global_variable *ev) {
+  if (ev->event_subclass != MYSQL_AUDIT_GLOBAL_VARIABLE_SET) return 0;
+  if (ev->variable_name.str == nullptr) return 0;
+  const std::string name(ev->variable_name.str, ev->variable_name.length);
+  if (native_strcasecmp(name.c_str(), "sync_binlog") != 0 &&
+      native_strcasecmp(name.c_str(), "innodb_flush_log_at_trx_commit") != 0)
+    return 0;
+  if (durable_value_text(ev->variable_value)) return 0;
+  const std::string history = Registry::instance().first_history_copy();
+  if (history.empty()) return 0;
+  return stop(thd, "duckdb_guard: " + name +
+                       " must stay 1 while history copies exist (" + history +
+                       " is one): with another value a crash can lose "
+                       "history that exists only in DuckDB");
+}
+
 int guard_notify(MYSQL_THD thd, mysql_event_class_t event_class,
                  const void *event) {
   if (thd == nullptr) return 0;
+  if (event_class == MYSQL_AUDIT_GLOBAL_VARIABLE_CLASS) {
+    try {
+      return on_global_variable_set(
+          thd, static_cast<const mysql_event_global_variable *>(event));
+    } catch (...) {
+      my_error(ER_SECONDARY_ENGINE_PLUGIN, MYF(0),
+               "duckdb_guard: internal error while checking the statement");
+      return 1;
+    }
+  }
   if (event_class == MYSQL_AUDIT_QUERY_CLASS) {
     try {
       on_statement_end(thd, static_cast<const mysql_event_query *>(event));
@@ -504,7 +548,7 @@ st_mysql_audit guard_descriptor = {
                                 MYSQL_AUDIT_TABLE_ACCESS_INSERT |
                                 MYSQL_AUDIT_TABLE_ACCESS_UPDATE |
                                 MYSQL_AUDIT_TABLE_ACCESS_DELETE),
-     0, 0, 0, 0, static_cast<unsigned long>(MYSQL_AUDIT_QUERY_STATUS_END), 0,
+     static_cast<unsigned long>(MYSQL_AUDIT_GLOBAL_VARIABLE_SET), 0, 0, 0, static_cast<unsigned long>(MYSQL_AUDIT_QUERY_STATUS_END), 0,
      0}};
 
 int guard_init(MYSQL_PLUGIN) {

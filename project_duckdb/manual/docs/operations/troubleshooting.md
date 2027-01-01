@@ -228,6 +228,23 @@ still short, we do not stop again until the free space has risen above the
 limit and fallen below it again. With `duckdb_binlog_disk_action = NONE`
 nothing of this happens.
 
+### Writes stopped: durability of history copies {#durability-stop}
+
+A server started with `sync_binlog` or `innodb_flush_log_at_trx_commit`
+other than 1 while history copies exist stops writes the same way, within
+about five seconds, whatever `duckdb_binlog_disk_action` says: a source
+becomes `super_read_only`, a replica stops its receiver. The error log
+names the values, one history copy and what we ran
+(`... while history copies exist (db.h is one) ...`);
+`duckdb_binlog_disk_stop` stays `OFF`, as the disk is not the cause.
+
+Way out: `SET GLOBAL sync_binlog = 1` and `SET GLOBAL
+innodb_flush_log_at_trx_commit = 1`, fix the configuration file (or `SET
+PERSIST`), then `SET GLOBAL super_read_only = OFF` (and `read_only = OFF`)
+or `START REPLICA IO_THREAD`. We never undo the stop; if it is undone
+without fixing the values, we stop again only after both have been 1. See
+[Durability of history copies](../config/server.md#history-copies).
+
 ### Binary logs purged before the applier read them {#gap}
 
 This happens when binary logs are purged while `duckdb_enable = OFF`, when

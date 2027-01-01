@@ -29,9 +29,13 @@
 #include "sql/binlog.h"                        // mysql_bin_log
 #include "sql/mysqld.h"                        // super_read_only
 #include "sql/rpl_channel_service_interface.h" // is_any_slave_channel_running
+#include "sql/sql_class.h"                     // THD::store_globals
+#include "sql/sql_thd_internal_api.h"          // create_internal_thd
 #include "storage/duckdb/duckdb_binlog_reader.h"
 #include "storage/duckdb/duckdb_log.h"
+#include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_session.h"
+#include "storage/duckdb/ha_duckdb.h"
 
 namespace duckdb_se {
 
@@ -93,25 +97,33 @@ void check_undone() {
   }
 }
 
+// Stops what writes: a replica receiving from its source stops receiving;
+// its SQL thread goes on and applies the relay log it has (Marco,
+// 2026-12-29). Otherwise the server stops accepting writes; our internal
+// sessions pass super_read_only (they write only to DuckDB). The kind of
+// stop made, or kNoStop on error (*sql, *err, *sql_errno say why).
+int run_stop(std::string *sql, std::string *err, unsigned *sql_errno) {
+  const bool replica = is_any_slave_channel_running(CHANNEL_RECEIVER_THREAD);
+  *sql = replica ? "STOP REPLICA IO_THREAD" : "SET GLOBAL super_read_only = ON";
+  if (run_internal_statements({*sql}, err, sql_errno)) return kNoStop;
+  return replica ? kReceiver : kReadOnly;
+}
+
 // Stops what writes binary logs. true when the stop is in force.
 bool make_stop(const std::string &facts) {
-  // A replica receiving from its source stops receiving; its SQL thread goes
-  // on and removes the relay log it applies (Marco, 2026-12-29). Otherwise
-  // the server stops accepting writes; our internal sessions pass
-  // super_read_only (they write only to DuckDB).
-  const bool replica = is_any_slave_channel_running(CHANNEL_RECEIVER_THREAD);
-  const std::string sql =
-      replica ? "STOP REPLICA IO_THREAD" : "SET GLOBAL super_read_only = ON";
+  std::string sql;
   std::string err;
   unsigned sql_errno = 0;
-  if (run_internal_statements({sql}, &err, &sql_errno)) {
+  const int kind = run_stop(&sql, &err, &sql_errno);
+  if (kind == kNoStop) {
     DUCKDB_LOG_ERROR(
         "binary log disk short: %s; could not run '%s' (%u: %s): the binary "
         "log disk may fill up",
         facts.c_str(), sql.c_str(), sql_errno, err.c_str());
     return false;
   }
-  g_stop_kind = replica ? kReceiver : kReadOnly;
+  const bool replica = kind == kReceiver;
+  g_stop_kind = kind;
   DUCKDB_LOG_ERROR(
       "binary log disk short: %s. We ran '%s' so that the disk does not fill "
       "up (duckdb_binlog_disk_action = STOP). Ways out: make the DuckDB "
@@ -181,11 +193,71 @@ void check(Watch *w) {
                        facts);
 }
 
+// DWL#17 17b: history copies hold rows that exist nowhere else, so they
+// need sync_binlog = 1 and innodb_flush_log_at_trx_commit = 1 (SECONDARY_
+// LOAD requires them, duckdb_guard refuses SET GLOBAL to anything else).
+// A server started with other values (my.cnf, command line) gets the same
+// stop as a short binary log disk, whatever duckdb_binlog_disk_action
+// says: we keep the history safe first. We never undo the stop; the DBA
+// does, after setting the values back. The check is armed again once both
+// values are 1.
+struct Durability {
+  bool armed{true};
+  int stop_kind{kNoStop};  // the stop we made, while the DBA keeps it
+};
+
+void check_durability(Durability *d) {
+  if (d->stop_kind == kReadOnly && !super_read_only) d->stop_kind = kNoStop;
+  if (d->stop_kind == kReceiver &&
+      is_any_slave_channel_running(CHANNEL_RECEIVER_THREAD))
+    d->stop_kind = kNoStop;
+  unsigned long flush = 1;
+  // Not readable (no session): we check at the next tick.
+  if (!innodb_flush_log_at_trx_commit(&flush)) return;
+  const unsigned long sync = sync_binlog_period;
+  if (sync == 1 && flush == 1) {
+    d->armed = true;
+    return;
+  }
+  if (!d->armed) return;
+  const std::string history = Registry::instance().first_history_copy();
+  if (history.empty()) return;
+  if (!internal_statements_available()) return;
+  char facts[512];
+  snprintf(facts, sizeof(facts),
+           "sync_binlog = %lu, innodb_flush_log_at_trx_commit = %lu while "
+           "history copies exist (%s is one): a crash can lose history that "
+           "exists only in DuckDB",
+           sync, flush, history.c_str());
+  std::string sql;
+  std::string err;
+  unsigned sql_errno = 0;
+  const int kind = run_stop(&sql, &err, &sql_errno);
+  d->armed = false;  // one stop, or one error, per weak period
+  if (kind == kNoStop) {
+    DUCKDB_LOG_ERROR("%s; could not run '%s' (%u: %s)", facts, sql.c_str(),
+                     sql_errno, err.c_str());
+    return;
+  }
+  d->stop_kind = kind;
+  DUCKDB_LOG_ERROR(
+      "%s. We ran '%s'. Way out: SET GLOBAL sync_binlog = 1, SET GLOBAL "
+      "innodb_flush_log_at_trx_commit = 1 (and in the configuration file), "
+      "then %s",
+      facts, sql.c_str(),
+      kind == kReceiver ? "START REPLICA IO_THREAD"
+                        : "SET GLOBAL super_read_only = OFF");
+}
+
 void *thread_main(void *) {
   my_thread_init();
   // The stop runs in an internal session.
   const bool attached = !session_thread_attach();
   Watch w;
+  Durability d;
+  // A THD of its own, as the binlog reader has: the durability check reads
+  // innodb_flush_log_at_trx_commit through a service that needs current_thd.
+  THD *own_thd = create_internal_thd();
   std::unique_lock<std::mutex> lk(g_mutex);
   while (!g_stop_thread) {
     const auto tick = DBUG_EVALUATE_IF("duckdb_binlog_disk_short",
@@ -199,9 +271,20 @@ void *thread_main(void *) {
     } catch (...) {
       // Monitoring never stops the server.
     }
+    try {
+      // A stop through an internal session may leave the thread without one.
+      if (own_thd != nullptr && current_thd != own_thd)
+        own_thd->store_globals();
+      check_durability(&d);
+    } catch (...) {
+    }
     lk.lock();
   }
   lk.unlock();
+  if (own_thd != nullptr) {
+    if (current_thd != own_thd) own_thd->store_globals();
+    destroy_internal_thd(own_thd);
+  }
   session_thread_end(attached);
   my_thread_exit(nullptr);
   return nullptr;

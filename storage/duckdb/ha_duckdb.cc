@@ -198,6 +198,31 @@ bool server_container_aware() {
   return std::string(value, length) == "ON";
 }
 
+}  // namespace
+
+// DWL#17 17b: InnoDB's variable is not a server global we can read, so we
+// read it as text through the service, as above.
+bool innodb_flush_log_at_trx_commit(unsigned long *value) {
+  if (current_thd == nullptr) return false;
+  my_service<SERVICE_TYPE(mysql_system_variable_reader)> reader(
+      "mysql_system_variable_reader", reg_srv);
+  if (!reader.is_valid()) return false;
+  char buffer[24] = {0};
+  char *text = buffer;
+  size_t length = sizeof(buffer) - 1;
+  if (reader->get(nullptr, "GLOBAL", "mysql_server",
+                  "innodb_flush_log_at_trx_commit",
+                  reinterpret_cast<void **>(&text), &length) != 0)
+    return false;
+  const std::string str(text, length);
+  if (str.empty() || str.find_first_not_of("0123456789") != std::string::npos)
+    return false;
+  *value = std::stoul(str);
+  return true;
+}
+
+namespace {
+
 void init_cpu_count() {
   init_container_aware(server_container_aware());
   CpuCount c;
@@ -1372,6 +1397,11 @@ int show_ddl_failures(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().ddl_failures);
 }
 
+// DWL#17 17a.
+int show_ddl_mixed_windows(THD *, SHOW_VAR *var, char *buff) {
+  return show_number(var, buff, ddl_mixed_windows());
+}
+
 int show_archived_rows(THD *, SHOW_VAR *var, char *buff) {
   return show_number(var, buff, safe_status().archived_rows);
 }
@@ -1717,6 +1747,9 @@ SHOW_VAR duckdb_status_variables[] = {
      SHOW_SCOPE_GLOBAL},
     {"duckdb_apply_purge_transactions",
      reinterpret_cast<char *>(&show_purge_transactions), SHOW_FUNC,
+     SHOW_SCOPE_GLOBAL},
+    {"duckdb_history_ddl_mixed_windows",
+     reinterpret_cast<char *>(&show_ddl_mixed_windows), SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
 
     {"duckdb_applied_file", reinterpret_cast<char *>(&show_applied_file),

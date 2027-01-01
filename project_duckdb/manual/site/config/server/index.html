@@ -922,6 +922,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Durability">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#history-copies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        History copies
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2469,6 +2486,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Durability">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#history-copies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        History copies
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2548,8 +2582,8 @@ the commented ones show their defaults.</p>
 <span class="na">gtid_mode</span><span class="w">                 </span><span class="o">=</span><span class="w"> </span><span class="s">ON</span>
 <span class="na">enforce_gtid_consistency</span><span class="w">  </span><span class="o">=</span><span class="w"> </span><span class="s">ON</span>
 <span class="na">binlog_order_commits</span><span class="w">      </span><span class="o">=</span><span class="w"> </span><span class="s">ON</span><span class="w">       </span><span class="c1"># required (the default)</span>
-<span class="na">sync_binlog</span><span class="w">               </span><span class="o">=</span><span class="w"> </span><span class="s">1</span><span class="w">        </span><span class="c1"># required for tables with retain_history,</span>
-<span class="na">innodb_flush_log_at_trx_commit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">1</span><span class="w">   </span><span class="c1"># and recommended for all tables: see below</span>
+<span class="na">sync_binlog</span><span class="w">               </span><span class="o">=</span><span class="w"> </span><span class="s">1</span><span class="w">        </span><span class="c1"># both required for tables with retain_history,</span>
+<span class="na">innodb_flush_log_at_trx_commit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">1</span><span class="w">   </span><span class="c1"># recommended for all tables: see below</span>
 <span class="na">binlog_encryption</span><span class="w">         </span><span class="o">=</span><span class="w"> </span><span class="s">OFF</span><span class="w">      </span><span class="c1"># encrypted binary logs are not supported</span>
 <span class="c1"># binlog_transaction_compression = ON  is supported</span>
 
@@ -2598,7 +2632,8 @@ therefore hold every change, in full, in commit order. <code>SECONDARY_LOAD</cod
 checks the settings below and refuses to load a table when a required one
 does not match (<code>SECONDARY_LOAD requires binlog_format=ROW</code>, for example).
 For a classic table, <code>sync_binlog</code> other than 1 gives a warning instead;
-<code>innodb_flush_log_at_trx_commit</code> is not checked.
+<code>innodb_flush_log_at_trx_commit</code> is checked only for tables with
+<code>retain_history</code>.
 <code>enforce_gtid_consistency = ON</code> is needed by the server itself for
 <code>gtid_mode = ON</code>.</p>
 <table>
@@ -2648,7 +2683,7 @@ For a classic table, <code>sync_binlog</code> other than 1 gives a warning inste
 <tr>
 <td><a href="https://dev.mysql.com/doc/refman/9.7/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit"><code>innodb_flush_log_at_trx_commit</code></a></td>
 <td><code>1</code></td>
-<td>Recommended (see <a href="#durability">Durability</a>).</td>
+<td>Required for tables with <code>retain_history</code>, recommended for all (see <a href="#durability">Durability</a>).</td>
 </tr>
 <tr>
 <td><a href="https://dev.mysql.com/doc/refman/9.7/en/replication-options-binary-log.html#sysvar_binlog_encryption"><code>binlog_encryption</code></a></td>
@@ -2703,7 +2738,9 @@ so and <code>INFORMATION_SCHEMA.DUCKDB_TABLES</code> shows <code>STATE = STALE</
   back to <code>ON</code>, then run <code>SET GLOBAL duckdb_enable = OFF</code> and
   <code>SET GLOBAL duckdb_enable = ON</code>: the applier resumes from its applied
   position.</li>
-<li><code>sync_binlog</code> other than 1 gives a warning in the error log.</li>
+<li><code>sync_binlog</code> other than 1 gives a warning in the error log. While
+  tables with <code>retain_history</code> have a copy, it cannot be changed: see
+  <a href="#durability">Durability</a>.</li>
 <li><code>binlog_row_metadata</code> other than <code>FULL</code> stops the applier at the first
   change it cannot decode.</li>
 </ul>
@@ -2719,8 +2756,41 @@ power loss it matches InnoDB only if both are durable:</p>
 <p>A crash of mysqld alone loses nothing with any of these settings. With
 other settings, after an operating system crash, reload classic tables
 (<code>SECONDARY_UNLOAD</code>, then <code>SECONDARY_LOAD</code>; see
-<a href="../../using/load-unload/">Load, unload and drop</a>). History tables require
-<code>sync_binlog = 1</code>, because their archived rows exist only in DuckDB.</p>
+<a href="../../using/load-unload/">Load, unload and drop</a>).</p>
+<h3 id="history-copies">History copies<a class="headerlink" href="#history-copies" title="Permanent link">&para;</a></h3>
+<p>A history copy holds archived rows that exist nowhere else, so it cannot be
+reloaded after a crash. Tables with <code>retain_history</code> therefore require both
+<code>sync_binlog = 1</code> and <code>innodb_flush_log_at_trx_commit = 1</code>, and the plugin
+keeps them so while any history copy exists (stale copies included):</p>
+<ul>
+<li><code>SECONDARY_LOAD</code> of a table with <code>retain_history</code> is refused otherwise:</li>
+</ul>
+<div class="highlight"><pre><span></span><code>SECONDARY_LOAD of a table with retain_history requires innodb_flush_log_at_trx_commit=1
+</code></pre></div>
+<ul>
+<li><code>SET GLOBAL</code>, <code>SET PERSIST</code> and <code>SET PERSIST_ONLY</code> of either variable to
+  anything but the constant <code>1</code> are refused by <code>duckdb_guard</code>. Expressions
+  and user variables are refused too, even when their value is 1: the
+  check sees the text of the value, not its result. <code>SET GLOBAL sync_binlog
+  = DEFAULT</code> is accepted (the default is 1).</li>
+</ul>
+<div class="highlight"><pre><span></span><code>duckdb_guard: sync_binlog must stay 1 while history copies exist (db.h is one): with another value a crash can lose history that exists only in DuckDB
+</code></pre></div>
+<ul>
+<li>A server started with other values (configuration file, command line)
+  stops writes within about five seconds, whatever
+  <code>duckdb_binlog_disk_action</code> says: a source becomes <code>super_read_only</code>, a
+  replica stops receiving (<code>STOP REPLICA IO_THREAD</code>; its SQL thread applies
+  the relay log it already has). The error log gives the reason and the
+  way out:</li>
+</ul>
+<div class="highlight"><pre><span></span><code>sync_binlog = 0, innodb_flush_log_at_trx_commit = 1 while history copies exist (db.h is one): a crash can lose history that exists only in DuckDB. We ran 'SET GLOBAL super_read_only = ON'. ...
+</code></pre></div>
+<p>We never undo the stop: set both variables to 1 (and fix the
+  configuration file), then <code>SET GLOBAL super_read_only = OFF</code> (on a
+  replica, <code>START REPLICA IO_THREAD</code>). If the stop is undone without fixing
+  the values, we do not stop again until both have been 1.</p>
+<p>When the last history copy is unloaded, the variables can change again.</p>
 <p>DuckDB never shows a transaction before InnoDB does: the applier reads a
 transaction only after its InnoDB commit. With semi-synchronous
 replication (<code>AFTER_SYNC</code>) that is after the replica's acknowledgement.</p>

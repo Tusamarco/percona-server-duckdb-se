@@ -213,6 +213,14 @@ bool Registry::snapshot(const std::string &db, const std::string &table,
   return true;
 }
 
+std::string Registry::first_history_copy() {
+  std::lock_guard<std::mutex> guard(m_mutex);
+  for (const auto &entry : m_tables)
+    if (entry.second.present && entry.second.retain_history)
+      return entry.first.first + "." + entry.first.second;
+  return std::string();
+}
+
 std::vector<Registry::Listed> Registry::list() {
   std::vector<Listed> out;
   std::lock_guard<std::mutex> guard(m_mutex);

@@ -2376,6 +2376,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_history_ddl_mixed_windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_ddl_mixed_windows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_history_request_failures" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3853,6 +3864,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_history_ddl_mixed_windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_ddl_mixed_windows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_history_request_failures" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4533,6 +4555,11 @@
 <td>Global</td>
 </tr>
 <tr>
+<td><a href="#duckdb_history_ddl_mixed_windows"><code>duckdb_history_ddl_mixed_windows</code></a></td>
+<td>Integer</td>
+<td>Global</td>
+</tr>
+<tr>
 <td><a href="#duckdb_history_request_failures"><code>duckdb_history_request_failures</code></a></td>
 <td>Integer</td>
 <td>Global</td>
@@ -4861,7 +4888,10 @@
 <p>FULL scope statements on history tables that the guard marked to run in DuckDB only.</p>
 <h3 id="duckdb_guard_rejected"><code>duckdb_guard_rejected</code><a class="headerlink" href="#duckdb_guard_rejected" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
-<p>FULL scope statements on history tables that the guard stopped with an error (plugin off, not a SELECT, lake closed, copy stale).</p>
+<p>Statements the guard stopped with an error: FULL scope statements on history tables (plugin off, not a SELECT, lake closed, copy stale), writes the binary log would not carry in full, <code>SET_VAR</code> hints the server would ignore, user writes to the history requests tables, and <code>SET GLOBAL</code> / <code>PERSIST</code> of <code>sync_binlog</code> or <code>innodb_flush_log_at_trx_commit</code> to anything but 1 while history copies exist (<a href="../../architecture/guard/#the-guards-other-duties">FULL scope guard</a>).</p>
+<h3 id="duckdb_history_ddl_mixed_windows"><code>duckdb_history_ddl_mixed_windows</code><a class="headerlink" href="#duckdb_history_ddl_mixed_windows" title="Permanent link">&para;</a></h3>
+<p>Type: Integer. Scope: Global.</p>
+<p>Refreshes of a history copy where TRUNCATE or DROP / TRUNCATE PARTITION statements tagged <code>duckdb_avoid_purge</code> and untagged ones removed rows before the refresh ran: which statement removed which row is unknown, so every removed row was kept as an archived row, with a warning in the error log (<a href="../../using/history/#archiving-partitions">History tables</a>).</p>
 <h3 id="duckdb_history_request_failures"><code>duckdb_history_request_failures</code><a class="headerlink" href="#duckdb_history_request_failures" title="Permanent link">&para;</a></h3>
 <p>Type: Integer. Scope: Global.</p>
 <p>History requests refused or failed.</p>

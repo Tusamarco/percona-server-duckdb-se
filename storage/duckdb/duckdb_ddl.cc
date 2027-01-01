@@ -124,7 +124,10 @@ class Parser {
       m_i++;
       if (kw("TABLE")) m_i++;
       TableName t;
-      if (name(&t)) ddl.refresh.push_back(t);
+      if (name(&t)) {
+        ddl.refresh.push_back(t);
+        ddl.removes_rows.push_back(t);
+      }
     } else if (kw("RENAME")) {
       m_i++;
       if (kw("TABLE") || kw("TABLES")) {
@@ -303,6 +306,7 @@ class Parser {
     std::vector<std::pair<std::string, std::string>> column_renames;
     ColumnOps ops;
     bool other_change = false;  // a change that is not a column clause
+    bool removes = false;       // DROP / TRUNCATE PARTITION (DWL#17 17a)
 
     while (!at_end() && !punct(';', m_i)) {
       // One clause: [m_i, end).
@@ -318,6 +322,8 @@ class Parser {
       // clause, else the statement rebuilds the copy.
       if (clause_changes(end) && !classify_column(end, &ops))
         other_change = true;
+      if ((kw("DROP") || kw("TRUNCATE")) && kw("PARTITION", m_i + 1))
+        removes = true;
       classify(end, &change, &secondary, &renamed, &renamed_to,
                &column_renames, &attribute);
       m_i = end;
@@ -330,6 +336,7 @@ class Parser {
     if (renamed) ddl->renames.emplace_back(table, renamed_to);
     if (change) {
       ddl->refresh.push_back(target);
+      if (removes) ddl->removes_rows.push_back(target);
       ddl->column_renames = std::move(column_renames);
       ddl->in_place_candidate = !other_change && !ops.empty() && !attribute;
       if (ddl->in_place_candidate) ddl->column_ops = std::move(ops);
@@ -557,12 +564,21 @@ ColumnRenames decode_renames(std::string_view text) {
 }
 
 // "file\x1fpos", then "\x1edb\x1ftable" for each name. Database and table
-// names cannot contain these characters either.
+// names cannot contain these characters either. DWL#17 17a: a first
+// statement that removes rows adds the pair "" / "R<tagged 0|1>:<time>"
+// (no table has an empty database name: a version without 17a takes it
+// for a name that matches no table, and keeps the others).
+constexpr const char *kRemovalPrefix = "R";
+
 std::string encode_refresh_from(const RefreshFrom &from) {
   if (from.empty()) return "";
   std::string out = from.file + kNameSep + std::to_string(from.pos);
   for (const TableName &t : from.names)
     out += kPairSep + t.db + kNameSep + t.table;
+  if (from.first_removes)
+    out += std::string(1, kPairSep) + kNameSep + kRemovalPrefix +
+           (from.first_tagged ? "1" : "0") + ":" +
+           std::to_string(from.first_time);
   return out;
 }
 
@@ -584,6 +600,16 @@ RefreshFrom decode_refresh_from(std::string_view text) {
       out.file = a;
       out.pos = std::stoull(b);
       first = false;
+    } else if (a.empty()) {
+      // The removal record: "R<0|1>:<time>".
+      const size_t colon = b.find(':');
+      if (b.size() < 4 || b.compare(0, 1, kRemovalPrefix) != 0 ||
+          (b[1] != '0' && b[1] != '1') || colon != 2 ||
+          b.find_first_not_of("0123456789", 3) != std::string::npos)
+        return RefreshFrom();
+      out.first_removes = true;
+      out.first_tagged = b[1] == '1';
+      out.first_time = std::stoull(b.substr(3));
     } else {
       out.names.push_back(TableName{a, b});
     }

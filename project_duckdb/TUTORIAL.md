@@ -1746,8 +1746,10 @@ SHOW VARIABLES LIKE 'duckdb_history_%';
 
 `log_bin`, `binlog_format=ROW`, `binlog_row_image=FULL`,
 `binlog_row_metadata=FULL`, `gtid_mode=ON`, `binlog_order_commits=ON`;
-`sync_binlog=1` for history tables (recommended for all) and
-`innodb_flush_log_at_trx_commit=1` (recommended); `binlog_encryption=OFF`.
+`sync_binlog=1` and `innodb_flush_log_at_trx_commit=1` for history tables
+(recommended for all; while history copies exist the plugin refuses to
+change them, and a server started without them stops writes);
+`binlog_encryption=OFF`.
 SECONDARY_LOAD refuses with a message naming the setting.
 
 ---

@@ -169,7 +169,7 @@ ALTER TABLE orders_h SECONDARY_ENGINE = duckdb,
 
 | Key | Type | Meaning |
 |---|---|---|
-| `retain_history` | boolean | Keep purged rows as archived rows. Requires `sync_binlog = 1`. |
+| `retain_history` | boolean | Keep purged rows as archived rows. Requires `sync_binlog = 1` and `innodb_flush_log_at_trx_commit = 1` ([kept so](../config/server.md#history-copies) while history copies exist). |
 | `history_undo_days` | integer ≥ 1 | Days during which [`duckdb_history_delete`](history-requests.md) and `duckdb_history_update` on this table can be undone. Requires `retain_history`. At most [`duckdb_history_undo_max_retention_days`](../reference/variables.md#duckdb_history_undo_max_retention_days) (default 1): above it, an explicit `SECONDARY_LOAD` is refused, and a value set through DDL is capped. Absent: no undo. Changing only this attribute does not reload the copy. |
 | `adopt_history_from` | string `"db.table"` or `"table"` | At the next `SECONDARY_LOAD`, take over the stale history copy of another table (see [Detach and reattach](detach-reattach.md#adopt-history-from)). Requires `retain_history`. |
 | `cluster_by` | string, a column name | Sort the copy's rows by this column at every load (see [Row order](#cluster-by)). |

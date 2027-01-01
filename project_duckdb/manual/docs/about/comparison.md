@@ -202,8 +202,9 @@ code, is listed here; each point links to where it can be checked.
   [Upgrading](../install/upgrading.md)), and the file does not shrink by
   itself.
 - With history retention the DuckDB copy is the only copy of purged rows,
-  so it must be backed up like primary data; `sync_binlog` other than 1
-  only gives a warning.
+  so it must be backed up like primary data, and it needs `sync_binlog = 1`
+  and `innodb_flush_log_at_trx_commit = 1` (enforced while history copies
+  exist).
 - A session waits only for its own writes; there is a single applier; binary
   logs are kept while the applier is behind, so a stuck applier grows binlog
   disk use.

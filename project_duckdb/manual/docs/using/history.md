@@ -9,7 +9,11 @@ live rows and the full history with `duckdb_history_scope`.
 History copies are declared with `retain_history` (see
 [History copy](tables.md#history-copy)). Archived rows can be deleted or
 corrected afterwards with the functions described in
-[History requests](history-requests.md).
+[History requests](history-requests.md). A history copy holds rows that
+exist nowhere else, so it requires `sync_binlog = 1` and
+`innodb_flush_log_at_trx_commit = 1`, and the plugin keeps them so while
+history copies exist (see
+[Durability of history copies](../config/server.md#history-copies)).
 
 ## Plain DELETE {#plain-delete}
 
@@ -70,12 +74,38 @@ Behavior:
   (or [`duckdb_apply_batch_max_bytes`](../reference/variables.md#duckdb_apply_batch_max_bytes))
   are applied in pieces inside one DuckDB transaction.
 
-!!! warning "Partitions"
-    `DROP PARTITION` and `TRUNCATE PARTITION` on a history table do not
-    archive: the copy is refreshed and the partition's rows are gone. Purge
-    the partition first (`DELETE ... PARTITION (p)` in a tagged
-    transaction), then drop it. The [Tutorial](../tutorial.md) shows the
-    sequence.
+### Archiving partitions and truncating {#archiving-partitions}
+
+`TRUNCATE TABLE`, `ALTER TABLE ... DROP PARTITION` and `ALTER TABLE ...
+TRUNCATE PARTITION` in a transaction tagged `duckdb_avoid_purge` keep the
+rows they remove as archived rows, as a purge does:
+
+```sql
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE orders_h DROP PARTITION p2024;
+SET gtid_next = 'AUTOMATIC';
+```
+
+- Untagged, these statements remove the rows from DuckDB too, as a plain
+  DELETE does.
+- `__archived_at` is the commit time of the statement.
+- The copy is refreshed after the statement, as after other DDL; the
+  removed rows are written with the refreshed copy, in one transaction.
+- Rows changed after the statement and before the refresh are followed:
+  a row whose key is inserted again keeps its old version archived; a
+  plain DELETE in between still deletes.
+- When tagged and untagged statements removed rows of the same table
+  before its refresh ran (an applier far behind the source), which
+  statement removed which row is unknown: every removed row is kept,
+  with a warning in the error log, and
+  [`duckdb_history_ddl_mixed_windows`](../reference/status.md#duckdb_history_ddl_mixed_windows)
+  counts it. [History requests](history-requests.md) remove the rows that
+  should be gone.
+- The rows are matched by primary key: a tagged removal and a change of
+  the primary key's columns before the same refresh make the refresh
+  fail; the copy is kept as it was (stale), with every archived row.
+- `EXCHANGE PARTITION` is refused by the server for tables with a
+  secondary engine.
 
 ### Checking a purge
 

@@ -1246,6 +1246,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#archiving-partitions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Archiving partitions and truncating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#checking-a-purge" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2418,6 +2429,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#archiving-partitions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Archiving partitions and truncating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#checking-a-purge" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2490,7 +2512,11 @@ live rows and the full history with <code>duckdb_history_scope</code>.</p>
 <p>History copies are declared with <code>retain_history</code> (see
 <a href="../tables/#history-copy">History copy</a>). Archived rows can be deleted or
 corrected afterwards with the functions described in
-<a href="../history-requests/">History requests</a>.</p>
+<a href="../history-requests/">History requests</a>. A history copy holds rows that
+exist nowhere else, so it requires <code>sync_binlog = 1</code> and
+<code>innodb_flush_log_at_trx_commit = 1</code>, and the plugin keeps them so while
+history copies exist (see
+<a href="../../config/server/#history-copies">Durability of history copies</a>).</p>
 <h2 id="plain-delete">Plain DELETE<a class="headerlink" href="#plain-delete" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="k">DELETE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders</span><span class="w">   </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span><span class="w">   </span><span class="c1">-- classic: removed from DuckDB too</span>
 <span class="k">DELETE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_h</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span><span class="w">   </span><span class="c1">-- history: the row is a real delete, removed</span>
@@ -2541,14 +2567,36 @@ purge. Queries on live data skip them.</p>
   (or <a href="../../reference/variables/#duckdb_apply_batch_max_bytes"><code>duckdb_apply_batch_max_bytes</code></a>)
   are applied in pieces inside one DuckDB transaction.</li>
 </ul>
-<div class="admonition warning">
-<p class="admonition-title">Partitions</p>
-<p><code>DROP PARTITION</code> and <code>TRUNCATE PARTITION</code> on a history table do not
-archive: the copy is refreshed and the partition's rows are gone. Purge
-the partition first (<code>DELETE ... PARTITION (p)</code> in a tagged
-transaction), then drop it. The <a href="../../tutorial/">Tutorial</a> shows the
-sequence.</p>
-</div>
+<h3 id="archiving-partitions">Archiving partitions and truncating<a class="headerlink" href="#archiving-partitions" title="Permanent link">&para;</a></h3>
+<p><code>TRUNCATE TABLE</code>, <code>ALTER TABLE ... DROP PARTITION</code> and <code>ALTER TABLE ...
+TRUNCATE PARTITION</code> in a transaction tagged <code>duckdb_avoid_purge</code> keep the
+rows they remove as archived rows, as a purge does:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC:duckdb_avoid_purge'</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">orders_h</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="n">PARTITION</span><span class="w"> </span><span class="n">p2024</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC'</span><span class="p">;</span>
+</code></pre></div>
+<ul>
+<li>Untagged, these statements remove the rows from DuckDB too, as a plain
+  DELETE does.</li>
+<li><code>__archived_at</code> is the commit time of the statement.</li>
+<li>The copy is refreshed after the statement, as after other DDL; the
+  removed rows are written with the refreshed copy, in one transaction.</li>
+<li>Rows changed after the statement and before the refresh are followed:
+  a row whose key is inserted again keeps its old version archived; a
+  plain DELETE in between still deletes.</li>
+<li>When tagged and untagged statements removed rows of the same table
+  before its refresh ran (an applier far behind the source), which
+  statement removed which row is unknown: every removed row is kept,
+  with a warning in the error log, and
+  <a href="../../reference/status/#duckdb_history_ddl_mixed_windows"><code>duckdb_history_ddl_mixed_windows</code></a>
+  counts it. <a href="../history-requests/">History requests</a> remove the rows that
+  should be gone.</li>
+<li>The rows are matched by primary key: a tagged removal and a change of
+  the primary key's columns before the same refresh make the refresh
+  fail; the copy is kept as it was (stale), with every archived row.</li>
+<li><code>EXCHANGE PARTITION</code> is refused by the server for tables with a
+  secondary engine.</li>
+</ul>
 <h3 id="checking-a-purge">Checking a purge<a class="headerlink" href="#checking-a-purge" title="Permanent link">&para;</a></h3>
 <p>The status variables
 <a href="../../reference/status/#duckdb_apply_purge_transactions"><code>duckdb_apply_purge_transactions</code></a>

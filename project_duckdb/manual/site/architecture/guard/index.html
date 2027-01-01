@@ -2714,7 +2714,7 @@ privilege, and a GRANT written to the replica's binary log would be an
 errant transaction. See <a href="../../config/replicas/">Replicas</a> and
 <a href="../../reference/privileges/">Privileges</a>.</p>
 <h2 id="the-guards-other-duties">The guard's other duties<a class="headerlink" href="#the-guards-other-duties" title="Permanent link">&para;</a></h2>
-<p>The same audit plugin carries four checks that are not about scope,
+<p>The same audit plugin carries five checks that are not about scope,
 because they need the same server events:</p>
 <ul>
 <li>
@@ -2756,6 +2756,13 @@ because they need the same server events:</p>
   held) it waits for the copy's refresh
   (<a href="../../reference/variables/#duckdb_ddl_wait_refresh"><code>duckdb_ddl_wait_refresh</code></a>).
   See <a href="../ddl-refresh/">DDL refresh</a>.</li>
+<li><strong>Durability of history copies.</strong> While history copies exist, the
+  guard refuses <code>SET GLOBAL</code>, <code>SET PERSIST</code> and <code>SET PERSIST_ONLY</code> of
+  <code>sync_binlog</code> or <code>innodb_flush_log_at_trx_commit</code> to anything but the
+  constant 1, at the global variable set event, before the value changes.
+  The event carries the text of the value, not its result, so an
+  expression or a user variable is refused even when it is 1. See
+  <a href="../../config/server/#history-copies">Durability of history copies</a>.</li>
 <li><strong>Internal sessions and read-only servers.</strong> The plugin's internal
   sessions (the refresh after a DDL) write only to DuckDB; at their
   pre-parse event the guard lets them pass <code>read_only</code> and
@@ -2781,7 +2788,7 @@ the guard also refuses user inserts and updates there (see
 </tr>
 <tr>
 <td><a href="../../reference/status/#duckdb_guard_rejected"><code>duckdb_guard_rejected</code></a></td>
-<td>statements the guard stopped with an error: the scope checks above, and the writes refused because the binary log would not carry them in full</td>
+<td>statements the guard stopped with an error: the scope checks above and the other duties (writes the binary log would not carry in full, ignored <code>SET_VAR</code> hints, history requests tables, durability settings)</td>
 </tr>
 </tbody>
 </table>
