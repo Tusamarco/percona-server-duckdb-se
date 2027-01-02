@@ -2038,6 +2038,8 @@
       
         
       
+        
+      
     
     
     
@@ -2126,6 +2128,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2466,11 +2496,11 @@ registered, the plugin does not load.</p>
 <tbody>
 <tr>
 <td><a href="#duckdb_history_reader"><code>DUCKDB_HISTORY_READER</code></a></td>
-<td><code>duckdb_history_scope = FULL</code>: queries that see the archived rows of history tables.</td>
+<td><code>duckdb_history_scope = FULL</code>: queries that see the archived rows of history tables; the definer of a history view.</td>
 </tr>
 <tr>
 <td><a href="#duckdb_history_admin"><code>DUCKDB_HISTORY_ADMIN</code></a></td>
-<td>The history maintenance functions <code>duckdb_history_count</code>, <code>duckdb_history_delete</code>, <code>duckdb_history_update</code>, <code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_restore</code>, <code>duckdb_history_import</code>.</td>
+<td>The history maintenance functions <code>duckdb_history_count</code>, <code>duckdb_history_delete</code>, <code>duckdb_history_update</code>, <code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_redact</code>, <code>duckdb_history_restore</code>, <code>duckdb_history_import</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -2492,9 +2522,19 @@ and MySQL</a>).</p>
 <li>A query that runs under FULL scope without the privilege (for example
   when the global value is FULL) is refused with
   <code>history_scope_full_without_privilege</code>.</li>
-<li><code>FULL</code> also requires the <code>duckdb_guard</code> plugin active: otherwise <code>SET</code>
+<li>
+<p><code>FULL</code> also requires the <code>duckdb_guard</code> plugin active: otherwise <code>SET</code>
   fails with "duckdb_history_scope=FULL requires the duckdb_guard plugin,
-  which is not active".</li>
+  which is not active".</p>
+</li>
+<li>
+<p>A <a href="../../using/history/#history-views">history view</a> needs it for its
+  definer (<code>SQL SECURITY DEFINER</code>, what <code>duckdb_history_view</code> creates):
+  its readers need only <code>SELECT</code> on the view. For <code>SQL SECURITY INVOKER</code>,
+  and for <code>duckdb_history()</code> written in a query, the reader needs it.
+  Otherwise the query is refused with <code>history_view_without_privilege</code>.
+  <code>duckdb_history_view</code> requires it of its caller.</p>
+</li>
 </ul>
 <p>See <a href="../../using/history/">History, purge and scope</a>.</p>
 <h3 id="duckdb_history_admin">DUCKDB_HISTORY_ADMIN<a class="headerlink" href="#duckdb_history_admin" title="Permanent link">&para;</a></h3>
@@ -2521,7 +2561,7 @@ together with a table privilege:</p>
 <td><code>UPDATE</code></td>
 </tr>
 <tr>
-<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code></td>
+<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_redact</code></td>
 <td>nothing more</td>
 </tr>
 <tr>

@@ -18,8 +18,10 @@
 
 #include "storage/duckdb/duckdb_offload_internal.h"
 
+#include <cctype>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -33,6 +35,7 @@
 #include "sql/temp_table_param.h"
 #include "storage/duckdb/duckdb_collation.h"
 #include "storage/duckdb/duckdb_history_requests.h"
+#include "storage/duckdb/duckdb_history_view.h"
 #include "storage/duckdb/duckdb_load.h"  // history_scope_full
 #include "storage/duckdb/duckdb_registry.h"
 #include "storage/duckdb/duckdb_types.h"  // quote_ident
@@ -325,7 +328,58 @@ Item *Generator::temp_table_source(const Item_field *f) {
 }
 
 bool Generator::expr(Item *item, std::string *out) {
+  // A history view's column reaches us as a reference to the view
+  // (Item_view_ref): which view, for its archived_at column (17d-3).
+  const Table_ref *hview = nullptr;
+  if (!m_history_views.empty())
+    for (Item *r = item; r != nullptr && r->type() == Item::REF_ITEM;
+         r = down_cast<Item_ref *>(r)->ref_item()) {
+      auto *ref = down_cast<Item_ref *>(r);
+      if (ref->ref_type() == Item_ref::VIEW_REF &&
+          m_history_views.count(ref->m_table_ref) != 0) {
+        hview = ref->m_table_ref;
+        break;
+      }
+    }
   item = item->real_item();
+  // A history view's marker (DWL#17 17d): its condition is TRUE here (the
+  // table instance it names has its archived rows); anywhere else it is
+  // refused.
+  if (!m_history_conds.empty() && m_history_conds.count(item) != 0) {
+    *out = "TRUE";
+    return false;
+  }
+  if (is_history_marker(item)) return refuse("history_marker_misplaced");
+  // After GROUP BY, an expression that is itself a GROUP BY key has one
+  // value per group, whatever its columns: any_value() of it, translated
+  // as the key is. Needed where a column alone cannot stand for its group:
+  // a history instance, whose key may be there twice (the column is then
+  // refused, history_key_not_unique). Other blocks keep their translation.
+  if (m_block->post_group && m_block->agg_depth == 0 && !m_block->rollup &&
+      item->type() == Item::FUNC_ITEM && m_block->qb != nullptr &&
+      block_reads_history()) {
+    for (ORDER *o = m_block->qb->group_list.first; o != nullptr; o = o->next) {
+      Item *g = (*o->item)->real_item();
+      if (g->type() == Item::FIELD_ITEM || (g != item && !g->eq(item)))
+        continue;
+      m_block->post_group = false;
+      std::string e;
+      const bool failed = expr(item, &e);
+      m_block->post_group = true;
+      if (failed) return true;
+      *out = "any_value(" + e + ")";
+      return false;
+    }
+  }
+  if (is_archived_at_call(item)) return refuse("history_archived_at_cast");
+  if (item->type() == Item::FUNC_ITEM &&
+      down_cast<Item_func *>(item)->functype() == Item_func::TYPECAST_FUNC &&
+      strcmp(down_cast<Item_func *>(item)->func_name(), "cast_as_datetime") ==
+          0 &&
+      down_cast<Item_func *>(item)->argument_count() == 1 &&
+      is_archived_at_call(
+          down_cast<Item_func *>(item)->arguments()[0]->real_item()))
+    return archived_at(hview, item, out);
   if (!m_block->marker_sql.empty()) {
     const auto m = m_block->marker_sql.find(item);
     if (m != m_block->marker_sql.end()) {
@@ -468,6 +522,12 @@ bool Generator::expr(Item *item, std::string *out) {
           *out = "first(" + col + ")";
           return false;
         }
+        // MySQL accepted the column as dependent on the grouped primary key;
+        // with archived rows the key is not unique and the group may hold
+        // different values: no single answer.
+        if (ti.history)
+          return refuse(std::string("history_key_not_unique:") +
+                        f->field_name);
         if (is_string(item) && str_mode(item) != StrMode::RAW)
           return grouped_value(f->field, ti, col, out);
         *out = "any_value(" + col + ")";
@@ -727,9 +787,22 @@ bool Generator::table_ref(Table_ref *tr, std::string *out) {
       negated += (i ? ", " : "") + ("-CAST(" + c + " AS HUGEINT)");
       integer_key = integer_key && f->result_type() == INT_RESULT;
     }
-    ti.pk = pk.user_defined_key_parts == 1 ? ti.pk_parts
-                                           : "row(" + ti.pk_parts + ")";
     if (integer_key) ti.pk_negated = negated;
+    // A history instance (archived rows read): the key plus __archived_at
+    // breaks the ties of equal keys, so a choice by key stays one row.
+    ti.history = state.retain_history &&
+                 (m_full || m_history_tables.count(table) != 0 ||
+                  history_translating());
+    if (ti.history) {
+      const std::string arc = ti.alias + ".\"__archived_at\"";
+      ti.pk_fields.clear();
+      ti.pk_parts += ", " + arc;
+      if (!ti.pk_negated.empty())
+        ti.pk_negated += ", -epoch_us(" + arc + ")";
+    }
+    ti.pk = pk.user_defined_key_parts == 1 && !ti.history
+                ? ti.pk_parts
+                : "row(" + ti.pk_parts + ")";
     const std::string lake =
         "lake." + quote_ident(db) + "." + quote_ident(name);
     // LIVE scope hides archived rows. Filtering in a subquery keeps the
@@ -739,7 +812,8 @@ bool Generator::table_ref(Table_ref *tr, std::string *out) {
     // query while the table has any; they are archived rows, so only FULL
     // scope could see them. (A history request translates without this
     // filter and adds it itself.)
-    if (state.retain_history && !m_full)
+    if (state.retain_history && !m_full &&
+        m_history_tables.count(table) == 0)
       *out = "(SELECT * FROM " + lake +
              " WHERE \"__archived_at\" IS NULL) AS " + ti.alias;
     else if (state.has_marks && !history_translating())
@@ -2174,6 +2248,213 @@ bool Generator::setop_sql(Query_term_set_op *t,
   return failed;
 }
 
+// History views (DWL#17 17d): a top-level AND term of a WHERE or of an ON
+// that is the marker, or the marker = 1 (<> 0). Collected here; which table
+// instance reads the full history is decided in find_history_markers().
+bool Generator::history_conjuncts(Item *cond) {
+  if (cond == nullptr) return false;
+  Item *c = cond->real_item();
+  if (c->type() == Item::COND_ITEM &&
+      down_cast<Item_func *>(c)->functype() == Item_func::COND_AND_FUNC) {
+    for (Item &arg : *down_cast<Item_cond *>(c)->argument_list())
+      if (history_conjuncts(&arg)) return true;
+    return false;
+  }
+  Item *marker = nullptr;
+  if (is_history_marker(c)) {
+    marker = c;
+  } else if (c->type() == Item::FUNC_ITEM) {
+    auto *f = down_cast<Item_func *>(c);
+    const bool eq = f->functype() == Item_func::EQ_FUNC;
+    if ((eq || f->functype() == Item_func::NE_FUNC) &&
+        f->argument_count() == 2) {
+      Item *a = f->arguments()[0]->real_item();
+      Item *b = f->arguments()[1]->real_item();
+      auto wanted = [eq](Item *x) {
+        return x->type() == Item::INT_ITEM && x->val_int() == (eq ? 1 : 0);
+      };
+      if (is_history_marker(a) && wanted(b))
+        marker = a;
+      else if (is_history_marker(b) && wanted(a))
+        marker = b;
+    }
+  }
+  if (marker != nullptr) m_history_found.emplace_back(c, marker);
+  return false;
+}
+
+// A history view's archived_at column (DWL#17 17d-3):
+// CAST(duckdb_archived_at() AS DATETIME(6)), the view's table instance's
+// __archived_at (a UTC instant) in the session time zone, as MySQL shows a
+// TIMESTAMP; NULL for a live row. The view comes from the column reference;
+// an expression the server copied elsewhere (a temporary table) has lost
+// it: then the statement's only history view, else refused.
+bool Generator::archived_at(const Table_ref *view, Item *cast,
+                            std::string *out) {
+  if (cast->decimals != 6) return refuse("history_archived_at_cast");
+  if (view == nullptr) {
+    if (m_history_views.size() != 1)
+      return refuse("history_archived_at_view");
+    view = m_history_views.begin()->first;
+  }
+  const TABLE *table = m_history_views.at(view);
+  const Block *owner = m_block;
+  while (owner != nullptr && owner->tables.count(table) == 0)
+    owner = owner->parent;
+  const auto info = m_info.find(table);
+  if (owner == nullptr || info == m_info.end() || !info->second.history)
+    return refuse("history_archived_at_view");
+  // After GROUP BY, outside an aggregate and not inside a GROUP BY key
+  // (those are translated before the group, expr()): the group holds
+  // several rows' times.
+  if (owner == m_block && m_block->post_group && m_block->agg_depth == 0)
+    return refuse("ungrouped_column:archived_at");
+  return local_timestamp_sql(info->second.alias + ".\"__archived_at\"", out);
+}
+
+// Whether the block being printed reads a history instance (archived
+// rows, a key that may be there twice).
+bool Generator::block_reads_history() const {
+  for (const TABLE *t : m_block->tables) {
+    const auto info = m_info.find(t);
+    if (info != m_info.end() && info->second.history) return true;
+  }
+  return false;
+}
+
+bool Generator::history_nest(const mem_root_deque<Table_ref *> &nest) {
+  for (Table_ref *tr : nest) {
+    if (history_conjuncts(tr->join_cond())) return true;
+    if (tr->nested_join != nullptr &&
+        history_nest(tr->nested_join->m_tables))
+      return true;
+  }
+  return false;
+}
+
+// Which table instances read the full history. The marker's argument does
+// not tell reliably: MySQL substitutes equal columns in conditions
+// (substitute_for_best_equal_field(); a numeric column also inside a
+// function), so in `o AS l JOIN orders_history AS h ON l.id = h.id` the
+// view's duckdb_history(h.id) can arrive as duckdb_history(l.id).
+// - A history view (a view whose definition calls the marker) has exactly
+//   one table, and that table instance is the one: found from the tables'
+//   referencing_view, whatever became of the condition. The view's definer
+//   (the invoker for SQL SECURITY INVOKER) needs DUCKDB_HISTORY_READER, as
+//   MySQL checks a view's tables with the view's security context.
+// - A marker written in the statement: its argument's table, unless an
+//   equality links that column to another table (it may have been
+//   substituted): refused. The invoker needs the privilege.
+// Every marker of the statement's text must be found as a condition;
+// otherwise the query is refused.
+bool Generator::find_history_markers(LEX *lex) {
+  for (Query_block *qb = lex->all_query_blocks_list; qb != nullptr;
+       qb = qb->next_select_in_list()) {
+    if (history_conjuncts(qb->where_cond())) return true;
+    if (history_nest(qb->m_table_nest)) return true;
+  }
+  auto reader = [](Security_context *ctx) {
+    return ctx != nullptr &&
+           ctx->has_global_grant(STRING_WITH_LEN("DUCKDB_HISTORY_READER"))
+               .first;
+  };
+  auto history_copy = [](const TABLE *table) {
+    TableState state;
+    return Registry::instance().snapshot(table->s->db.str,
+                                         table->s->table_name.str, &state) &&
+           state.retain_history;
+  };
+  // The history views of the statement and their tables.
+  std::map<Table_ref *, std::vector<TABLE *>> views;
+  for (Table_ref *t = lex->query_tables; t != nullptr; t = t->next_global) {
+    if (t->is_view_or_derived() || t->table == nullptr) continue;
+    for (Table_ref *v = t->referencing_view; v != nullptr;
+         v = v->referencing_view) {
+      if (count_history_markers(v->view_body_utf8.str,
+                                v->view_body_utf8.length) == 0)
+        continue;
+      views[v].push_back(t->table);
+      break;
+    }
+  }
+  for (const auto &[v, tables] : views) {
+    const std::string name = std::string(v->db) + "." + v->table_name;
+    if (tables.size() != 1) return refuse("history_view_shape:" + name);
+    TABLE *table = tables.front();
+    if (!history_copy(table))
+      return refuse(std::string("history_marker_not_history:") +
+                    table->s->db.str + "." + table->s->table_name.str);
+    if (!reader(v->find_view_security_context(m_thd)))
+      return refuse("history_view_without_privilege:" + name);
+    m_history_tables.insert(table);
+    m_history_views[v] = table;
+  }
+  const size_t in_text =
+      count_history_markers(m_thd->query().str, m_thd->query().length);
+  // In a query the marker names its table with its argument: without one
+  // it would mark no instance and the condition would just disappear.
+  if (in_text > 0) {
+    const std::string q(m_thd->query().str, m_thd->query().length);
+    std::string lower(q.size(), ' ');
+    for (size_t i = 0; i < q.size(); i++)
+      lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(q[i])));
+    const std::string needle = std::string(kHistoryMarker) + "(";
+    for (size_t p = lower.find(needle); p != std::string::npos;
+         p = lower.find(needle, p + 1)) {
+      size_t k = p + needle.size();
+      while (k < lower.size() && std::isspace(static_cast<unsigned char>(lower[k])))
+        k++;
+      if (k < lower.size() && lower[k] == ')')
+        return refuse("history_marker_argument");
+    }
+  }
+  // The markers of views need no count: their tables are the instances,
+  // whatever became of the conditions (MySQL keeps one of two identical
+  // ones). Each marker of the statement must be found, with its argument,
+  // or its table would be read with the session's scope.
+  size_t with_argument = 0;
+  for (const auto &found : m_history_found)
+    if (down_cast<Item_func *>(found.second)->argument_count() == 1)
+      with_argument++;
+  if (in_text > 0 && with_argument != in_text)
+    return refuse("history_marker_misplaced");
+  for (const auto &[cond, marker] : m_history_found) {
+    m_history_conds.insert(cond);
+    if (in_text == 0) continue;  // every marker comes from a view
+    auto *m = down_cast<Item_func *>(marker);
+    // Without argument: the marker of a history view. With a marker in
+    // the statement we cannot tell which one this is; every marker of a
+    // view is already accounted for by its table, so an argumentless one
+    // adds nothing (a count that does not match is refused above).
+    if (m->argument_count() == 0) continue;
+    Item *arg = m->arguments()[0]->real_item();
+    if (arg->type() != Item::FIELD_ITEM ||
+        down_cast<Item_field *>(arg)->field == nullptr)
+      return refuse("history_marker_argument");
+    auto *f = down_cast<Item_field *>(arg);
+    TABLE *table = f->field->table;
+    if (m_history_tables.count(table) != 0) continue;  // a view's table
+    Table_ref *tr = table != nullptr ? table->pos_in_table_list : nullptr;
+    if (tr == nullptr || tr->is_derived() || table->s == nullptr)
+      return refuse("history_marker_argument");
+    for (Item_multi_eq *eq :
+         {f->multi_equality(), f->item_equal_all_join_nests}) {
+      if (eq == nullptr) continue;
+      for (Item_field &o : eq->get_fields())
+        if (o.field != nullptr && o.field->table != table)
+          return refuse("history_marker_ambiguous");
+    }
+    if (!history_copy(table))
+      return refuse(std::string("history_marker_not_history:") +
+                    table->s->db.str + "." + table->s->table_name.str);
+    if (!reader(m_thd->security_context()))
+      return refuse(std::string("history_view_without_privilege:") +
+                    table->s->db.str + "." + table->s->table_name.str);
+    m_history_tables.insert(table);
+  }
+  return false;
+}
+
 bool Generator::generate(LEX *lex, std::string *sql,
                          std::vector<Kind> *kinds) {
   if (lex->sql_command != SQLCOM_SELECT)
@@ -2193,6 +2474,8 @@ bool Generator::generate(LEX *lex, std::string *sql,
                      ->has_global_grant(STRING_WITH_LEN("DUCKDB_HISTORY_READER"))
                      .first)
     return refuse("history_scope_full_without_privilege");
+
+  if (find_history_markers(lex)) return true;
 
   Block top;
   m_block = &top;

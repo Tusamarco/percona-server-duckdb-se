@@ -110,7 +110,7 @@ notes); **Not supported** (the query runs on InnoDB); **Not applicable**
 | Tables with a primary key | Supported | |
 | Tables without a primary key | Not supported | They cannot be loaded. |
 | Tables with foreign keys | Supported | Also with cascading keys while `innodb_native_foreign_keys = OFF` (the default); with ON a cascading child is refused at load. |
-| Partitioned tables | Supported | DROP PARTITION as a way to archive rows is not supported (purge the rows first). |
+| Partitioned tables | Supported | `DROP` / `TRUNCATE PARTITION` in a transaction tagged `duckdb_avoid_purge` archive the rows on history tables ([Archiving partitions](history.md#archiving-partitions)); `EXCHANGE PARTITION` is refused by the server. |
 | Read your own writes | Supported | [`duckdb_offload_wait_applied`](queries.md#read-your-own-writes). |
 | Queries in multi-statement transactions | Not applicable | MySQL never uses a secondary engine there; InnoDB answers. |
 | Isolation | Supported | Each offloaded statement reads the last applied state, which includes every commit of the session. |

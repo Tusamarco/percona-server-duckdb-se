@@ -1246,6 +1246,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#archiving-partitions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Archiving partitions and truncating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#checking-a-purge" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1286,6 +1297,17 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history-views" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A name for the full history: history views
+      
+    </span>
+  </a>
   
 </li>
       
@@ -2055,6 +2077,8 @@
       
         
       
+        
+      
     
     
     
@@ -2143,6 +2167,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2418,6 +2470,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#archiving-partitions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Archiving partitions and truncating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#checking-a-purge" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2461,6 +2524,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#history-views" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A name for the full history: history views
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2490,7 +2564,11 @@ live rows and the full history with <code>duckdb_history_scope</code>.</p>
 <p>History copies are declared with <code>retain_history</code> (see
 <a href="../tables/#history-copy">History copy</a>). Archived rows can be deleted or
 corrected afterwards with the functions described in
-<a href="../history-requests/">History requests</a>.</p>
+<a href="../history-requests/">History requests</a>. A history copy holds rows that
+exist nowhere else, so it requires <code>sync_binlog = 1</code> and
+<code>innodb_flush_log_at_trx_commit = 1</code>, and the plugin keeps them so while
+history copies exist (see
+<a href="../../config/server/#history-copies">Durability of history copies</a>).</p>
 <h2 id="plain-delete">Plain DELETE<a class="headerlink" href="#plain-delete" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="k">DELETE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders</span><span class="w">   </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span><span class="w">   </span><span class="c1">-- classic: removed from DuckDB too</span>
 <span class="k">DELETE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_h</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span><span class="w">   </span><span class="c1">-- history: the row is a real delete, removed</span>
@@ -2541,14 +2619,36 @@ purge. Queries on live data skip them.</p>
   (or <a href="../../reference/variables/#duckdb_apply_batch_max_bytes"><code>duckdb_apply_batch_max_bytes</code></a>)
   are applied in pieces inside one DuckDB transaction.</li>
 </ul>
-<div class="admonition warning">
-<p class="admonition-title">Partitions</p>
-<p><code>DROP PARTITION</code> and <code>TRUNCATE PARTITION</code> on a history table do not
-archive: the copy is refreshed and the partition's rows are gone. Purge
-the partition first (<code>DELETE ... PARTITION (p)</code> in a tagged
-transaction), then drop it. The <a href="../../tutorial/">Tutorial</a> shows the
-sequence.</p>
-</div>
+<h3 id="archiving-partitions">Archiving partitions and truncating<a class="headerlink" href="#archiving-partitions" title="Permanent link">&para;</a></h3>
+<p><code>TRUNCATE TABLE</code>, <code>ALTER TABLE ... DROP PARTITION</code> and <code>ALTER TABLE ...
+TRUNCATE PARTITION</code> in a transaction tagged <code>duckdb_avoid_purge</code> keep the
+rows they remove as archived rows, as a purge does:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC:duckdb_avoid_purge'</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">orders_h</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="n">PARTITION</span><span class="w"> </span><span class="n">p2024</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC'</span><span class="p">;</span>
+</code></pre></div>
+<ul>
+<li>Untagged, these statements remove the rows from DuckDB too, as a plain
+  DELETE does.</li>
+<li><code>__archived_at</code> is the commit time of the statement.</li>
+<li>The copy is refreshed after the statement, as after other DDL; the
+  removed rows are written with the refreshed copy, in one transaction.</li>
+<li>Rows changed after the statement and before the refresh are followed:
+  a row whose key is inserted again keeps its old version archived; a
+  plain DELETE in between still deletes.</li>
+<li>When tagged and untagged statements removed rows of the same table
+  before its refresh ran (an applier far behind the source), which
+  statement removed which row is unknown: every removed row is kept,
+  with a warning in the error log, and
+  <a href="../../reference/status/#duckdb_history_ddl_mixed_windows"><code>duckdb_history_ddl_mixed_windows</code></a>
+  counts it. <a href="../history-requests/">History requests</a> remove the rows that
+  should be gone.</li>
+<li>The rows are matched by primary key: a tagged removal and a change of
+  the primary key's columns before the same refresh make the refresh
+  fail; the copy is kept as it was (stale), with every archived row.</li>
+<li><code>EXCHANGE PARTITION</code> is refused by the server for tables with a
+  secondary engine.</li>
+</ul>
 <h3 id="checking-a-purge">Checking a purge<a class="headerlink" href="#checking-a-purge" title="Permanent link">&para;</a></h3>
 <p>The status variables
 <a href="../../reference/status/#duckdb_apply_purge_transactions"><code>duckdb_apply_purge_transactions</code></a>
@@ -2620,6 +2720,16 @@ engine, sends it to DuckDB whatever its cost, or stops it with an error:</p>
 <li>with <code>duckdb_enable = OFF</code>;</li>
 <li>when the copy is stale.</li>
 </ul>
+<p>With the archived rows a primary key is no longer unique: a purged row
+and a row inserted later with its key are both there. A query that shows
+a column neither grouped nor aggregated because it depends on the grouped
+key (<code>SELECT id, status FROM orders GROUP BY id</code>, accepted by MySQL under
+<code>ONLY_FULL_GROUP_BY</code>) has no single answer there, and is refused with
+<a href="../../reference/refusals/#aggregates-grouping-and-windows"><code>history_key_not_unique</code></a>;
+group by the column too, or aggregate it. For the same reason a statement
+that reads archived rows runs without semi-joins: MySQL would turn <code>WHERE
+x IN (SELECT id FROM orders)</code> into a plain join on the key, which repeats
+rows when the key is there twice; the subquery stays a subquery.</p>
 <p><code>FULL</code> cannot be set while the guard is disabled. How the guard works is
 described in <a href="../../architecture/guard/">FULL scope guard</a>.</p>
 <div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">FULL</span><span class="p">;</span>
@@ -2630,6 +2740,98 @@ described in <a href="../../architecture/guard/">FULL scope guard</a>.</p>
 the statements sent to DuckDB only, and
 <a href="../../reference/status/#duckdb_guard_rejected"><code>duckdb_guard_rejected</code></a> the
 statements stopped with an error.</p>
+<h2 id="history-views">A name for the full history: history views<a class="headerlink" href="#history-views" title="Permanent link">&para;</a></h2>
+<p><code>FULL</code> changes what the table's own name means for a whole query. To read
+the live rows and the full history in the same query, or to give readers a
+separate name such as <code>orders_history</code>, we create a history view:</p>
+<div class="highlight"><pre><span></span><code><span class="k">GRANT</span><span class="w"> </span><span class="n">DUCKDB_HISTORY_READER</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="o">*</span><span class="p">.</span><span class="o">*</span><span class="w"> </span><span class="k">TO</span><span class="w"> </span><span class="s1">'dba'</span><span class="o">@</span><span class="s1">'localhost'</span><span class="p">;</span><span class="w">   </span><span class="c1">-- the view's definer</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_view</span><span class="p">(</span><span class="s1">'shop.orders'</span><span class="p">,</span><span class="w"> </span><span class="s1">'orders_history'</span><span class="p">);</span>
+</code></pre></div>
+<p><a href="../../reference/functions/#duckdb_history_view"><code>duckdb_history_view</code></a>
+creates, in the table's database (or the one named in the second argument,
+<code>'db.view'</code>), the view</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">OR</span><span class="w"> </span><span class="k">REPLACE</span><span class="w"> </span><span class="k">SQL</span><span class="w"> </span><span class="k">SECURITY</span><span class="w"> </span><span class="k">DEFINER</span><span class="w"> </span><span class="k">VIEW</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders_history</span><span class="w"> </span><span class="k">AS</span>
+<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="p">,</span><span class="w"> </span><span class="k">CAST</span><span class="p">(</span><span class="n">duckdb_archived_at</span><span class="p">()</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">DATETIME</span><span class="p">(</span><span class="mi">6</span><span class="p">))</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">archived_at</span>
+<span class="w">    </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">  </span><span class="k">WITH</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="k">OPTION</span><span class="p">;</span>
+</code></pre></div>
+<p><code>duckdb_history()</code> is a marker: DuckDB reads every row of the view's table
+for that table reference, live and archived, and drops the condition. The
+other references to <code>orders</code> in the query keep the scope of the session:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">status</span><span class="p">,</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="k">IS</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">still_live</span>
+<span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span><span class="w"> </span><span class="n">h</span><span class="w"> </span><span class="k">LEFT</span><span class="w"> </span><span class="k">JOIN</span><span class="w"> </span><span class="n">orders</span><span class="w"> </span><span class="n">o</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">h</span><span class="p">.</span><span class="n">id</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="p">(</span><span class="k">SELECT</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders</span><span class="p">);</span>
+</code></pre></div>
+<p>Rules:</p>
+<ul>
+<li>The view's definer needs <code>DUCKDB_HISTORY_READER</code>, as under <code>FULL</code>; the
+  users who read a <code>SQL SECURITY DEFINER</code> view need only <code>SELECT</code> on it.
+  <code>duckdb_history_view</code> makes the caller the definer, and refuses a caller
+  without the privilege. For <code>SQL SECURITY INVOKER</code>, and for the marker
+  written in a query, the reader needs it. Without it the query is refused
+  with <a href="../../reference/refusals/#session-statement-and-freshness"><code>history_view_without_privilege</code></a>.</li>
+<li>A history view runs only in DuckDB, as a <code>SELECT</code>. The guard sends every
+  query that reads one to DuckDB, or stops it: with <code>use_secondary_engine
+  = OFF</code>, <code>duckdb_enable = OFF</code>, a stale copy, and for a statement that
+  writes through the view (<code>INSERT</code>, <code>REPLACE</code>, <code>UPDATE</code>, <code>DELETE</code>) or
+  reads it in a write (<code>INSERT ... SELECT</code>). Rows change through the table.</li>
+<li>A view that calls the marker reads exactly one table, a history table
+  (what <code>duckdb_history_view</code> creates); otherwise the query is refused
+  (<code>history_view_shape</code>, <code>history_marker_not_history</code>). In a view the
+  marker has no argument: the view's table is the one that reads the
+  history, whatever the optimizer does with the query's equalities.</li>
+<li>In a query, without a view, the marker names its table with a column:
+  <code>WHERE duckdb_history(o.id) = 1</code>. MySQL may replace a column in a
+  condition by an equal one (<code>JOIN ... ON l.id = o.id</code>) or by a constant
+  (<code>WHERE o.id = 5</code>), so the marker's column must not be linked by an
+  equality to another table (refused <code>history_marker_ambiguous</code>), and
+  with a constant the query fails with the marker's error. A history view
+  has neither limit.</li>
+<li>The marker is accepted only as a condition of <code>WHERE</code> or of a join's
+  <code>ON</code>, combined with <code>AND</code>, as <code>... = 1</code>, <code>&lt;&gt; 0</code> or alone. Anywhere else
+  the query is refused (<code>history_marker_misplaced</code>,
+  <code>history_marker_argument</code>). If MySQL evaluates the marker (a query not
+  sent to DuckDB), it fails with "a history view (or duckdb_history()) can
+  be read only in DuckDB": a history view never returns live rows only.</li>
+<li>The history's rows repeat a primary key (a purged row and a later row
+  with its key): a column shown because it depends on the grouped key is
+  refused (<code>history_key_not_unique</code>), and a statement that reads a history
+  view runs without semi-joins, so a subquery on the key never repeats
+  outer rows.</li>
+<li>
+<p><code>archived_at</code> is when the row was archived: the commit time of the
+  purge, <code>NULL</code> for a live row. It is shown in the session's <code>time_zone</code>,
+  as MySQL shows a <code>TIMESTAMP</code> (a <code>DATETIME(6)</code> column, because MySQL has
+  no cast to <code>TIMESTAMP</code>). A third argument of <code>duckdb_history_view</code> gives
+  the column another name (<code>'purged_at'</code>), or leaves it out (<code>''</code>), for a
+  table that has a column of that name. We use it like any column:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">archived_at</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span>
+<span class="w">  </span><span class="k">WHERE</span><span class="w"> </span><span class="n">archived_at</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="s1">'2026-12-01'</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="nb">DATE</span><span class="p">(</span><span class="n">archived_at</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="k">day</span><span class="p">,</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span>
+<span class="w">  </span><span class="k">WHERE</span><span class="w"> </span><span class="n">archived_at</span><span class="w"> </span><span class="k">IS</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="nb">DATE</span><span class="p">(</span><span class="n">archived_at</span><span class="p">);</span>
+</code></pre></div>
+<p>After <code>GROUP BY</code> it is shown only grouped or in an aggregate
+(<code>ungrouped_column:archived_at</code>). <code>duckdb_archived_at()</code> works only in
+the view, inside that cast (<code>history_archived_at_cast</code>); MySQL never
+runs it: a query that is not sent to DuckDB fails.
+- <code>SELECT *</code> is expanded when the view is created: after <code>ALTER TABLE ...
+  ADD COLUMN</code> the view keeps its columns until we call
+  <code>duckdb_history_view</code> again, which replaces it. A <code>RENAME</code> or <code>DROP</code> of
+  the table breaks the view, as for any view.
+- <code>duckdb_history_view</code> requires the <code>duckdb_guard</code> plugin active, as
+  <code>FULL</code> does, and is refused inside a transaction.</p>
+</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">Replicas</p>
+<p>The <code>CREATE VIEW</code> is written to the binary log like any other. Every
+replica that applies it needs the plugin loaded (the view names
+<code>duckdb_history</code>; without it replication stops with error 1305), and
+the view's definer needs <code>DUCKDB_HISTORY_READER</code> there too. When the
+source has no plugin (a DuckDB replica of a plain source), we create
+the view on each replica with <code>SET sql_log_bin = 0</code>:
+<code>duckdb_history_view</code> follows the session's <code>sql_log_bin</code>.</p>
+</div>
 
 
 

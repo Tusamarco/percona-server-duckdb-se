@@ -235,6 +235,31 @@ BLOB support. For PAD SPACE: a CHAR column (stored without trailing
 spaces) whose values hold no byte below the space could sort on the bare
 column; whether that can be known without a scan is the open point.
 
+### 7. Row versions and AS OF (from DWL#17 17e, parked 2027-01-02)
+
+**What.** Keep every committed version of a row in a history copy, opt-in
+per table: queries on the past (`duckdb_as_of`) and a view of a row's
+versions. A function rather than an optimization; parked here because it
+was measured and designed, and is not planned.
+
+**Measured** (`perf/results-2027-01-02-dwl17-17e-versions.txt`, 2M rows,
+2M updates): 1.6x today's CPU with the versions in the table, 4.5x with a
+side table; the compacted file about 2x when every row was updated once;
+LIVE scans 8.3 ms with versions mixed in against 2.5 ms, 3.2 ms after a
+rewrite.
+
+**Why parked** (Marco, 2027-01-02): a well-designed schema keeps its
+history itself (values stored at insert, tables with validity dates), with
+business dates and in InnoDB. The requirement came from the comparison
+with DBTrail, not from a user. It would also make erasure harder (a plain
+DELETE would keep the row) and add risk to the refresh after DDL.
+
+**Revisit when**: a user who cannot change the schema (a third-party or
+legacy application that overwrites values), or an audit that must show
+what the database held at a date, asks for it.
+
+**Design sketch**: DWL#17 section "17e (parked)".
+
 ## Dependent Tasks
 
 - Each item names the worklog it came from.

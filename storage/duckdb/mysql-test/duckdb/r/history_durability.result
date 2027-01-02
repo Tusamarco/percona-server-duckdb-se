@@ -1,0 +1,86 @@
+call mtr.add_suppression("while history copies exist");
+call mtr.add_suppression("sync_binlog is 0: after a crash");
+# 1. No history copy: the variables can change
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL innodb_flush_log_at_trx_commit = 2;
+# 2. SECONDARY_LOAD of a history table requires innodb_flush_log_at_trx_commit = 1
+CREATE TABLE h (id INT PRIMARY KEY, v VARCHAR(20)) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 'a'), (2, 'b');
+ALTER TABLE h SECONDARY_LOAD;
+ERROR HY000: SECONDARY_LOAD of a table with retain_history requires innodb_flush_log_at_trx_commit=1
+SHOW WARNINGS;
+Level	Code	Message
+Error	3877	SECONDARY_LOAD of a table with retain_history requires innodb_flush_log_at_trx_commit=1
+# A table without history loads
+CREATE TABLE t (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+ALTER TABLE t SECONDARY_LOAD;
+SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+ALTER TABLE h SECONDARY_LOAD;
+# 3. With a history copy: only the constant 1
+SET GLOBAL sync_binlog = 0;
+ERROR HY000: duckdb_guard: sync_binlog must stay 1 while history copies exist (test.h is one): with another value a crash can lose history that exists only in DuckDB
+SET GLOBAL innodb_flush_log_at_trx_commit = 2;
+ERROR HY000: duckdb_guard: innodb_flush_log_at_trx_commit must stay 1 while history copies exist (test.h is one): with another value a crash can lose history that exists only in DuckDB
+SET PERSIST sync_binlog = 100;
+ERROR HY000: duckdb_guard: sync_binlog must stay 1 while history copies exist (test.h is one): with another value a crash can lose history that exists only in DuckDB
+SET PERSIST_ONLY innodb_flush_log_at_trx_commit = 0;
+ERROR HY000: duckdb_guard: innodb_flush_log_at_trx_commit must stay 1 while history copies exist (test.h is one): with another value a crash can lose history that exists only in DuckDB
+# Expressions and variables are refused: we cannot evaluate them here
+SET @one = 1;
+SET GLOBAL sync_binlog = @one;
+ERROR HY000: duckdb_guard: sync_binlog must stay 1 while history copies exist (test.h is one): with another value a crash can lose history that exists only in DuckDB
+SET GLOBAL sync_binlog = 2 - 1;
+ERROR HY000: duckdb_guard: sync_binlog must stay 1 while history copies exist (test.h is one): with another value a crash can lose history that exists only in DuckDB
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+SET GLOBAL sync_binlog = DEFAULT;
+SET PERSIST innodb_flush_log_at_trx_commit = 1;
+RESET PERSIST innodb_flush_log_at_trx_commit;
+SELECT @@global.sync_binlog, @@global.innodb_flush_log_at_trx_commit;
+@@global.sync_binlog	@@global.innodb_flush_log_at_trx_commit
+1	1
+# Other variables are not affected
+SET GLOBAL sync_relay_log = 0;
+SET GLOBAL sync_relay_log = DEFAULT;
+# 4. Started with innodb_flush_log_at_trx_commit = 2: writes stop
+# restart: --innodb_flush_log_at_trx_commit=2
+# error log: 'sync_binlog = 1, innodb_flush_log_at_trx_commit = 2 while history copies exist (test.h is one): a crash can lose history that exists only in DuckDB. We ran 'SET GLOBAL super_read_only = ON'' found
+INSERT INTO h VALUES (3, 'c');
+ERROR HY000: The MySQL server is running with the --super-read-only option so it cannot execute this statement
+# The DBA fixes the value, then undoes the stop
+SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+INSERT INTO h VALUES (3, 'c');
+SELECT @@global.super_read_only AS read_only_after_fix;
+read_only_after_fix
+0
+# 5. Started with sync_binlog = 0; the DBA undoes the stop without
+#    fixing the value: we do not stop again until the value was 1
+# restart: --sync_binlog=0
+# error log: 'sync_binlog = 0, innodb_flush_log_at_trx_commit = 1 while history copies exist' found
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+SELECT @@global.super_read_only AS read_only_after_undo;
+read_only_after_undo
+0
+INSERT INTO h VALUES (4, 'd');
+SET GLOBAL sync_binlog = 1;
+# Restart with the suite's settings
+# restart
+SELECT @@global.super_read_only AS read_only_after_restart;
+read_only_after_restart
+0
+# SELECT id, v FROM h ORDER BY id
+SELECT duckdb_check_copy('h') LIKE '%identical, 4 rows%' AS identical;
+identical
+1
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE h SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+# No history copy left: the variables can change again
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL sync_binlog = 1;
+DROP TABLE h, t;

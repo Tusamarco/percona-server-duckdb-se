@@ -1,0 +1,175 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#17 17c: the erasure procedure (manual, operations/erasure.md) on a
+# source and a replica. One subject's rows are live and archived; an
+# earlier undoable request keeps an old value of one of them. The
+# application deletes the live rows (untagged); a replicated
+# duckdb_history_delete with duckdb_history_undo = OFF deletes the
+# archived rows on both servers, with no undo, recorded as such; the
+# earlier request is made final on each server and redacted with
+# duckdb_history_redact (replicated; a local request locally);
+# duckdb_compact_lake on each server removes the bytes from the lake file
+# (before it, the file still holds them).
+--source include/have_binlog_format_row.inc
+--let $rpl_skip_start_slave= 0
+--source include/rpl/init_source_replica.inc
+--source ../include/have_duckdb.inc
+--connection slave
+--source ../include/have_duckdb.inc
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+--connection master
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+
+CREATE TABLE orders_h (id INT PRIMARY KEY, customer INT NOT NULL,
+  note VARCHAR(40)) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO orders_h VALUES (1, 4711, 'subject-4711-first-order'),
+  (2, 4711, 'subject-4711-second-order'), (3, 4711, 'subject-4711-live-order'),
+  (4, 100, 'other-customer-old'), (5, 100, 'other-customer-live');
+ALTER TABLE orders_h SECONDARY_LOAD;
+--echo # purged: ids 1, 2 (the subject) and 4 become archived rows
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM orders_h WHERE id IN (1, 2, 4);
+SET gtid_next = 'AUTOMATIC';
+--source ../include/wait_applier.inc
+--echo # an earlier correction, undoable: the old value of id 2 is kept
+--replace_regex /request [0-9]+/request <n>/ /duckdb_history_undo\([0-9]+\)/duckdb_history_undo(<n>)/
+SELECT duckdb_history_update('UPDATE orders_h SET note = ''subject-4711-corrected'' WHERE id = 2', FALSE, TRUE) AS result;
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+--connection master
+
+--echo #
+--echo # The procedure
+--echo #
+--echo # 1. The application deletes the subject's live rows, untagged
+DELETE FROM orders_h WHERE customer = 4711;
+--echo # 2. What is left in the history
+SELECT duckdb_history_count('DELETE FROM orders_h WHERE customer = 4711', FALSE) AS archived_rows;
+--echo # 3. Delete it without undo, on every server
+SET SESSION duckdb_history_undo = OFF;
+--replace_regex /request [0-9]+/request <n>/
+SELECT duckdb_history_delete('DELETE FROM orders_h WHERE customer = 4711', FALSE, TRUE) AS result;
+SET SESSION duckdb_history_undo = ON;
+--let $erasure= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`
+--echo # it cannot be undone
+--disable_query_log
+--replace_regex /request [0-9]+/request <n>/
+--error ER_UDF_ERROR
+--eval SELECT duckdb_history_undo($erasure)
+--enable_query_log
+--echo # 4. The earlier correction keeps the subject's data: in its undo
+--echo #    before-image and in the request log (its statement and the value)
+--let $update= `SELECT ID FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'orders_h' AND KIND = 'UPDATE' AND STATE = 'done' AND UNDO_UNTIL IS NOT NULL`
+--echo # it cannot be redacted while it can be undone
+--disable_query_log
+--replace_regex /request [0-9]+/request <n>/ /purge\([0-9]+\)/purge(<n>)/
+--error ER_UDF_ERROR
+--eval SELECT duckdb_history_redact($update, TRUE)
+--enable_query_log
+--echo # made final on each server (undo is per server)
+--replace_regex /request [0-9]+/request <n>/
+--eval SELECT duckdb_history_undo_purge($update) AS result
+--source include/rpl/sync_to_replica.inc
+--let $rupdate= `SELECT ID FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'orders_h' AND KIND = 'UPDATE' AND STATE = 'done' AND UNDO_UNTIL IS NOT NULL`
+--replace_regex /request [0-9]+/request <n>/
+--eval SELECT duckdb_history_undo_purge($rupdate) AS result
+--connection master
+--echo # 5. Redact it on every server
+--disable_query_log
+--replace_regex /request [0-9]+/request <n>/
+--eval SELECT duckdb_history_redact($update, TRUE) AS result
+--echo # again, locally: nothing left to redact
+--replace_regex /request [0-9]+/request <n>/ /redact\([0-9]+, TRUE\)/redact(<n>, TRUE)/
+--eval SELECT duckdb_history_redact($update) AS result
+--enable_query_log
+--echo # a local request: redacted on each server, not in replicated mode
+SET SESSION duckdb_history_undo = OFF;
+--replace_regex /request [0-9]+/request <n>/
+SELECT duckdb_history_update('UPDATE orders_h SET note = ''other-customer-fixed'' WHERE id = 4', FALSE) AS result;
+SET SESSION duckdb_history_undo = ON;
+--let $local= `SELECT MAX(ID) FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`
+--disable_query_log
+--replace_regex /request [0-9]+/request <n>/
+--error ER_UDF_ERROR
+--eval SELECT duckdb_history_redact($local, TRUE)
+--replace_regex /request [0-9]+/request <n>/
+--eval SELECT duckdb_history_redact($local) AS result
+--enable_query_log
+--echo # 6. Check: nothing of the subject in either scope, the log redacted
+SELECT duckdb_history_count('DELETE FROM orders_h WHERE customer = 4711', TRUE) AS subject_rows;
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, customer, note FROM orders_h ORDER BY id;
+SET SESSION duckdb_history_scope = LIVE;
+SELECT id, customer, note FROM orders_h ORDER BY id;
+SET SESSION use_secondary_engine = ON;
+SELECT MODE, KIND, ROWS_CHANGED, LIVE_ROWS_CHANGED, STATE, UNDO_MODE,
+  REGEXP_REPLACE(STATEMENT, '[0-9]+', '<n>') AS STATEMENT
+  FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS
+  WHERE TABLE_NAME = 'orders_h' ORDER BY ID;
+SELECT kind, stmt, sets_sql = '(redacted)' AS sets_redacted
+  FROM __duckdb.history_requests WHERE kind <> 'REDACT' ORDER BY id;
+--echo # 7. The lake file still holds the bytes until the compaction
+--let LAKE_FILE= $MYSQLTEST_VARDIR/mysqld.1/data/duckdb_data/repository.duckdb
+--let ERASE_LABEL= source
+--source ../include/lake_holds_text.inc
+--replace_regex /[0-9]+ bytes before, [0-9]+ after/B bytes before, A after/ /in [0-9.]+ s/in T s/ /[0-9]+ tables checked/N tables checked/
+SELECT duckdb_compact_lake() AS result;
+--source ../include/lake_holds_text.inc
+--source ../include/wait_applier.inc
+
+--echo #
+--echo # The replica
+--echo #
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, customer, note FROM orders_h ORDER BY id;
+SET SESSION use_secondary_engine = ON, duckdb_history_scope = LIVE;
+SELECT MODE, KIND, ROWS_CHANGED, STATE, UNDO_MODE,
+  REGEXP_REPLACE(STATEMENT, '[0-9]+', '<n>') AS STATEMENT
+  FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS
+  WHERE TABLE_NAME = 'orders_h' ORDER BY ID;
+SELECT kind, stmt, sets_sql = '(redacted)' AS sets_redacted
+  FROM __duckdb.history_requests WHERE kind <> 'REDACT' ORDER BY id;
+--let LAKE_FILE= $MYSQLTEST_VARDIR/mysqld.2/data/duckdb_data/repository.duckdb
+--let ERASE_LABEL= replica
+--source ../include/lake_holds_text.inc
+--replace_regex /[0-9]+ bytes before, [0-9]+ after/B bytes before, A after/ /in [0-9.]+ s/in T s/ /[0-9]+ tables checked/N tables checked/
+SELECT duckdb_compact_lake() AS result;
+--source ../include/lake_holds_text.inc
+--source ../include/wait_applier.inc
+
+--echo # cleanup
+--connection master
+DROP TABLE orders_h;
+DROP DATABASE __duckdb;
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.orders_h';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--source include/rpl/sync_to_replica.inc
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.orders_h';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+--connection master
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;
+--source include/rpl/deinit.inc

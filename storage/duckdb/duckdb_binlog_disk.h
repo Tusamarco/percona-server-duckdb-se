@@ -27,6 +27,11 @@
 
   A watch thread of its own checks every 5 s, so the check runs also when
   the applier is stuck; it makes no DuckDB call.
+
+  DWL#17 17b: the same thread stops writes the same way, whatever
+  duckdb_binlog_disk_action says, when history copies exist and sync_binlog
+  or innodb_flush_log_at_trx_commit is not 1 (a server started with other
+  values): a crash could then lose history that exists only in DuckDB.
 */
 
 #include <cstddef>

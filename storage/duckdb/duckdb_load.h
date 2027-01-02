@@ -148,6 +148,10 @@ bool rewrite_copy(THD *thd, const std::string &db, const std::string &name,
 bool unload_table_from_lake(THD *thd, const char *db, const char *table,
                             bool explicit_unload);
 
+/** DWL#17 17a: refreshes that kept rows removed by tagged and untagged
+    statements together (duckdb_history_ddl_mixed_windows). */
+unsigned long long ddl_mixed_windows();
+
 }  // namespace duckdb_se
 
 #endif  // STORAGE_DUCKDB_DUCKDB_LOAD_H_

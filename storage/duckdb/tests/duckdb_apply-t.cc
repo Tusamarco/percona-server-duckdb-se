@@ -999,6 +999,64 @@ TEST(DuckdbDdl, EncodeDecodeRefreshFrom) {
   EXPECT_TRUE(decode_refresh_from("").empty());
   EXPECT_TRUE(decode_refresh_from("binlog.000012").empty());
   EXPECT_TRUE(decode_refresh_from("binlog.000012\x1fx12").empty());
+  EXPECT_FALSE(d.first_removes);
+}
+
+// DWL#17 17a: statements that remove rows without row events.
+TEST(DuckdbDdl, RemovesRows) {
+  auto removes = [](const char *q) {
+    const DdlStatement d = parse_ddl(q, "w", false);
+    std::string out;
+    for (const TableName &t : d.removes_rows)
+      out += (out.empty() ? "" : ",") + t.db + "." + t.table;
+    return out;
+  };
+  EXPECT_EQ(removes("TRUNCATE TABLE t"), "w.t");
+  EXPECT_EQ(removes("truncate x.t"), "x.t");
+  EXPECT_EQ(removes("ALTER TABLE t DROP PARTITION p1"), "w.t");
+  EXPECT_EQ(removes("ALTER TABLE t DROP PARTITION p1, p2"), "w.t");
+  EXPECT_EQ(removes("alter table x.t truncate partition all"), "x.t");
+  EXPECT_EQ(removes("ALTER TABLE t TRUNCATE PARTITION p1, p2"), "w.t");
+  // The rows stay: not removals (the copy may still be refreshed).
+  EXPECT_EQ(removes("ALTER TABLE t ADD PARTITION (PARTITION p9 VALUES LESS "
+                    "THAN (9))"),
+            "");
+  EXPECT_EQ(removes("ALTER TABLE t REORGANIZE PARTITION p1 INTO (PARTITION "
+                    "a VALUES LESS THAN (5), PARTITION b VALUES LESS THAN "
+                    "(9))"),
+            "");
+  EXPECT_EQ(removes("ALTER TABLE t COALESCE PARTITION 2"), "");
+  EXPECT_EQ(removes("ALTER TABLE t REMOVE PARTITIONING"), "");
+  EXPECT_EQ(removes("ALTER TABLE t DROP COLUMN c"), "");
+  EXPECT_EQ(removes("ALTER TABLE t MODIFY v BIGINT"), "");
+  // Every table that removes rows is refreshed too.
+  EXPECT_EQ(refreshed(parse_ddl("ALTER TABLE t DROP PARTITION p1", "w",
+                                false)),
+            "w.t");
+}
+
+TEST(DuckdbDdl, EncodeDecodeRefreshFromRemoval) {
+  RefreshFrom f;
+  f.file = "binlog.000012";
+  f.pos = 4711;
+  f.names = {{"shop", "orders"}};
+  f.first_removes = true;
+  f.first_tagged = true;
+  f.first_time = 1767225600123456ULL;
+  RefreshFrom d = decode_refresh_from(encode_refresh_from(f));
+  EXPECT_EQ(d.names, f.names);  // the record is not a name
+  EXPECT_TRUE(d.first_removes);
+  EXPECT_TRUE(d.first_tagged);
+  EXPECT_EQ(d.first_time, f.first_time);
+  f.first_tagged = false;
+  d = decode_refresh_from(encode_refresh_from(f));
+  EXPECT_TRUE(d.first_removes);
+  EXPECT_FALSE(d.first_tagged);
+  // A malformed record makes the whole value invalid.
+  EXPECT_TRUE(
+      decode_refresh_from("binlog.000012\x1f" "4711\x1e\x1f" "R2:5").empty());
+  EXPECT_TRUE(
+      decode_refresh_from("binlog.000012\x1f" "4711\x1e\x1f" "R1:x").empty());
 }
 
 

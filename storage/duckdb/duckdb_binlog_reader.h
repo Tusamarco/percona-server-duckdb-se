@@ -265,6 +265,47 @@ class BinlogReader {
   /** A warning when binlog expiry may purge logs the reader needs, or "". */
   static std::string expiry_warning();
 
+  /**
+    DWL#17 17a: the rows that statements removing rows without row events
+    (TRUNCATE TABLE, DROP / TRUNCATE PARTITION) removed from a history copy
+    while its refresh waited. The old copy stopped being applied at the
+    first statement; the refresh reads InnoDB as it is at the load. The
+    binary log between them is replayed per primary key: a key's first row
+    event says whether its old row was still there, a later insert of a
+    present key proves a removal by a statement in between, and a key still
+    present at the end and missing from InnoDB was removed too. Keys no row
+    event touched are compared by the load (old copy against InnoDB).
+    Each candidate carries the range of removal statements that may have
+    removed it: archived when one of them was tagged duckdb_avoid_purge.
+  */
+  struct DdlReplay {
+    struct Removal {
+      bool tagged{false};
+      unsigned long long time{0};  // commit time, microseconds
+    };
+    /** In binary log order; filled by the caller with the first statement
+        (RefreshFrom) when it removed rows, then by purged_rows(). */
+    std::vector<Removal> removals;
+    struct Candidate {
+      std::shared_ptr<const TableInfo> info;
+      Row row;
+      /** Removal statements [lo, hi] that may have removed the row. */
+      size_t lo{0}, hi{0};
+    };
+    /** Rows written in the window and removed by a later statement (a
+        later insert of the same key proves it): their binlog values. */
+    std::vector<Candidate> removed_values;
+    /** Keys of old-copy rows a statement removed (the key's first row event
+        is an insert): the row is taken from the old copy, if it has it. */
+    std::vector<Candidate> removed_old;
+    /** Rows present at the end of the window, written in it: removed if
+        InnoDB does not have their key at the load. */
+    std::vector<Candidate> present_values;
+    /** One row (any image) of every key a row event touched: these keys
+        are not compared by the load. */
+    std::vector<Candidate> touched;
+  };
+
   /** The rows of purge transactions on one table, as of one Table_map. */
   struct PurgedRows {
     TableInfo info;
@@ -281,7 +322,10 @@ class BinlogReader {
   */
   static bool purged_rows(const BinlogPos &from, const BinlogPos &to,
                           const std::vector<TableName> &names,
-                          std::vector<PurgedRows> *out, std::string *err);
+                          std::vector<PurgedRows> *out, std::string *err,
+                          DdlReplay *replay = nullptr);
+
+
 
  private:
   struct Trx {
@@ -371,7 +415,8 @@ class BinlogReader {
       table was renamed. */
   void refresh_copy(const TableName &t, const ColumnRenames &ddl_renames,
                     const BinlogPos &at, bool attribute_only = false,
-                    const ColumnOps *in_place_ops = nullptr);
+                    const ColumnOps *in_place_ops = nullptr,
+                    bool removes_rows = false);
   /** Runs the internal SECONDARY_LOAD of a refresh, on con (the reader's or
       the worker's) and its outcome. With in_place_ops on the reader, the
       change is made in place only: true when the copy needs a rebuild

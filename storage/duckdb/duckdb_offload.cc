@@ -265,16 +265,30 @@ class OffloadContext : public Secondary_engine_execution_context {
     thd->variables.optimizer_switch &= ~OPTIMIZER_SWITCH_MATERIALIZATION;
     switch_changed = true;
   }
+  // A statement that reads archived rows (FULL scope, a history view): the
+  // primary key of a history table is not unique there, and MySQL pulls a
+  // table whose key the subquery compares out of a semi-join into a plain
+  // join (pull_out_semijoin_tables(): eq_ref on a unique key), which then
+  // repeats the outer rows. Without semi-joins the subquery stays an IN /
+  // EXISTS, translated as such, and DuckDB decorrelates it itself.
+  void disable_semijoin() {
+    had_semijoin =
+        (thd->variables.optimizer_switch & OPTIMIZER_SWITCH_SEMIJOIN) != 0;
+    thd->variables.optimizer_switch &= ~OPTIMIZER_SWITCH_SEMIJOIN;
+  }
   void restore_optimizer_switch() {
     if (!switch_changed) return;
     if (had_materialization)
       thd->variables.optimizer_switch |= OPTIMIZER_SWITCH_MATERIALIZATION;
+    if (had_semijoin)
+      thd->variables.optimizer_switch |= OPTIMIZER_SWITCH_SEMIJOIN;
     switch_changed = false;
   }
 
  private:
   THD *thd{nullptr};
   bool had_materialization{false};
+  bool had_semijoin{false};
   bool switch_changed{false};
 };
 
@@ -897,6 +911,7 @@ bool prepare(THD *thd, LEX *lex) {
   if (ctx == nullptr) return true;
   lex->set_secondary_engine_execution_context(ctx);
   ctx->disable_semijoin_materialization(thd);
+  if (statement_reads_archived_rows(thd)) ctx->disable_semijoin();
   // The handler cannot read rows: no constant tables, no subquery evaluated
   // during optimization (as the MOCK engine).
   lex->add_statement_options(OPTION_NO_CONST_TABLES |

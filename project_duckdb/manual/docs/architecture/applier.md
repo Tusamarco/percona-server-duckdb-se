@@ -60,12 +60,14 @@ if one is missing. They stay required after the load.
 | `gtid_mode` (with `enforce_gtid_consistency`) | ON | Each transaction is identified by its GTID; the purge tag is a GTID tag; the applied GTID is stored with the position. |
 | `binlog_order_commits` | ON | The observer is then called in binary log order after the InnoDB commit, so the applier never reads past what InnoDB has committed. |
 | `sync_binlog` | 1 for tables with `retain_history` | After an operating system crash the binary log must not miss transactions InnoDB committed. History copies hold rows that exist nowhere else. |
+| `innodb_flush_log_at_trx_commit` | 1 for tables with `retain_history` | After an operating system crash InnoDB must not miss transactions the binary log, and so the copy, has. |
 | `binlog_encryption` | OFF | Encrypted binary logs are not supported in this version. |
 
 Recommended:
 
-- `innodb_flush_log_at_trx_commit = 1` (documented, not checked): with it
-  and `sync_binlog = 1`, InnoDB never loses a transaction the copy has.
+- `innodb_flush_log_at_trx_commit = 1` and `sync_binlog = 1` for every
+  table (checked only for history tables): with both, InnoDB never loses a
+  transaction the copy has.
 - `binlog_expire_logs_seconds` of at least one day. When automatic purge is
   on and the value is lower, the plugin logs a warning at startup and
   `SECONDARY_LOAD` returns one: binary logs the applier has not read yet
@@ -107,6 +109,11 @@ and [Server configuration](../config/server.md) for the complete setup.
   with the reason. Set it back to ON, then `SET GLOBAL duckdb_enable = OFF`
   and `ON`: the applier resumes from its applied position.
 - `sync_binlog` other than 1 writes a warning to the error log.
+- While history copies exist, `duckdb_guard` refuses `SET GLOBAL` /
+  `PERSIST` of `sync_binlog` or `innodb_flush_log_at_trx_commit` to
+  anything but 1, and a server started with other values stops writes
+  (`super_read_only`, on a replica `STOP REPLICA IO_THREAD`) until the DBA
+  fixes them ([Durability of history copies](../config/server.md#history-copies)).
 - `binlog_row_metadata` other than FULL stops the applier at the first
   Table_map of a loaded table it cannot decode ("column names missing from
   the binary log (binlog_row_metadata=FULL is required)").
@@ -120,7 +127,7 @@ if both logs are durable: with `sync_binlog` other than 1 the copy can keep
 transactions InnoDB rolled back, and with `innodb_flush_log_at_trx_commit`
 other than 1 InnoDB can lose transactions the copy has. With such settings,
 reload classic copies after an operating system crash. History tables
-require `sync_binlog = 1`.
+require both settings, and the plugin keeps them so (see above).
 
 ## Wake-up: the after_commit notification
 

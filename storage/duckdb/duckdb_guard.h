@@ -38,6 +38,11 @@ int guard_deinit(MYSQL_PLUGIN plugin);
 /** The guard plugin is active: FULL scope is allowed only then. */
 bool guard_active();
 
+/** The statement reads a history table with its archived rows: under
+    duckdb_history_scope=FULL, or through a history view or the marker
+    duckdb_history() (DWL#17 17d). There the primary key is not unique. */
+bool statement_reads_archived_rows(THD *thd);
+
 /** Forgets a connection's state (close_connection). */
 void guard_forget(THD *thd);
 

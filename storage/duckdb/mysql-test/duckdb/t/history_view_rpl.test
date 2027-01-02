@@ -1,0 +1,85 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#17 17d-2: a history view on a source and a replica. The CREATE VIEW
+# run by duckdb_history_view() is binary logged, so the replica gets the
+# view too (it needs the plugin: the view names duckdb_history) and reads
+# its own history copy. With sql_log_bin = 0 the view stays on the server
+# where it is created.
+--source include/have_binlog_format_row.inc
+--let $rpl_skip_start_slave= 0
+--source include/rpl/init_source_replica.inc
+--source ../include/have_duckdb.inc
+--connection slave
+--source ../include/have_duckdb.inc
+--connection master
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+
+CREATE TABLE h (id INT PRIMARY KEY, note VARCHAR(20)) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 'old-a'), (2, 'live-b'), (3, 'live-c');
+ALTER TABLE h SECONDARY_LOAD;
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 1;
+SET gtid_next = 'AUTOMATIC';
+SELECT duckdb_history_view('h', 'h_history') AS result;
+--echo # a view only on the source
+SET SESSION sql_log_bin = 0;
+SELECT duckdb_history_view('h', 'h_local') AS result;
+SET SESSION sql_log_bin = 1;
+--source ../include/wait_applier.inc
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+
+--echo # the replica: the replicated view reads its own history copy
+SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = 'test'
+  ORDER BY TABLE_NAME;
+SELECT id, note, archived_at IS NOT NULL AS archived FROM h_history ORDER BY id;
+SELECT * FROM h ORDER BY id;
+SELECT hh.id, l.id IS NOT NULL AS live FROM h_history hh
+  LEFT JOIN h l ON l.id = hh.id ORDER BY hh.id;
+
+--echo # a later purge on the source: the replica's view follows
+--connection master
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 2;
+SET gtid_next = 'AUTOMATIC';
+--source include/rpl/sync_to_replica.inc
+--source ../include/wait_applier.inc
+SELECT id, note, archived_at IS NOT NULL AS archived FROM h_history ORDER BY id;
+SELECT * FROM h ORDER BY id;
+
+--echo # cleanup
+--connection master
+DROP VIEW h_history;
+SET SESSION sql_log_bin = 0;
+DROP VIEW h_local;
+SET SESSION sql_log_bin = 1;
+DROP TABLE h;
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.h';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+--source include/rpl/sync_to_replica.inc
+--disable_query_log
+SET SESSION duckdb_unload_history_confirm = ON;
+SET GLOBAL duckdb_discard_stale_copy = 'test.h';
+SET SESSION duckdb_unload_history_confirm = OFF;
+--enable_query_log
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+--connection master
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+--source include/rpl/deinit.inc

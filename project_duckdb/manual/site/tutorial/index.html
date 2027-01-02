@@ -2919,6 +2919,8 @@
       
         
       
+        
+      
     
     
     
@@ -3007,6 +3009,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -5204,10 +5234,11 @@ the <code>DUCKDB_HISTORY_ADMIN</code> privilege (root does not have it either):<
 <hr />
 <h2 id="8-archiving-with-partitions">8. Archiving with partitions<a class="headerlink" href="#8-archiving-with-partitions" title="Permanent link">&para;</a></h2>
 <p>A partitioned table can have a copy; DuckDB stores it as one table. The
-usual way to retire old data, <code>ALTER TABLE ... DROP PARTITION</code>, is <strong>not</strong>
-an archive operation: the applier sees a DDL, refreshes the copy from
-InnoDB, and the rows of the dropped partition are gone from DuckDB too.</p>
-<p>To archive a partition, <strong>purge its rows first, then drop it</strong>:</p>
+usual way to retire old data, <code>ALTER TABLE ... DROP PARTITION</code>, archives
+the partition's rows <strong>when it runs in a transaction tagged
+<code>duckdb_avoid_purge</code></strong>, as a purge does. Untagged, the applier refreshes
+the copy from InnoDB and the rows of the dropped partition are gone from
+DuckDB too.</p>
 <h3 id="81-a-partitioned-history-table">8.1 A partitioned history table<a class="headerlink" href="#81-a-partitioned-history-table" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="p">(</span>
 <span class="w">  </span><span class="n">id</span><span class="w">       </span><span class="nb">BIGINT</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
@@ -5227,16 +5258,13 @@ InnoDB, and the rows of the dropped partition are gone from DuckDB too.</p>
 <span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="n">SECONDARY_LOAD</span><span class="p">;</span>
 </code></pre></div>
 <h3 id="82-archive-the-partition-p2023">8.2 Archive the partition p2023<a class="headerlink" href="#82-archive-the-partition-p2023" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="c1">-- 1. purge the partition's rows: archived in DuckDB</span>
-<span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC:duckdb_avoid_purge'</span><span class="p">;</span>
-<span class="k">DELETE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="n">PARTITION</span><span class="w"> </span><span class="p">(</span><span class="n">p2023</span><span class="p">);</span>
-<span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC'</span><span class="p">;</span>
-
-<span class="c1">-- 2. drop the partition, now empty</span>
+<div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC:duckdb_avoid_purge'</span><span class="p">;</span>
 <span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="n">PARTITION</span><span class="w"> </span><span class="n">p2023</span><span class="p">;</span>
+<span class="k">SET</span><span class="w"> </span><span class="n">gtid_next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'AUTOMATIC'</span><span class="p">;</span>
 </code></pre></div>
-<p><code>DELETE ... PARTITION (p)</code> deletes only that partition, without scanning the
-others. Once the refresh is done (under FULL a query cannot fall back to
+<p>The applier refreshes the copy after the statement and keeps the
+partition's rows as archived rows, with the statement's commit time.
+Once the refresh is done (under FULL a query cannot fall back to
 InnoDB: during the refresh it waits up to <code>duckdb_offload_wait_timeout_ms</code>,
 then fails because the copy is being refreshed):</p>
 <div class="highlight"><pre><span></span><code><span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">use_secondary_engine</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">OFF</span><span class="p">;</span>
@@ -5247,13 +5275,14 @@ then fails because the copy is being refreshed):</p>
 <span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">LIVE</span><span class="p">;</span>
 </code></pre></div>
 <h3 id="83-what-not-to-do">8.3 What not to do<a class="headerlink" href="#83-what-not-to-do" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="n">PARTITION</span><span class="w"> </span><span class="n">p2024</span><span class="p">;</span><span class="w">             </span><span class="c1">-- no purge first</span>
+<div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="n">PARTITION</span><span class="w"> </span><span class="n">p2024</span><span class="p">;</span><span class="w">             </span><span class="c1">-- not tagged</span>
 
 <span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">FULL</span><span class="p">;</span>
 <span class="k">SELECT</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">sold_at</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">id</span><span class="p">;</span><span class="w">          </span><span class="c1">-- 1, 2, 5: rows 3 and 4 are lost</span>
 <span class="k">SET</span><span class="w"> </span><span class="k">SESSION</span><span class="w"> </span><span class="n">duckdb_history_scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">LIVE</span><span class="p">;</span>
 </code></pre></div>
-<p>The same holds for <code>ALTER TABLE ... TRUNCATE PARTITION</code>.</p>
+<p>The same holds for <code>ALTER TABLE ... TRUNCATE PARTITION</code> and <code>TRUNCATE
+TABLE</code>: tagged, they archive the rows; untagged, the rows are gone.</p>
 <h3 id="84-a-monthly-routine">8.4 A monthly routine<a class="headerlink" href="#84-a-monthly-routine" title="Permanent link">&para;</a></h3>
 <p>Add the next period before it starts, by splitting the last partition:</p>
 <div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">sales</span><span class="w"> </span><span class="n">REORGANIZE</span><span class="w"> </span><span class="n">PARTITION</span><span class="w"> </span><span class="n">pmax</span><span class="w"> </span><span class="k">INTO</span><span class="w"> </span><span class="p">(</span>
@@ -5268,9 +5297,8 @@ then fails because the copy is being refreshed):</p>
 <p>Retire the oldest one as in 8.2. A template (replace <code>p_oldest</code> with its
 name):</p>
 <div class="highlight"><pre><span></span><code>SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
-DELETE FROM sales PARTITION (p_oldest);
-SET gtid_next = 'AUTOMATIC';
 ALTER TABLE sales DROP PARTITION p_oldest;
+SET gtid_next = 'AUTOMATIC';
 </code></pre></div>
 <p>Notes:</p>
 <ul>
@@ -5281,9 +5309,12 @@ ALTER TABLE sales DROP PARTITION p_oldest;
   meanwhile. ADD, REORGANIZE and COALESCE PARTITION move rows between
   partitions without changing them: the copy has no partitions, so it
   stays as it is (<code>duckdb_apply_ddl_refreshes</code> does not move).</li>
-<li>For a very large partition, purge it in chunks (several tagged DELETE
-  transactions with <code>LIMIT</code>) to keep transactions small; the applier applies
-  a transaction larger than <code>duckdb_apply_batch_max_rows</code> in pieces anyway.</li>
+<li>Purging the partition first (<code>DELETE ... PARTITION (p)</code> in a tagged
+  transaction), then dropping it, gives the same history; it is the way
+  for versions without archiving by DROP PARTITION.</li>
+<li>If tagged and untagged partition statements removed rows of the table
+  before its refresh ran, every removed row is kept, with a warning
+  (<code>duckdb_history_ddl_mixed_windows</code>); see the manual, History tables.</li>
 </ul>
 <hr />
 <h2 id="9-ddl-unload-drop">9. DDL, unload, drop<a class="headerlink" href="#9-ddl-unload-drop" title="Permanent link">&para;</a></h2>
@@ -5605,8 +5636,10 @@ for the applier.</p>
 <h3 id="server-variables-the-plugin-requires">Server variables the plugin requires<a class="headerlink" href="#server-variables-the-plugin-requires" title="Permanent link">&para;</a></h3>
 <p><code>log_bin</code>, <code>binlog_format=ROW</code>, <code>binlog_row_image=FULL</code>,
 <code>binlog_row_metadata=FULL</code>, <code>gtid_mode=ON</code>, <code>binlog_order_commits=ON</code>;
-<code>sync_binlog=1</code> for history tables (recommended for all) and
-<code>innodb_flush_log_at_trx_commit=1</code> (recommended); <code>binlog_encryption=OFF</code>.
+<code>sync_binlog=1</code> and <code>innodb_flush_log_at_trx_commit=1</code> for history tables
+(recommended for all; while history copies exist the plugin refuses to
+change them, and a server started without them stops writes);
+<code>binlog_encryption=OFF</code>.
 SECONDARY_LOAD refuses with a message naming the setting.</p>
 <hr />
 <h2 id="11-status-variables-one-by-one">11. Status variables, one by one<a class="headerlink" href="#11-status-variables-one-by-one" title="Permanent link">&para;</a></h2>
@@ -6288,7 +6321,6 @@ the table. To read while MySQL runs, query through MySQL, or copy the whole
 <li>Tables without a primary key, with zero dates; with
   <code>innodb_native_foreign_keys = ON</code>, children of cascading foreign keys
   (with the default OFF every foreign key works).</li>
-<li><code>DROP PARTITION</code> / <code>TRUNCATE PARTITION</code> as archiving (purge first).</li>
 <li>UPDATE / DELETE statements on archived rows, or on a history table under
   FULL scope: archived rows are changed only through
   <code>duckdb_history_delete</code> / <code>duckdb_history_update</code>.</li>

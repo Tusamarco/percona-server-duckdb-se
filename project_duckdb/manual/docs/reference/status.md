@@ -57,6 +57,7 @@ The plugin's status variables, in the format of the MySQL [server status variabl
 | [`duckdb_executor_threads_busy`](#duckdb_executor_threads_busy) | Integer | Global |
 | [`duckdb_guard_forced`](#duckdb_guard_forced) | Integer | Global |
 | [`duckdb_guard_rejected`](#duckdb_guard_rejected) | Integer | Global |
+| [`duckdb_history_ddl_mixed_windows`](#duckdb_history_ddl_mixed_windows) | Integer | Global |
 | [`duckdb_history_request_failures`](#duckdb_history_request_failures) | Integer | Global |
 | [`duckdb_history_request_rows`](#duckdb_history_request_rows) | Integer | Global |
 | [`duckdb_history_requests`](#duckdb_history_requests) | Integer | Global |
@@ -388,7 +389,13 @@ FULL scope statements on history tables that the guard marked to run in DuckDB o
 
 Type: Integer. Scope: Global.
 
-FULL scope statements on history tables that the guard stopped with an error (plugin off, not a SELECT, lake closed, copy stale).
+Statements the guard stopped with an error: FULL scope statements on history tables (plugin off, not a SELECT, lake closed, copy stale), writes the binary log would not carry in full, `SET_VAR` hints the server would ignore, user writes to the history requests tables, and `SET GLOBAL` / `PERSIST` of `sync_binlog` or `innodb_flush_log_at_trx_commit` to anything but 1 while history copies exist ([FULL scope guard](../architecture/guard.md#the-guards-other-duties)).
+
+### `duckdb_history_ddl_mixed_windows` {#duckdb_history_ddl_mixed_windows}
+
+Type: Integer. Scope: Global.
+
+Refreshes of a history copy where TRUNCATE or DROP / TRUNCATE PARTITION statements tagged `duckdb_avoid_purge` and untagged ones removed rows before the refresh ran: which statement removed which row is unknown, so every removed row was kept as an archived row, with a warning in the error log ([History tables](../using/history.md#archiving-partitions)).
 
 ### `duckdb_history_request_failures` {#duckdb_history_request_failures}
 

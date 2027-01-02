@@ -2098,6 +2098,8 @@
       
         
       
+        
+      
     
     
     
@@ -2186,6 +2188,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2628,11 +2658,14 @@ missed one is not.</p>
 </table>
 <div class="admonition note">
 <p class="admonition-title">Partitions and history</p>
-<p><code>DROP PARTITION</code> and <code>TRUNCATE PARTITION</code> are not archive operations:
-the copy is rebuilt and the partition's rows are gone from it. To keep
-them as history, purge the partition first in a transaction tagged
-<code>duckdb_avoid_purge</code> (<code>DELETE ... PARTITION (p)</code>), then drop it
-(<a href="../../using/history/">History, purge and scope</a>).</p>
+<p><code>TRUNCATE</code>, <code>DROP PARTITION</code> and <code>TRUNCATE PARTITION</code> in a transaction
+tagged <code>duckdb_avoid_purge</code> keep the removed rows of a history copy as
+archived rows. The refresh finds them by replaying the binary log
+between the statement and its load per primary key, and by comparing
+the old copy with InnoDB for the keys no row change touched; the rows
+are written with the rebuilt copy, in its first transaction
+(<a href="../../using/history/#archiving-partitions">Archiving partitions</a>,
+DWL-17).</p>
 </div>
 <h2 id="order-of-operations">Order of operations<a class="headerlink" href="#order-of-operations" title="Permanent link">&para;</a></h2>
 <p>When the reader meets a DDL statement that concerns loaded tables:</p>

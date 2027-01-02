@@ -2122,6 +2122,8 @@
       
         
       
+        
+      
     
     
     
@@ -2210,6 +2212,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2876,7 +2906,7 @@ that unloading or discarding the copy needs an explicit confirmation
 <tr>
 <td><code>retain_history</code></td>
 <td>boolean</td>
-<td>Keep purged rows as archived rows. Requires <code>sync_binlog = 1</code>.</td>
+<td>Keep purged rows as archived rows. Requires <code>sync_binlog = 1</code> and <code>innodb_flush_log_at_trx_commit = 1</code> (<a href="../../config/server/#history-copies">kept so</a> while history copies exist).</td>
 </tr>
 <tr>
 <td><code>history_undo_days</code></td>

@@ -1,0 +1,53 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+GRANT DUCKDB_HISTORY_READER ON *.* TO root@localhost;
+CREATE TABLE hr (id INT, y INT, v VARCHAR(10), PRIMARY KEY (id, y))
+SECONDARY_ENGINE = duckdb SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}'
+  PARTITION BY RANGE (y) (PARTITION p1 VALUES LESS THAN (2020),
+PARTITION p2 VALUES LESS THAN (2030),
+PARTITION p3 VALUES LESS THAN (2040));
+INSERT INTO hr VALUES (1, 2019, 'a'), (2, 2019, 'b'), (3, 2025, 'c'),
+(5, 2035, 'e');
+ALTER TABLE hr SECONDARY_LOAD;
+include/rpl/sync_to_replica.inc
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+ALTER TABLE hr DROP PARTITION p1;
+SET gtid_next = 'AUTOMATIC';
+ALTER TABLE hr TRUNCATE PARTITION p3;
+SELECT duckdb_check_copy('test.hr') AS result;
+result
+test.hr: identical, 1 rows in InnoDB and in the copy (2 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+# source: 1, 2 archived, 3 live, 5 gone
+SELECT id, y, v FROM hr ORDER BY id;
+id	y	v
+1	2019	a
+2	2019	b
+3	2025	c
+SET SESSION use_secondary_engine = DEFAULT, duckdb_history_scope = LIVE;
+include/rpl/sync_to_replica.inc
+SELECT duckdb_check_copy('test.hr') AS result;
+result
+test.hr: identical, 1 rows in InnoDB and in the copy (2 archived rows not compared) at <binlog position>
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+# replica: the same
+SELECT id, y, v FROM hr ORDER BY id;
+id	y	v
+1	2019	a
+2	2019	b
+3	2025	c
+SET SESSION use_secondary_engine = DEFAULT, duckdb_history_scope = LIVE;
+DROP TABLE hr;
+Warnings:
+Warning	3877	DuckDB copy of test.hr kept and marked stale: it holds archived rows
+include/rpl/sync_to_replica.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+copies
+0
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+REVOKE DUCKDB_HISTORY_READER ON *.* FROM root@localhost;
+include/rpl/deinit.inc

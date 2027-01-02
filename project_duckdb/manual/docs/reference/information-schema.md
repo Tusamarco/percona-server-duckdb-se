@@ -111,7 +111,7 @@ SELECT ID, KIND, TABLE_SCHEMA, TABLE_NAME, FORCE_LIVE, ROWS_CHANGED,
 |---|---|---|
 | `ID` | BIGINT UNSIGNED | The request's id on this server (the number the function returned; each server has its own). |
 | `MODE` | VARCHAR(16) | `local` or `replicated`. |
-| `KIND` | VARCHAR(16) | `DELETE`, `UPDATE`, `RESTORE` (`duckdb_history_restore`) or `IMPORT` (`duckdb_history_import`). |
+| `KIND` | VARCHAR(16) | `DELETE`, `UPDATE`, `RESTORE` (`duckdb_history_restore`), `IMPORT` (`duckdb_history_import`) or `REDACT` (`duckdb_history_redact`: the statement names the redacted request). |
 | `TABLE_SCHEMA` | VARCHAR(64) | The schema of the table. |
 | `TABLE_NAME` | VARCHAR(64) | The table. |
 | `FORCE_LIVE` | VARCHAR(3) | `YES` when the request ran with `force` (live rows allowed). |
@@ -120,7 +120,7 @@ SELECT ID, KIND, TABLE_SCHEMA, TABLE_NAME, FORCE_LIVE, ROWS_CHANGED,
 | `STATE` | VARCHAR(512) | See [Request states](#request-states). |
 | `REQUESTED_BY` | VARCHAR(288) | `user@host` of the caller. |
 | `REQUESTED_AT` | DATETIME | When the request ran. |
-| `STATEMENT` | VARCHAR(65535) | The statement, as written. |
+| `STATEMENT` | VARCHAR(65535) | The statement, as written; `(redacted)` after [`duckdb_history_redact`](functions.md#duckdb_history_redact). |
 | `UNDO_MODE` | VARCHAR(32), NULL | `table` (undo kept, the table has `history_undo_days`), `skipped (session)` (the session had `duckdb_history_undo = OFF`), `none` (the table has no undo), `none (live rows)` (only live rows changed). |
 | `UNDO_UNTIL` | DATETIME, NULL | End of the undo window; NULL without undo. |
 | `GTID` | VARCHAR(128), NULL | Replicated requests: the GTID of the request's transaction, the same on every server. |

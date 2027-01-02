@@ -37,6 +37,7 @@ MYSQL_ADD_PLUGIN(duckdb
   duckdb_backup.cc
   duckdb_check.cc
   duckdb_maintenance.cc
+  duckdb_history_view.cc
   duckdb_udf.cc
   duckdb_collation.cc
   duckdb_cpus.cc

@@ -1,0 +1,155 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+call mtr.add_suppression("Plugin duckdb reported: 'history request on .* without undo");
+GRANT DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* TO root@localhost;
+CREATE TABLE orders_h (id INT PRIMARY KEY, customer INT NOT NULL,
+note VARCHAR(40)) SECONDARY_ENGINE = duckdb
+SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true, "history_undo_days": 1}';
+INSERT INTO orders_h VALUES (1, 4711, 'subject-4711-first-order'),
+(2, 4711, 'subject-4711-second-order'), (3, 4711, 'subject-4711-live-order'),
+(4, 100, 'other-customer-old'), (5, 100, 'other-customer-live');
+ALTER TABLE orders_h SECONDARY_LOAD;
+# purged: ids 1, 2 (the subject) and 4 become archived rows
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM orders_h WHERE id IN (1, 2, 4);
+SET gtid_next = 'AUTOMATIC';
+# an earlier correction, undoable: the old value of id 2 is kept
+SELECT duckdb_history_update('UPDATE orders_h SET note = ''subject-4711-corrected'' WHERE id = 2', FALSE, TRUE) AS result;
+result
+request <n>: 1 rows updated (replicated); undo possible for 1 day(s): SELECT duckdb_history_undo(<n>)
+include/rpl/sync_to_replica.inc
+#
+# The procedure
+#
+# 1. The application deletes the subject's live rows, untagged
+DELETE FROM orders_h WHERE customer = 4711;
+# 2. What is left in the history
+SELECT duckdb_history_count('DELETE FROM orders_h WHERE customer = 4711', FALSE) AS archived_rows;
+archived_rows
+2
+# 3. Delete it without undo, on every server
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_delete('DELETE FROM orders_h WHERE customer = 4711', FALSE, TRUE) AS result;
+result
+request <n>: 2 rows deleted (replicated); undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+# it cannot be undone
+ERROR HY000: duckdb_history_undo UDF failed; request <n> has no undo (its table has no history_undo_days, the session had duckdb_history_undo = OFF, or it changed live rows only)
+# 4. The earlier correction keeps the subject's data: in its undo
+#    before-image and in the request log (its statement and the value)
+# it cannot be redacted while it can be undone
+ERROR HY000: duckdb_history_redact UDF failed; request <n> can still be undone: make it final first (SELECT duckdb_history_undo_purge(<n>))
+# made final on each server (undo is per server)
+SELECT duckdb_history_undo_purge(1) AS result;
+result
+request <n> is final: 1 before-image rows dropped
+include/rpl/sync_to_replica.inc
+SELECT duckdb_history_undo_purge(1) AS result;
+result
+request <n> is final: 1 before-image rows dropped
+# 5. Redact it on every server
+result
+request <n> redacted (replicated): its statement is no longer kept here, on the other servers or in __duckdb.history_requests; request <n> records the redaction
+# again, locally: nothing left to redact
+result
+request <n> was already redacted: its statement is no longer kept on this server; request <n> records the redaction; it was replicated: the other servers and __duckdb.history_requests still keep it (duckdb_history_redact(<n>, TRUE) on the source)
+# a local request: redacted on each server, not in replicated mode
+SET SESSION duckdb_history_undo = OFF;
+SELECT duckdb_history_update('UPDATE orders_h SET note = ''other-customer-fixed'' WHERE id = 4', FALSE) AS result;
+result
+request <n>: 1 rows updated; undo skipped (session: duckdb_history_undo = OFF)
+SET SESSION duckdb_history_undo = ON;
+ERROR HY000: duckdb_history_redact UDF failed; request <n> is local: redact it on each server with duckdb_history_redact(id)
+result
+request <n> redacted: its statement is no longer kept on this server; request <n> records the redaction
+# 6. Check: nothing of the subject in either scope, the log redacted
+SELECT duckdb_history_count('DELETE FROM orders_h WHERE customer = 4711', TRUE) AS subject_rows;
+subject_rows
+0
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, customer, note FROM orders_h ORDER BY id;
+id	customer	note
+4	100	other-customer-fixed
+5	100	other-customer-live
+SET SESSION duckdb_history_scope = LIVE;
+SELECT id, customer, note FROM orders_h ORDER BY id;
+id	customer	note
+5	100	other-customer-live
+SET SESSION use_secondary_engine = ON;
+SELECT MODE, KIND, ROWS_CHANGED, LIVE_ROWS_CHANGED, STATE, UNDO_MODE,
+REGEXP_REPLACE(STATEMENT, '[0-9]+', '<n>') AS STATEMENT
+FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS
+WHERE TABLE_NAME = 'orders_h' ORDER BY ID;
+MODE	KIND	ROWS_CHANGED	LIVE_ROWS_CHANGED	STATE	UNDO_MODE	STATEMENT
+replicated	UPDATE	1	0	final (purge)	table	(redacted)
+replicated	DELETE	2	0	done	skipped (session)	DELETE FROM orders_h WHERE customer = <n>
+replicated	REDACT	1	0	done	NULL	duckdb_history_redact(<n>)
+local	REDACT	0	0	done	NULL	duckdb_history_redact(<n>)
+local	UPDATE	1	0	done	skipped (session)	(redacted)
+local	REDACT	1	0	done	NULL	duckdb_history_redact(<n>)
+SELECT kind, stmt, sets_sql = '(redacted)' AS sets_redacted
+FROM __duckdb.history_requests WHERE kind <> 'REDACT' ORDER BY id;
+kind	stmt	sets_redacted
+UPDATE	(redacted)	1
+DELETE	DELETE FROM orders_h WHERE customer = 4711	0
+# 7. The lake file still holds the bytes until the compaction
+source lake file, subject-4711-first-order: present
+source lake file, subject-4711-second-order: present
+source lake file, subject-4711-live-order: present
+source lake file, subject-4711-corrected: present
+SELECT duckdb_compact_lake() AS result;
+result
+compacted the DuckDB repository: B bytes before, A after, N tables checked, in T s
+source lake file, subject-4711-first-order: absent
+source lake file, subject-4711-second-order: absent
+source lake file, subject-4711-live-order: absent
+source lake file, subject-4711-corrected: absent
+#
+# The replica
+#
+include/rpl/sync_to_replica.inc
+SET SESSION use_secondary_engine = FORCED, duckdb_history_scope = FULL;
+SELECT id, customer, note FROM orders_h ORDER BY id;
+id	customer	note
+4	100	other-customer-old
+5	100	other-customer-live
+SET SESSION use_secondary_engine = ON, duckdb_history_scope = LIVE;
+SELECT MODE, KIND, ROWS_CHANGED, STATE, UNDO_MODE,
+REGEXP_REPLACE(STATEMENT, '[0-9]+', '<n>') AS STATEMENT
+FROM INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS
+WHERE TABLE_NAME = 'orders_h' ORDER BY ID;
+MODE	KIND	ROWS_CHANGED	STATE	UNDO_MODE	STATEMENT
+replicated	UPDATE	1	final (purge)	table	(redacted)
+replicated	DELETE	2	done	skipped (session)	DELETE FROM orders_h WHERE customer = <n>
+replicated	REDACT	1	done	NULL	duckdb_history_redact(<n>)
+SELECT kind, stmt, sets_sql = '(redacted)' AS sets_redacted
+FROM __duckdb.history_requests WHERE kind <> 'REDACT' ORDER BY id;
+kind	stmt	sets_redacted
+UPDATE	(redacted)	1
+DELETE	DELETE FROM orders_h WHERE customer = 4711	0
+replica lake file, subject-4711-first-order: present
+replica lake file, subject-4711-second-order: present
+replica lake file, subject-4711-live-order: present
+replica lake file, subject-4711-corrected: present
+SELECT duckdb_compact_lake() AS result;
+result
+compacted the DuckDB repository: B bytes before, A after, N tables checked, in T s
+replica lake file, subject-4711-first-order: absent
+replica lake file, subject-4711-second-order: absent
+replica lake file, subject-4711-live-order: absent
+replica lake file, subject-4711-corrected: absent
+# cleanup
+DROP TABLE orders_h;
+Warnings:
+Warning	3877	DuckDB copy of test.orders_h kept and marked stale: it holds archived rows
+DROP DATABASE __duckdb;
+include/rpl/sync_to_replica.inc
+SELECT COUNT(*) AS copies FROM INFORMATION_SCHEMA.DUCKDB_TABLES;
+copies
+0
+REVOKE DUCKDB_HISTORY_READER, DUCKDB_HISTORY_ADMIN ON *.* FROM root@localhost;
+include/rpl/deinit.inc

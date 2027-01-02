@@ -1,6 +1,6 @@
 # Functions
 
-The plugin registers fourteen loadable functions when it is loaded, and removes
+The plugin registers seventeen loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
@@ -13,11 +13,15 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_backup_end`](#duckdb_backup_end) | string | End it after XtraBackup or CLONE: copy the binary log segment for the restore. |
 | [`duckdb_export`](#duckdb_export) | string | Write tables from their copies to Parquet, CSV or JSON files, at one point. |
 | [`duckdb_import`](#duckdb_import) | string | Insert the live rows of Parquet, CSV or JSON files into InnoDB tables. |
+| [`duckdb_history_view`](#duckdb_history_view) | string | Create a history view: a second name for the full history of a table. |
+| [`duckdb_history`](#duckdb_history) | integer | The marker of a history view; never evaluated by MySQL. |
+| [`duckdb_archived_at`](#duckdb_archived_at) | string | The `archived_at` column of a history view; never evaluated by MySQL. |
 | [`duckdb_history_count`](#duckdb_history_count) | integer | Count the rows a history DELETE or UPDATE would change. |
 | [`duckdb_history_delete`](#duckdb_history_delete) | string | Delete archived rows of a history table. |
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
 | [`duckdb_history_undo`](#duckdb_history_undo) | string | Undo a history request within its undo window. |
 | [`duckdb_history_undo_purge`](#duckdb_history_undo_purge) | string | Make a history request final now. |
+| [`duckdb_history_redact`](#duckdb_history_redact) | string | Remove a finished request's statement from the request log (erasure). |
 | [`duckdb_history_restore`](#duckdb_history_restore) | string | Bring back archived rows of one table from a backup copy of the repository. |
 | [`duckdb_history_import`](#duckdb_history_import) | string | Put archived rows from Parquet, CSV or JSON files into history copies. |
 
@@ -412,6 +416,77 @@ SELECT duckdb_import('{"dir": "2026-12-24"}');
   would not be written to the binary log, and its DuckDB copy follows the
   binary log ...`.
 
+## duckdb_history_view
+
+```sql
+duckdb_history_view(table, view [, column])
+```
+
+Creates a history view of `table` (`'db.t'` or `'t'` in the current
+database), named `view` (`'db.v'` or `'v'` in the table's database):
+
+```sql
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW db.v AS
+  SELECT *, CAST(duckdb_archived_at() AS DATETIME(6)) AS archived_at
+    FROM db.t WHERE duckdb_history() = 1 WITH CHECK OPTION
+```
+
+`column` names the archived time column (default `archived_at`); `''`
+creates the view without it.
+
+Reading the view
+returns the live and the archived rows of `t`, under LIVE scope and next to
+the table itself in one query. How it works and its rules: [History
+views](../using/history.md#history-views).
+
+- **Result**: `view db.v: the full history of db.t, archived time in
+  column archived_at (definer user@host)` (without the column part for
+  `''`).
+  Calling it again replaces the view (after `ALTER TABLE ... ADD COLUMN`,
+  to add the new columns).
+- **Privileges**: `DUCKDB_HISTORY_READER`, because the caller becomes the
+  view's definer, and what `CREATE VIEW` needs (`CREATE VIEW`, `SELECT` on
+  the table, `DROP` to replace a view). With `sql_log_bin = 0` in the
+  session the view is not written to the binary log.
+- **Errors**: `the DUCKDB_HISTORY_READER privilege is required (the caller
+  becomes the view's definer, whose privilege the view needs)`; `<db.t>
+  has no DuckDB copy`; `<db.t> does not keep history (retain_history)`; `a
+  history view requires the duckdb_guard plugin, which is not active`;
+  `not accepted inside a transaction`; the server's `CREATE VIEW` errors
+  (`Duplicate column name` when the table has a column of the archived
+  time column's name: we pass another name, or `''`).
+
+## duckdb_history
+
+```sql
+duckdb_history()          -- in a history view
+duckdb_history(column)    -- in a query: a column of the history table
+```
+
+The marker of a history view, written as a condition `duckdb_history() =
+1`. The offload translator reads the view's table reference without the
+archived filter and drops the condition; the guard sends the query to
+DuckDB. Written in a query, its column names the table reference (refused
+when an equality links the column to another table). MySQL never evaluates it for a valid
+query: when it does (the query was not sent to DuckDB), it fails with
+`a history view (or duckdb_history()) can be read only in DuckDB, with a
+SELECT ...`, so the query never returns live rows in place of the history.
+Where it is accepted, and the refusals: [History
+views](../using/history.md#history-views).
+
+## duckdb_archived_at
+
+```sql
+CAST(duckdb_archived_at() AS DATETIME(6))   -- in a history view
+```
+
+The archived time column of a history view. The offload translator
+writes the view's table's `__archived_at` in the session's `time_zone`
+(`NULL` for a live row). Anywhere else, or cast otherwise, the query is
+refused (`history_archived_at_cast`). MySQL never evaluates it for a valid
+query: when it does, it fails with `a history view's archived_at column
+can be read only in DuckDB, with a SELECT on the view ...`.
+
 ## History maintenance functions
 
 Archived rows of a history table exist only in the DuckDB copy: no DML
@@ -462,7 +537,7 @@ applier's lock in one DuckDB transaction with its record in
 | `duckdb_history_count` | `DUCKDB_HISTORY_ADMIN` and `SELECT` on the table |
 | `duckdb_history_delete` | `DUCKDB_HISTORY_ADMIN` and `DELETE` on the table |
 | `duckdb_history_update` | `DUCKDB_HISTORY_ADMIN` and `UPDATE` on the table |
-| `duckdb_history_undo`, `duckdb_history_undo_purge` | `DUCKDB_HISTORY_ADMIN` |
+| `duckdb_history_undo`, `duckdb_history_undo_purge`, `duckdb_history_redact` | `DUCKDB_HISTORY_ADMIN` |
 | `duckdb_history_restore` | `DUCKDB_HISTORY_ADMIN` and `INSERT` on the table (`INSERT` and `UPDATE` with mode `replace`, `SELECT` with `duckdb_history_check_only`) |
 | `duckdb_history_import` | `FILE`, `DUCKDB_HISTORY_ADMIN` and, on every table of the batch, the privileges of `duckdb_history_restore` |
 
@@ -612,6 +687,59 @@ hour.
 - **Result**: `request <id> is final: <n> marked rows deleted` or `... <n>
   before-image rows dropped` or `... <n> undo rows dropped` (RESTORE, IMPORT).
 - **Errors**: as for `duckdb_history_undo`, except the window check.
+
+### duckdb_history_redact
+
+```sql
+duckdb_history_redact(request_id)
+duckdb_history_redact(request_id, TRUE)   -- replicated
+```
+
+Removes a request's statement from the request log. The log keeps the
+statement of every request, with the values an UPDATE wrote and the
+literals of its WHERE, so after an erasure it can still hold the subject's
+data ([Erasure requests](../operations/erasure.md)). The redaction
+replaces `STATEMENT` (and the DuckDB translation the log keeps) with
+`(redacted)`; the id, kind, table, rows, state, undo mode, who and when
+stay, as the audit trail. The redaction is recorded as a request of kind
+`REDACT`, whose statement names only the request id.
+
+- `request_id`: the request's id on this server (`ID` in
+  [`DUCKDB_HISTORY_REQUESTS`](information-schema.md#duckdb_history_requests)).
+- Second argument `TRUE`: the request must be a replicated one. Run on the
+  source, the redaction is written to `__duckdb.history_requests`, which
+  also loses the request's statement and values, and every server's binlog
+  applier redacts its own record of the request (matched by
+  `REQUEST_KEY`), in binary log order. The function waits for this server's
+  applier, as a replicated request does. Same requirements as replicated
+  requests: the binary log, `sql_log_bin = 1`, a server that is not
+  read-only.
+- Without it, only this server's log changes. A local request is redacted
+  on each server where it ran.
+- A request that can still be undone (state `done` with an undo window) is
+  refused: make it final first with
+  [`duckdb_history_undo_purge`](#duckdb_history_undo_purge), on every
+  server for a replicated request (undo is per server). A server where it
+  is still undoable records the replicated redaction as `failed: ...` and
+  goes on; redact it there locally once it is final.
+- **Result**: `request <id> redacted: ...; request <n> records the
+  redaction`; `... was already redacted ...` when there is nothing left.
+  Redacting locally a replicated request adds that the other servers and
+  `__duckdb.history_requests` still keep it.
+- **Errors**: no such request on this server; a request that can still be
+  undone; a `REDACT` record; `TRUE` with a local request; the common errors
+  above.
+
+```sql
+SELECT duckdb_history_undo_purge(12);
+SELECT duckdb_history_redact(12, TRUE);
+-- request 12 redacted (replicated): its statement is no longer kept here,
+-- on the other servers or in __duckdb.history_requests; request 15 records
+-- the redaction
+```
+
+The binary logs and backups taken before keep the statement until they
+expire: see [Erasure requests](../operations/erasure.md#outside-the-lake).
 
 ### duckdb_history_restore
 

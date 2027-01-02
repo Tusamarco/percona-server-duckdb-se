@@ -2076,6 +2076,8 @@
       
         
       
+        
+      
     
     
     
@@ -2164,6 +2166,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2643,6 +2673,16 @@ INSERT for the target and READ for the others.</p>
     increments <a href="../../reference/status/#duckdb_guard_forced"><code>duckdb_guard_forced</code></a>.</li>
 </ol>
 <p>A plain INSERT reads nothing and is not checked for scope.</p>
+<p>History views (DWL#17 17d) get the same treatment under <code>LIVE</code>. When a
+statement reads a history table through a view whose definition names
+<code>duckdb_history(</code> (or names the marker in its own text), step 3 does not
+skip it: checks 4 to 10 apply as under <code>FULL</code>, with messages that name the
+view ("the history view db.v ..."). On an INSERT event, an INSERT or
+REPLACE whose target is a history view is stopped too: MySQL would evaluate
+the view's <code>WITH CHECK OPTION</code>, and a history view is read-only. The guard
+only forces DuckDB execution; the offload translator decides which table
+reference loses the archived filter, and checks the marker's place and the
+definer's privilege. See <a href="../../using/history/#history-views">History views</a>.</p>
 <p>Each stop raises error 3877 with a message that names the table and the
 reason, for example
 <code>duckdb_history_scope=FULL requires DuckDB execution, but use_secondary_engine=OFF (db.orders is a history table)</code>,
@@ -2714,7 +2754,7 @@ privilege, and a GRANT written to the replica's binary log would be an
 errant transaction. See <a href="../../config/replicas/">Replicas</a> and
 <a href="../../reference/privileges/">Privileges</a>.</p>
 <h2 id="the-guards-other-duties">The guard's other duties<a class="headerlink" href="#the-guards-other-duties" title="Permanent link">&para;</a></h2>
-<p>The same audit plugin carries four checks that are not about scope,
+<p>The same audit plugin carries five checks that are not about scope,
 because they need the same server events:</p>
 <ul>
 <li>
@@ -2756,6 +2796,13 @@ because they need the same server events:</p>
   held) it waits for the copy's refresh
   (<a href="../../reference/variables/#duckdb_ddl_wait_refresh"><code>duckdb_ddl_wait_refresh</code></a>).
   See <a href="../ddl-refresh/">DDL refresh</a>.</li>
+<li><strong>Durability of history copies.</strong> While history copies exist, the
+  guard refuses <code>SET GLOBAL</code>, <code>SET PERSIST</code> and <code>SET PERSIST_ONLY</code> of
+  <code>sync_binlog</code> or <code>innodb_flush_log_at_trx_commit</code> to anything but the
+  constant 1, at the global variable set event, before the value changes.
+  The event carries the text of the value, not its result, so an
+  expression or a user variable is refused even when it is 1. See
+  <a href="../../config/server/#history-copies">Durability of history copies</a>.</li>
 <li><strong>Internal sessions and read-only servers.</strong> The plugin's internal
   sessions (the refresh after a DDL) write only to DuckDB; at their
   pre-parse event the guard lets them pass <code>read_only</code> and
@@ -2781,7 +2828,7 @@ the guard also refuses user inserts and updates there (see
 </tr>
 <tr>
 <td><a href="../../reference/status/#duckdb_guard_rejected"><code>duckdb_guard_rejected</code></a></td>
-<td>statements the guard stopped with an error: the scope checks above, and the writes refused because the binary log would not carry them in full</td>
+<td>statements the guard stopped with an error: the scope checks above and the other duties (writes the binary log would not carry in full, ignored <code>SET_VAR</code> hints, history requests tables, durability settings)</td>
 </tr>
 </tbody>
 </table>

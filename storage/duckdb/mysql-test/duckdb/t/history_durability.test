@@ -1,0 +1,122 @@
+# Copyright (c) 2026-present, Marco Tusa. All rights reserved.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+#
+# DWL#17 17b: history copies hold rows that exist nowhere else, so they
+# need sync_binlog = 1 and innodb_flush_log_at_trx_commit = 1.
+# SECONDARY_LOAD of a history table requires both; while history copies
+# exist duckdb_guard refuses SET GLOBAL / PERSIST / PERSIST_ONLY of either to
+# anything but the constant 1; a server started with other values stops
+# writes (super_read_only on a source) until the DBA fixes them and undoes
+# the stop. We never undo the stop ourselves.
+--source ../include/have_duckdb.inc
+
+call mtr.add_suppression("while history copies exist");
+call mtr.add_suppression("sync_binlog is 0: after a crash");
+
+--echo # 1. No history copy: the variables can change
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL innodb_flush_log_at_trx_commit = 2;
+
+--echo # 2. SECONDARY_LOAD of a history table requires innodb_flush_log_at_trx_commit = 1
+CREATE TABLE h (id INT PRIMARY KEY, v VARCHAR(20)) SECONDARY_ENGINE = duckdb
+  SECONDARY_ENGINE_ATTRIBUTE = '{"retain_history": true}';
+INSERT INTO h VALUES (1, 'a'), (2, 'b');
+--error ER_SECONDARY_ENGINE_PLUGIN
+ALTER TABLE h SECONDARY_LOAD;
+SHOW WARNINGS;
+--echo # A table without history loads
+CREATE TABLE t (id INT PRIMARY KEY) SECONDARY_ENGINE = duckdb;
+ALTER TABLE t SECONDARY_LOAD;
+SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+ALTER TABLE h SECONDARY_LOAD;
+--source ../include/wait_applier.inc
+
+--echo # 3. With a history copy: only the constant 1
+--error ER_SECONDARY_ENGINE_PLUGIN
+SET GLOBAL sync_binlog = 0;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SET GLOBAL innodb_flush_log_at_trx_commit = 2;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SET PERSIST sync_binlog = 100;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SET PERSIST_ONLY innodb_flush_log_at_trx_commit = 0;
+--echo # Expressions and variables are refused: we cannot evaluate them here
+SET @one = 1;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SET GLOBAL sync_binlog = @one;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SET GLOBAL sync_binlog = 2 - 1;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+SET GLOBAL sync_binlog = DEFAULT;
+SET PERSIST innodb_flush_log_at_trx_commit = 1;
+RESET PERSIST innodb_flush_log_at_trx_commit;
+SELECT @@global.sync_binlog, @@global.innodb_flush_log_at_trx_commit;
+--echo # Other variables are not affected
+SET GLOBAL sync_relay_log = 0;
+SET GLOBAL sync_relay_log = DEFAULT;
+
+--echo # 4. Started with innodb_flush_log_at_trx_commit = 2: writes stop
+--let $restart_parameters= restart: --innodb_flush_log_at_trx_commit=2
+--source include/restart_mysqld.inc
+let $wait_timeout = 30;
+let $wait_condition = SELECT @@global.super_read_only = 1;
+--source include/wait_condition.inc
+--let $pattern = sync_binlog = 1, innodb_flush_log_at_trx_commit = 2 while history copies exist (test.h is one): a crash can lose history that exists only in DuckDB. We ran 'SET GLOBAL super_read_only = ON'
+--source ../include/count_in_error_log.inc
+--error ER_OPTION_PREVENTS_STATEMENT
+INSERT INTO h VALUES (3, 'c');
+--echo # The DBA fixes the value, then undoes the stop
+SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+INSERT INTO h VALUES (3, 'c');
+--source ../include/wait_applier.inc
+--sleep 6
+SELECT @@global.super_read_only AS read_only_after_fix;
+
+--echo # 5. Started with sync_binlog = 0; the DBA undoes the stop without
+--echo #    fixing the value: we do not stop again until the value was 1
+--let $restart_parameters= restart: --sync_binlog=0
+--source include/restart_mysqld.inc
+let $wait_condition = SELECT @@global.super_read_only = 1;
+--source include/wait_condition.inc
+--let $pattern = sync_binlog = 0, innodb_flush_log_at_trx_commit = 1 while history copies exist
+--source ../include/count_in_error_log.inc
+SET GLOBAL super_read_only = OFF;
+SET GLOBAL read_only = OFF;
+--sleep 6
+SELECT @@global.super_read_only AS read_only_after_undo;
+INSERT INTO h VALUES (4, 'd');
+--source ../include/wait_applier.inc
+SET GLOBAL sync_binlog = 1;
+
+--echo # Restart with the suite's settings
+--let $restart_parameters= restart
+--source include/restart_mysqld.inc
+--sleep 6
+SELECT @@global.super_read_only AS read_only_after_restart;
+--let $query= SELECT id, v FROM h ORDER BY id
+--source ../include/duckdb_compare.inc
+SELECT duckdb_check_copy('h') LIKE '%identical, 4 rows%' AS identical;
+
+SET SESSION duckdb_unload_history_confirm = ON;
+ALTER TABLE h SECONDARY_UNLOAD;
+SET SESSION duckdb_unload_history_confirm = OFF;
+--echo # No history copy left: the variables can change again
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL sync_binlog = 1;
+DROP TABLE h, t;

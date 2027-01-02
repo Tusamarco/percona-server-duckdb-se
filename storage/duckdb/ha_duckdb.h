@@ -107,6 +107,13 @@ class ha_duckdb : public handler {
   FakePartitionHandler m_part_handler;
 };
 
+/**
+  The global innodb_flush_log_at_trx_commit, read through the system
+  variable reader service (DWL#17 17b). false when it cannot be read (no
+  current THD, service missing); *value is then unchanged.
+*/
+bool innodb_flush_log_at_trx_commit(unsigned long *value);
+
 }  // namespace duckdb_se
 
 #endif  // STORAGE_DUCKDB_HA_DUCKDB_H_

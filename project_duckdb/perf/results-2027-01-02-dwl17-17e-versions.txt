@@ -1,0 +1,171 @@
+DWL-17 17e: cost of keeping every row version. main2, 2027-01-02, DuckDB v2.0.1 release library,
+4 threads, memory_limit 4GB, SSD BX500 (stalls under heavy writes: wall times of runs 8 and 9 are
+not comparable; sizes and CPU times repeat). sysbench-like rows.
+today = DELETE + append; versions = UPDATE __valid_to + append; side, side2 = closed versions in a
+second table; one = UPDATE __archived_at, __ended_by + append.
+
+#### 2M rows, 400 batches of 5000 updates, two rounds
+== today run 1
+load 8.34s size 192.0 MB
+apply 50.19s (39848 updates/s) size after checkpoint 410.8 MB rows 2000000
+live sum(k) 0.004s (999399956028)
+live sum(k) 0.003s (999399956028)
+compacted 194.0 MB in 3.05s
+== versions run 1
+load 6.55s size 192.0 MB
+apply 37.04s (53990 updates/s) size after checkpoint 411.0 MB rows 3997550
+live sum(k) 0.015s (999489791608)
+live sum(k) 0.017s (999489791608)
+as-of count,sum 0.027s (2000000 999455617441)
+as-of count,sum 0.024s (2000000 999455617441)
+row history id=4242 0.007s (3 versions)
+compacted 397.8 MB in 4.53s
+== side run 1
+load 5.66s size 192.0 MB
+apply 107.20s (18656 updates/s) size after checkpoint 558.5 MB rows 2000000+1997550
+live sum(k) 0.005s (999740579766)
+live sum(k) 0.005s (999740579766)
+as-of count,sum 0.007s (2000000 999805379783)
+as-of count,sum 0.006s (2000000 999805379783)
+row history id=4242 0.005s (3 versions)
+compacted 421.5 MB in 6.50s
+== side2 run 1
+load 6.11s size 192.0 MB
+apply 89.40s (22373 updates/s) size after checkpoint 556.8 MB rows 2000000+1997488
+live sum(k) 0.003s (1000185149253)
+live sum(k) 0.003s (1000185149253)
+as-of count,sum 0.005s (2000000 1000185149253)
+as-of count,sum 0.004s (2000000 1000185149253)
+row history id=4242 0.004s (2 versions)
+compacted 419.8 MB in 6.48s
+== today run 2
+load 5.71s size 192.0 MB
+apply 13.85s (144401 updates/s) size after checkpoint 410.8 MB rows 2000000
+live sum(k) 0.003s (999753891982)
+live sum(k) 0.003s (999753891982)
+compacted 194.0 MB in 39.59s
+== versions run 2
+load 5.81s size 192.0 MB
+apply 25.59s (78148 updates/s) size after checkpoint 410.8 MB rows 3997550
+live sum(k) 0.027s (1000014998665)
+live sum(k) 0.026s (1000014998665)
+as-of count,sum 0.036s (2000000 1000537534962)
+as-of count,sum 0.017s (2000000 1000537534962)
+row history id=4242 0.003s (3 versions)
+compacted 397.8 MB in 4.19s
+== side run 2
+load 5.76s size 192.0 MB
+apply 87.99s (22729 updates/s) size after checkpoint 558.5 MB rows 2000000+1997550
+live sum(k) 0.004s (999319817133)
+live sum(k) 0.003s (999319817133)
+as-of count,sum 0.006s (2000000 999122194836)
+as-of count,sum 0.005s (2000000 999122194836)
+row history id=4242 0.005s (3 versions)
+compacted 421.5 MB in 6.50s
+== side2 run 2
+load 5.76s size 192.0 MB
+apply 54.35s (36797 updates/s) size after checkpoint 556.8 MB rows 2000000+1997488
+live sum(k) 0.006s (1000600738225)
+live sum(k) 0.005s (1000600738225)
+as-of count,sum 0.007s (2000000 1000600738225)
+as-of count,sum 0.006s (2000000 1000600738225)
+row history id=4242 0.005s (2 versions)
+compacted 388.5 MB in 5.75s
+
+#### CPU time of the same runs (load, apply, reads, compaction)
+today cpu user 93.14 s sys 4.84 s wall 60.48 s
+versions cpu user 148.62 s sys 6.91 s wall 121.02 s
+side cpu user 440.00 s sys 8.63 s wall 168.29 s
+side2 cpu user 419.91 s sys 8.76 s wall 190.99 s
+
+#### reads before and after a rewrite, closed versions last (state generated, 41 reads each)
+duckdb v2.0.1, setup 69.6 s
+== live_only: 2000000 rows
+ threads 1
+  live sum(k)            median   5.37 ms  min   4.47  p90   6.19  (1000691362867)
+  live max(c)            median 206.75 ms  min 188.18  p90 233.30  
+ threads 4
+  live sum(k)            median   2.52 ms  min   1.76  p90   3.14  (1000691362867)
+  live max(c)            median  84.07 ms  min  53.98  p90 123.41  
+== mixed: 3997426 rows
+ threads 1
+  live sum(k)            median  37.61 ms  min  31.22  p90  41.98  (1000691362867)
+  live max(c)            median 415.71 ms  min 399.51  p90 473.72  
+  as-of sum(k)           median  42.36 ms  min  38.92  p90  46.19  (2000000 1000429639686)
+ threads 4
+  live sum(k)            median   8.30 ms  min   7.48  p90   9.58  (1000691362867)
+  live max(c)            median 129.03 ms  min 113.24  p90 155.85  
+  as-of sum(k)           median  14.06 ms  min  11.29  p90  15.89  (2000000 1000429639686)
+== last_by_key: 3997426 rows
+ threads 1
+  live sum(k)            median   6.56 ms  min   5.22  p90   7.54  (1000691362867)
+  live max(c)            median 206.15 ms  min 193.16  p90 220.08  
+  as-of sum(k)           median  34.19 ms  min  31.64  p90  37.26  (2000000 1000429639686)
+ threads 4
+  live sum(k)            median   3.18 ms  min   2.08  p90   3.79  (1000691362867)
+  live max(c)            median  64.72 ms  min  53.17  p90  72.80  
+  as-of sum(k)           median  11.93 ms  min   9.89  p90  12.92  (2000000 1000429639686)
+== last_by_valid_to: 3997426 rows
+ threads 1
+  live sum(k)            median   6.58 ms  min   5.42  p90   7.17  (1000691362867)
+  live max(c)            median 208.52 ms  min 194.29  p90 223.15  
+  as-of sum(k)           median  20.45 ms  min  17.75  p90  22.36  (2000000 1000429639686)
+ threads 4
+  live sum(k)            median   3.19 ms  min   2.24  p90   3.76  (1000691362867)
+  live max(c)            median  65.47 ms  min  51.14  p90  77.17  
+  as-of sum(k)           median   7.57 ms  min   5.73  p90   8.64  (2000000 1000429639686)
+== last_plus_10pct: 4187748 rows
+ threads 1
+  live sum(k)            median  12.48 ms  min  11.65  p90  13.80  (1000691362867)
+  live max(c)            median 237.07 ms  min 217.72  p90 254.15  
+  as-of sum(k)           median  31.70 ms  min  28.78  p90  35.91  (2000000 1000429639686)
+ threads 4
+  live sum(k)            median   4.87 ms  min   3.43  p90   5.24  (1000691362867)
+  live max(c)            median  74.49 ms  min  63.73  p90  77.17  
+  as-of sum(k)           median  11.18 ms  min   8.84  p90  12.90  (2000000 1000429639686)
+
+#### 1M rows, 100 batches of 5000 updates: one-column layout, two rounds
+== today
+apply 4.14s (120899 updates/s) size after checkpoint 198.8 MB rows 1000000
+live sum(k) 0.004s (499761925374)
+live sum(k) 0.004s (499761925374)
+compacted 97.0 MB in 2.77s
+cpu 20.83+1.22 wall 14.61
+== versions
+apply 6.10s (82025 updates/s) size after checkpoint 149.0 MB rows 1498774
+live sum(k) 0.006s (499608556880)
+live sum(k) 0.006s (499608556880)
+as-of count,sum 0.012s (1000000 499643739961)
+as-of count,sum 0.014s (1000000 499643739961)
+compacted 148.8 MB in 2.68s
+cpu 23.84+1.26 wall 15.59
+== one
+apply 8.05s (62110 updates/s) size after checkpoint 149.0 MB rows 1498774
+live sum(k) 0.006s (499823747433)
+live sum(k) 0.007s (499823747433)
+as-of count,sum 0.012s (1000000 499954704101)
+as-of count,sum 0.012s (1000000 499954704101)
+compacted 149.0 MB in 2.72s
+cpu 26.62+1.44 wall 17.47
+== today
+apply 3.97s (126003 updates/s) size after checkpoint 198.8 MB rows 1000000
+live sum(k) 0.011s (499849997588)
+live sum(k) 0.010s (499849997588)
+compacted 97.0 MB in 43.03s
+cpu 20.67+1.26 wall 54.73
+== versions
+apply 6.04s (82731 updates/s) size after checkpoint 149.0 MB rows 1498774
+live sum(k) 0.019s (499897746878)
+live sum(k) 0.014s (499897746878)
+as-of count,sum 0.016s (1000000 500079205175)
+as-of count,sum 0.012s (1000000 500079205175)
+compacted 148.8 MB in 2.69s
+cpu 23.95+1.38 wall 15.50
+== one
+apply 8.17s (61185 updates/s) size after checkpoint 149.0 MB rows 1498774
+live sum(k) 0.006s (499800609601)
+live sum(k) 0.006s (499800609601)
+as-of count,sum 0.011s (1000000 499883008556)
+as-of count,sum 0.011s (1000000 499883008556)
+compacted 149.0 MB in 2.64s
+cpu 26.44+1.54 wall 17.40

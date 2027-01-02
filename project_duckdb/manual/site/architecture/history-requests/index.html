@@ -2104,6 +2104,8 @@
       
         
       
+        
+      
     
     
     
@@ -2192,6 +2194,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2625,6 +2655,11 @@ in every database as long as the plugin is loaded.</p>
 <td>Makes a request with undo final at once.</td>
 </tr>
 <tr>
+<td><code>duckdb_history_redact(id [, replicate])</code></td>
+<td>text</td>
+<td>Replaces a finished request's statement in the log with <code>(redacted)</code> (erasure, DWL#17 17c).</td>
+</tr>
+<tr>
 <td><code>duckdb_history_restore(table, file [, options])</code></td>
 <td>text</td>
 <td>Adds archived rows of one table from a backup copy of the repository (<a href="../../operations/backup/#history-restore">Backup and restore</a>).</td>
@@ -2773,6 +2808,14 @@ the table applies the request, in binary log order.</p>
 <li><strong>An import</strong> (<code>duckdb_history_import</code> with <code>"replicate": true</code>) travels
   the same way, one request per table: each server reads the batch from
   its own <code>duckdb_files_path</code>, and a file it cannot read stops the applier.</li>
+<li><strong>A redaction</strong> (<code>duckdb_history_redact(id, TRUE)</code>, DWL#17 17c) travels
+  the same way. In one transaction the plugin session writes a <code>REDACT</code> row
+  that carries only the redacted request's key, and empties that request's
+  own row of <code>__duckdb.history_requests</code> (statement, translation, values).
+  Each applier replaces the statement of its record with that key by
+  <code>(redacted)</code> and records the redaction; a server where the request can
+  still be undone records it as failed. The applier reads only new rows of
+  the table, so the emptied row is not applied again.</li>
 <li>Each server keeps its own undo and its own request ids. The <code>GTID</code> and
   <code>REQUEST_KEY</code> columns of <code>DUCKDB_HISTORY_REQUESTS</code> are the same on every
   server and link the records.</li>
@@ -2932,7 +2975,7 @@ and
 <td><code>DUCKDB_HISTORY_ADMIN</code> and <code>SELECT</code> on the table</td>
 </tr>
 <tr>
-<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code></td>
+<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_redact</code></td>
 <td><code>DUCKDB_HISTORY_ADMIN</code></td>
 </tr>
 <tr>

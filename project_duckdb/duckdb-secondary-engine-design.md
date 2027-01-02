@@ -11,7 +11,7 @@ Changes from v0.6 (2026-12-17 to 2026-12-26):
 - `duckdb_offload_ungrouped_columns` (REFUSE | ANY_VALUE, 2026-12-26): columns neither grouped nor aggregated without `ONLY_FULL_GROUP_BY`, offloaded on request (SQL coverage tracker).
 - Bug fixes: the applier refuses a binary log the copies do not follow (2026-12-23, MTR `applier_foreign_binlog`); the reader starts only once the server is operating, so `gtid_executed` is complete after a crash (2026-12-26); a KILL during a loadable function's DuckDB task reports `interrupted` (2026-12-25).
 - Data layout (DWL#24, merged 2026-12-29 as b4eab97c00c): the applier adds the leftmost primary key column's values as an IN list to its key joins (24a); the table attribute `cluster_by` stores a copy sorted by one column, in sorted runs of at most a quarter of `duckdb_memory_limit` (24b, `DUCKDB_TABLES.CLUSTER_BY` / `CLUSTER_RUNS`); the offload tests also run on clustered copies (24c). Section Initial load.
-- MTR suite: 114 tests (119 runs with the clustered combinations); unit tests: 54; 42 variables; 85 status variables; four plugins in the library.
+- MTR suite: 118 tests (123 runs with the clustered combinations); unit tests: 56; 42 variables; 86 status variables; four plugins in the library.
 
 Changes from v0.5 (2026-11-27 to 2026-12-17):
 
@@ -153,7 +153,7 @@ The library `ha_duckdb.so` contains four plugins:
 - `DUCKDB_TABLES`: an INFORMATION_SCHEMA plugin, `INFORMATION_SCHEMA.DUCKDB_TABLES`, one row per copy in the lake (state, including `REFRESHING` with its progress, history flag, primary key, weight columns, load position, and since DWL#11 11f `APPLY_LAG_SECONDS` and `APPLIED_ROWS`).
 - `DUCKDB_HISTORY_REQUESTS`: an INFORMATION_SCHEMA plugin, `INFORMATION_SCHEMA.DUCKDB_HISTORY_REQUESTS`, the history maintenance requests applied on this server (DWL#8).
 
-The library also registers loadable functions when it is loaded: `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, `duckdb_history_undo`, `duckdb_history_undo_purge` (DWL#8), `duckdb_check_copy` (DWL#10), `duckdb_backup_begin` and `duckdb_backup_end` (DWL#14 14a, 14b), `duckdb_history_restore` (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import` (14g), `duckdb_rewrite_copy` and `duckdb_compact_lake` (DWL#13 step 4).
+The library also registers loadable functions when it is loaded: `duckdb_history_delete`, `duckdb_history_update`, `duckdb_history_count`, `duckdb_history_undo`, `duckdb_history_undo_purge` (DWL#8), `duckdb_history_redact` (DWL#17 17c), `duckdb_check_copy` (DWL#10), `duckdb_backup_begin` and `duckdb_backup_end` (DWL#14 14a, 14b), `duckdb_history_restore` (14f), `duckdb_export`, `duckdb_history_import` and `duckdb_import` (14g), `duckdb_rewrite_copy` and `duckdb_compact_lake` (DWL#13 step 4).
 
 ## Paths through the code
 
@@ -619,7 +619,7 @@ We start from a copy of storage/secondary_engine_mock into `storage/duckdb/`. We
 
 `load_table()` scans the InnoDB table through the primary handler and writes it into the lake through the DuckDB Appender (no staging table needed). The server holds `MDL_SHARED_NO_WRITE` during the load (sql/sql_table.cc), so writes on the table are blocked and the scan is consistent.
 
-- Preconditions, checked at load; the load is refused otherwise: a primary key, supported column types, `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `gtid_mode=ON`, `binlog_row_metadata=FULL`, `binlog_order_commits=ON`, `sync_binlog=1` for history tables. Foreign keys (2026-11-17): allowed, cascading ones too, with `innodb_native_foreign_keys=OFF` (the 9.7 default: MySQL runs cascades in the SQL layer and writes the cascaded rows to the binary log, verified); with ON a child of a cascading key is refused, because InnoDB's own cascades are not logged.
+- Preconditions, checked at load; the load is refused otherwise: a primary key, supported column types, `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `gtid_mode=ON`, `binlog_row_metadata=FULL`, `binlog_order_commits=ON`, `sync_binlog=1` and `innodb_flush_log_at_trx_commit=1` for history tables (the second since DWL#17 17b, 2026-12-31: while history copies exist `duckdb_guard` refuses `SET GLOBAL` / `PERSIST` of either to anything but the constant 1, and a server started with other values stops writes as `duckdb_binlog_disk_action = STOP` does, whatever that variable says; we never undo the stop). Foreign keys (2026-11-17): allowed, cascading ones too, with `innodb_native_foreign_keys=OFF` (the 9.7 default: MySQL runs cascades in the SQL layer and writes the cascaded rows to the binary log, verified); with ON a child of a cascading key is refused, because InnoDB's own cascades are not logged.
 - Types: signed and unsigned integers, DECIMAL up to 38 digits, FLOAT and DOUBLE, CHAR, VARCHAR, TEXT, BINARY, VARBINARY, BLOB in any character set (text stored as UTF-8), DATE, DATETIME, TIMESTAMP (UTC), YEAR, BIT, TIME (signed microseconds), ENUM and SET (value plus `__n_<col>`), JSON (DuckDB JSON type, MySQL's text) and spatial types (BLOB, SRID + WKB) since 2026-11-23 (Data type mapping). VECTOR and DECIMAL above 38 digits fail the load with an error naming the column.
 - The load runs in two DuckDB transactions: the data under a build name, then the rename and the registry row under the apply mutex (a long transaction writing the registry would conflict with the applier). DuckDB work runs on the executor pool. The lake schema of the table's database is created in a statement of its own before the load transaction, so loads running at once into a new database do not conflict (fixed 2026-12-14, MTR `parallel_load`). The registry row keeps the copy's column definitions (`column_defs`), which DDL in place compares against (DWL#11 11d).
 - `NOT SECONDARY` columns are honored through the table read set.
@@ -663,7 +663,7 @@ Lag is visible through status variables (in seconds and bytes, the time split re
 
 For tables with history retention, the applier distinguishes two kinds of delete:
 
-- Purge delete: a delete in a transaction whose GTID carries the fixed tag `duckdb_avoid_purge`. The tag belongs to that transaction only: `gtid_next` is a session variable. The row is kept in DuckDB and `__archived_at` is set to the commit time. The tag is written in the same transaction, it replicates to replicas, and setting it requires the server's existing `TRANSACTION_GTID_TAG` privilege, because a mistaken purge keeps data that was meant to disappear. `ALTER TABLE ... DROP PARTITION` / `TRUNCATE PARTITION` are not archive operations: the copy is refreshed and the partition's rows are gone; to archive a partition, purge it first (`DELETE ... PARTITION (p)` in a tagged transaction), then drop it (TUTORIAL section 8). A tagged DROP PARTITION as archiving is designed (record partition bounds at load, archive the partition's rows at the DDL position, then refresh; about 3-4 days) and planned (DWL#17).
+- Purge delete: a delete in a transaction whose GTID carries the fixed tag `duckdb_avoid_purge`. The tag belongs to that transaction only: `gtid_next` is a session variable. The row is kept in DuckDB and `__archived_at` is set to the commit time. The tag is written in the same transaction, it replicates to replicas, and setting it requires the server's existing `TRANSACTION_GTID_TAG` privilege, because a mistaken purge keeps data that was meant to disappear. `TRUNCATE TABLE` and `ALTER TABLE ... DROP PARTITION` / `TRUNCATE PARTITION` in a tagged transaction keep the rows they remove as archived rows (DWL#17 17a, 2026-12-31): the refresh after the statement replays the binary log between the statement and its load per primary key and compares the old copy with InnoDB for the other keys; tagged and untagged statements before one refresh keep every removed row (`duckdb_history_ddl_mixed_windows`). Untagged, the rows are gone from the copy too. `EXCHANGE PARTITION` is refused by the server for tables with a secondary engine.
 - Business delete: any other delete, including cancellations and legal erasure requests. The live row is removed from DuckDB (`WHERE pk = ? AND __archived_at IS NULL`).
 
 A primary key purged and inserted again gives one archived row and one live row with the same key; the key is unique only among live rows.
@@ -727,9 +727,9 @@ The variable exists at global and session level and can be set per statement wit
 | orders means | Live rows only | Live and archived rows |
 | Where it can run | InnoDB or DuckDB, same result | DuckDB only |
 | If offload is not possible | Silent fallback to InnoDB | Error, never fallback (duckdb_guard) |
-| Separate history name | orders_history gives the full history | Not needed |
+| Separate history name | a history view (`duckdb_history_view`, DWL#17 17d-2) gives the full history | Not needed |
 
-With this, both models coexist: LIVE gives the separate-name model and FULL gives the same-name model. Exposing orders_history is not possible from a plugin alone, because MySQL resolves table names against the data dictionary (see Open questions).
+With this, both models coexist: LIVE gives the separate-name model and FULL gives the same-name model. A separate table name is not possible from a plugin alone, because MySQL resolves table names against the data dictionary; since DWL#17 17d-2 (2027-01-01) the separate name is a view, `CREATE VIEW orders_history AS SELECT * FROM orders WHERE duckdb_history() = 1 WITH CHECK OPTION` (created by `duckdb_history_view()`): the marker function tells the offload translator to read the view's one table reference without the archived filter (the instance is the view's table, not the marker's argument, which MySQL's equality propagation may move; fixed 2027-01-01), the guard forces DuckDB execution and stops writes through it, and the view's definer needs DUCKDB_HISTORY_READER. A `SET_VAR` hint inside a view is dropped by MySQL (measured), and an empty alias table would answer silently empty without the guard, so both were rejected.
 
 ### Rules for FULL scope
 
@@ -788,6 +788,18 @@ clustered delete). Phase 4 done 2026-11-29: the replicated mode.
   applier makes requests final when their window ends, when idle;
   `duckdb_history_undo_purge(<id>)` does it at once; `SET SESSION
   duckdb_history_undo = OFF` skips undo (legal erasure).
+- Erasure (DWL#17 17c, 2027-01-01): a documented procedure (manual,
+  operations/erasure.md): plain DELETE of the live rows, replicated
+  `duckdb_history_delete` with undo OFF, pending requests made final,
+  `duckdb_history_redact(id [, TRUE])` for request statements that hold
+  the subject's data (the log keeps statements and UPDATE values; the
+  redaction keeps the audit fields and records a `REDACT` request;
+  replicated, it also empties the request's row in
+  `__duckdb.history_requests`; refused while the request is undoable),
+  then `duckdb_compact_lake` on every server (a deleted row keeps its bytes
+  in the file until then). Binary logs, backups and exports keep the data
+  until they expire; a restore or import from them needs the erasure
+  again.
 - Privilege `DUCKDB_HISTORY_ADMIN` plus DELETE / UPDATE on the table.
 
 ## Operations
@@ -961,7 +973,7 @@ the result is exactly InnoDB's.
 **Keep this table current**: every step that adds or removes coverage
 updates it, with the step and its test list. Status: **done**, **partial**
 (what is missing in the notes), **missing**, **n/a** (not part of MySQL, or
-not a read). Last update: 2026-12-27 (ungrouped columns beside aggregates
+not a read). Last update: 2027-01-01 (history views, DWL#17 17d-2 and 17d-3; 2026-12-27 ungrouped columns beside aggregates
 without GROUP BY; 2026-12-26 `duckdb_offload_ungrouped_columns`;
 rows checked against DWL#9 as merged on 2026-12-11 on 2026-12-17; earlier
 entries carry their own dates).
@@ -977,6 +989,7 @@ entries carry their own dates).
 | NATURAL / USING joins | done | resolved by MySQL into equalities |
 | LATERAL derived tables | missing | |
 | Derived tables, views, non-recursive CTEs | done | 6c-1 |
+| History views (live and archived rows of a history table under LIVE, next to the table) | done | `duckdb_history() = 1` marker in the view (in a query `duckdb_history(t.col) = 1`, refused when an equality links the column to another table), `duckdb_history_view()` creates the view; guard forces DuckDB, writes refused; statements reading archived rows run without semi-joins (DWL#17 17d-2, 2027-01-01, MTR `history_view`, `history_view_rpl`, `history_duplicate_key`); the view's column `archived_at` (`CAST(duckdb_archived_at() AS DATETIME(6))`) is `__archived_at` in the session time zone, NULL for live rows (17d-3, 2027-01-01) |
 | Recursive CTEs | missing | |
 | EXISTS / IN / NOT EXISTS inside OR | done | 2026-11-26: printed in place as [NOT] EXISTS when each outer row matches at most one row of MySQL's DISTINCT derived table (`offload_char_or`) |
 | UNION / INTERSECT / EXCEPT, DISTINCT and ALL, nested | done | on `_ci` / PAD SPACE strings the rows compare on the collation keys, the operands combined left to right (UNION ALL + DISTINCT ON; EXISTS / NOT EXISTS with IS NOT DISTINCT FROM; row_number against the right count for the ALL forms) (DWL#9 2c, 2026-12-04); a YEAR result column zero-filled as MySQL (DWL#9 7a, 2026-12-09) |
@@ -987,7 +1000,7 @@ entries carry their own dates).
 | Window functions (ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE, aggregates OVER, frames) | done (DWL#9 item 1, 2026-12-05) | ranking functions done (ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE; PARTITION BY / ORDER BY on the collation keys, MySQL's NULL placement, ENUM by index, named windows, after GROUP BY, in ORDER BY) (DWL#9 1a, 2026-12-04); COUNT / SUM / AVG (exact) / MIN / MAX over a window with ROWS / RANGE frames, also over a GROUP BY result (`SUM(SUM(x)) OVER`) (1b, 2026-12-04); LEAD / LAG with MySQL's typing of the default, FIRST / LAST / NTH_VALUE, RANGE with an INTERVAL of one unit, windows over derived tables' columns (1c, 2026-12-05). INTERVAL of two units since 3b (2026-12-06). Window arguments that are expressions over a join, and a window function used twice in one expression (columns of MySQL's temporary tables traced to their expressions) since 7c (2026-12-10). Refused: a default printed as the text of a DOUBLE or fractional seconds, JSON_ARRAYAGG / JSON_OBJECTAGG over a window (item 11) |
 | TABLESAMPLE | missing | |
 | VALUES / TABLE statements, JSON_TABLE | missing | |
-| A column dependent on the GROUP BY columns, without aggregate (`GROUP BY w_id` showing `w_ytd`) | done | `any_value()` under `ONLY_FULL_GROUP_BY` (MySQL proved one value per group); `_ci` / PAD SPACE strings by the grouped string rule; without the mode refused `ungrouped_column` (DWL#9 item 13, 2026-12-02, MTR `offload_group_dependent`), or offloaded with `duckdb_offload_ungrouped_columns = ANY_VALUE` (2026-12-26, Marco: a WooCommerce report): the row with the smallest primary key of the column's table, `arg_min_null()` for the value and its weight, a column of a derived table `first()` (NULL included); queries with aggregates and no GROUP BY (one group) follow the same rules since 2026-12-27 (bug: such a column reached DuckDB's binder) (MTR `offload_ungrouped`) |
+| A column dependent on the GROUP BY columns, without aggregate (`GROUP BY w_id` showing `w_ytd`) | done | `any_value()` under `ONLY_FULL_GROUP_BY` (MySQL proved one value per group); `_ci` / PAD SPACE strings by the grouped string rule; without the mode refused `ungrouped_column` (DWL#9 item 13, 2026-12-02, MTR `offload_group_dependent`), or offloaded with `duckdb_offload_ungrouped_columns = ANY_VALUE` (2026-12-26, Marco: a WooCommerce report): the row with the smallest primary key of the column's table, `arg_min_null()` for the value and its weight, a column of a derived table `first()` (NULL included); queries with aggregates and no GROUP BY (one group) follow the same rules since 2026-12-27 (bug: such a column reached DuckDB's binder) (MTR `offload_ungrouped`); a history table read with its archived rows (FULL, history view) has no unique key: the dependent column is refused `history_key_not_unique`, and every choice by key breaks ties on `__archived_at` (bug fix 2027-01-01, MTR `history_duplicate_key`) |
 | A grouped string shown in a join | done | `duckdb_grouped_spelling = ANY` (default since 2026-12-02): any spelling of the group (`any_value`), MIN / MAX in a join likewise (MTR `offload_grouped_spelling`); exact in both modes: the table's primary key in GROUP BY, CHAR under a binary collation (2026-11-17); STRICT: each result group is checked in the query to hold one stored value, the statement runs first and an ambiguous group is a refusal (2026-11-22, MTR `offload_join_distinct`) |
 | GROUP BY a string expression | done | under PAD SPACE (binary or `utf8mb4_bin`, latin1 / ascii binary): grouped on rtrim(), shown value checked per group (2026-11-22, TPC-H Q22, MTR `offload_group_expr`); under `_ci` / weight collations grouped on `mysql_weight()`, MySQL's weight computed in DuckDB (DWL#9 2b, 2026-12-01, MTR `offload_string_expr_ci`); the value shown: any spelling of the group (`duckdb_grouped_spelling = ANY`, default) or checked per group (STRICT) |
 
@@ -1052,7 +1065,7 @@ entries carry their own dates).
 | Tables with a primary key | done | |
 | Tables without a primary key | missing | |
 | Tables with foreign keys | done | 2026-11-17, also cascading keys (binlogged with `innodb_native_foreign_keys = OFF`, the default); with ON a cascading child is refused |
-| Partitioned tables | done | DROP PARTITION as archiving: missing (purge first) |
+| Partitioned tables | done | DROP / TRUNCATE PARTITION as archiving when tagged: done (DWL#17 17a, 2026-12-31) |
 | Read your own writes | done | `duckdb_offload_wait_applied` |
 | Queries in multi-statement transactions (BEGIN, autocommit = 0) | n/a | MySQL never uses a secondary engine there (InnoDB answers) |
 | Isolation | done | each offloaded statement reads the last applied state, which includes every commit of the session |
@@ -1083,7 +1096,7 @@ here is a summary of `worklog-index.md`, which wins.
 | Backup, restore, provisioning; Parquet import and export | DWL#14 | Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): quiesced and online backup with XtraBackup, point-in-time recovery, CLONE procedure, restore of one table's history, export, history import, live import; 14e waits for the XtraBackup team, 14h (mydumper) on hold, manual test 53 step 15 (sysbench) not run; `gtid_set` in the export manifest done 2026-12-26 (branch `duckdb-beta-dwl14X`): a server provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1` (MTR `export`, `export_gtid_debug`, hand test 58g) |
 | CI and quality gates | DWL#15 | planned (GA; moved from Beta 2026-12-24) |
 | Target release | DWL#16 | in progress: upstream MySQL 9.7.4 built and tested, SET_VAR difference handled (2026-12-27); 9.7 is the target, the 8.4 port is the last step of GA (decided 2026-12-28) |
-| History retention completion | DWL#17 | planned (GA) |
+| History retention completion | DWL#17 | done 2027-01-02, merge into `duckdb-beta` left: tagged TRUNCATE / DROP / TRUNCATE PARTITION archive, durability enforced, erasure procedure and `duckdb_history_redact`, history views; row versions and AS OF parked (DWL#26) |
 | Table and type coverage | DWL#18 | planned (GA) |
 | Security, encryption | DWL#19 | planned (GA) |
 | Observability completion | DWL#20 | planned (GA); lag per table and the time split already done in DWL#11 |
@@ -1115,7 +1128,8 @@ here is a summary of `worklog-index.md`, which wins.
 Decided during development (kept for the record):
 
 - Write-and-read statements under FULL scope: rejected by the guard, including every UPDATE / DELETE / TRUNCATE of a history table (2026-11-16).
-- `__archived_at` is visible in the lake (readable offline); MySQL users see only the table's own columns.
+- `__archived_at` is visible in the lake (readable offline); through MySQL, the table shows only its own columns, and a history view shows the archived time as its column `archived_at`, in the session time zone (DWL#17 17d-3, 2027-01-01).
+- The separate history name (`orders_history`): a history view with the `duckdb_history()` marker, created by `duckdb_history_view()`; its definer needs DUCKDB_HISTORY_READER (Marco, 2027-01-01, DWL#17 17d-2).
 - After `duckdb_enable=FALSE` and back, the applier resumes from the applied position; after a binary log gap, `duckdb_apply_gap_action` decides.
 - Batch defaults: 1000 transactions, 100,000 rows, 1000 ms, scaled up to 16 times while behind (DWL#11 11b); `duckdb_apply_workers` closed as not needed (11e, 2026-12-16).
 - Tables with foreign keys: allowed when cascades are binlogged (`innodb_native_foreign_keys=OFF`, 2026-11-17).
@@ -1124,7 +1138,6 @@ Decided during development (kept for the record):
 
 Open:
 
-- How to expose the separate history name (orders_history) without core changes, if at all.
 - Which release we target in the end: decided 2026-12-28, 9.7 (Percona Server and upstream MySQL); the 8.4 port is the last step of GA (DWL#16 16c: the interfaces are there, the query generator and the temporal conversion need a compatibility layer, 8.4 has no SQL-layer foreign keys).
 - How to handle tables without a primary key (excluded for now).
 - DuckDB database encryption of the lake file (WAL, spill files, key rotation) and the crypto library before implementing encryption.
@@ -1250,7 +1263,7 @@ reference instance; the SQL coverage tracker is updated).
 | 2. Correctness | Type mapping, collation weight columns, function allow list, rejection and fallback, MTR result comparison, Clang build | **mostly done**: weights, every type but VECTOR and DECIMAL above 38 digits (JSON and spatial loaded 2026-11-23), exact decimal division, rejection rules, MTR suite. Open: the translation items of phase 2b | Identical results with use_secondary_engine OFF and FORCED across the test suite: met for everything that is offloaded |
 | 2b. Translation coverage and the TPC-H proof | See "Next steps" 1-3 | **in progress** (TPC-H check: 22 of 22 since 2026-11-23; HammerDB TPROC-H at scale factor 100 runs offloaded on the release build, 2026-11-24) | HammerDB TPROC-H runs with all 22 queries giving InnoDB's results, offloaded where translated; measured speedup at scale factor 1 and 10 |
 | 3. Propagation hardening | Crash tests (DWL#10: crash points at every stage, `crash_*` MTR, kill -9 loop), binlog gap detection (done), catch-up after duckdb_enable=FALSE (done: the applier resumes from the applied position), space reuse under continuous changes (2026-11-25: native storage, no DuckLake compaction or snapshot expiry), incremental refresh after DDL, batch tuning, freshness policy (read your own writes done), apply lag metrics | partly done | Copy stays consistent through crash tests; measured apply lag under write load; disk space stable under continuous changes |
-| 4. History retention complete | DROP PARTITION as archiving (tagged), DUCKDB_HISTORY_READER privilege (done), DDL on history tables (done), confirmed SECONDARY_UNLOAD (done), backup integration, encryption | partly done | Purged rows remain queryable in FULL scope; LIVE results identical to InnoDB; backup and restore preserve history |
+| 4. History retention complete | DROP PARTITION as archiving (tagged, done 2026-12-31), DUCKDB_HISTORY_READER privilege (done), DDL on history tables (done), confirmed SECONDARY_UNLOAD (done), backup integration, encryption | partly done | Purged rows remain queryable in FULL scope; LIVE results identical to InnoDB; backup and restore preserve history |
 | 5. Production readiness (DWL#9 to DWL#23) | Target release (9.7 or 8.4), consistency check (DWL#10: `duckdb_check_copy()`), resource governance, backup, observability, packaging, CI, upgrade policy, wider translation by real usage (see "Production readiness" and "SQL gaps by priority" below) | not started | Agreed workload runs on a staging environment within lag and memory targets; crash and consistency tests pass; lake size stable under continuous changes |
 
 #### Next steps (proposed order, 2026-11-17, for Marco's review)
@@ -1308,9 +1321,9 @@ reference instance; the SQL coverage tracker is updated).
    row identity in the binary log; match on the full before-image or a
    hidden identity), JSON columns loaded as text (functions on them
    refused, the other columns offloaded): done 2026-11-23 (T4).
-9. **History**: tagged DROP PARTITION as archiving (designed: record
-   partition bounds at load, archive the partition's rows at the DDL
-   position; 3-4 days), backup integration (XtraBackup), encryption.
+9. **History**: tagged DROP PARTITION as archiving (done 2026-12-31,
+   DWL#17 17a: replay of the binary log per key, no partition bounds
+   needed), backup integration (XtraBackup, DWL#14), encryption.
 10. **General availability**: observability, packaging, security and
     compliance, upgrade policy, CI (detail below).
 
@@ -1404,8 +1417,9 @@ history)
       BLOB; functions and comparisons refused (2026-11-23, MTR
       `json_geometry`). Still open: VECTOR (exact distance first),
       translating `->>` / `JSON_EXTRACT` with simple paths.
-- [ ] Zero dates (`0000-00-00`): stored as NULL plus a hidden flag, as the
-      `__n_` / `__w_` columns.
+- [ ] Zero dates (`0000-00-00`): design note 2027-01-02 in DWL#18
+      (requirement 5), agreed, not built yet: stored as `-infinity` (was: NULL plus a
+      hidden flag).
 - [ ] Tables without a primary key: design first (no row identity in the
       binary log).
 - [ ] From MariaDB's DuckDB engine mapping (reviewed 2026-11-23, HOWTO
