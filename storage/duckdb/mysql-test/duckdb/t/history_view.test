@@ -46,6 +46,7 @@ SET gtid_next = 'AUTOMATIC';
 --echo #
 SELECT duckdb_history_view('h', 'h_history') AS result;
 SHOW CREATE VIEW h_history;
+--replace_regex /[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}/<archived>/
 SELECT * FROM h_history ORDER BY id;
 SELECT * FROM h ORDER BY id;
 --echo # live and history in one query (LIVE scope)
@@ -185,9 +186,69 @@ DELETE FROM h WHERE id = 1;
 --echo #
 ALTER TABLE h ADD COLUMN extra INT;
 --source ../include/wait_applier.inc
+--replace_regex /[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}/<archived>/
 SELECT * FROM h_history ORDER BY id;
 SELECT duckdb_history_view('h', 'h_history') AS result;
+--replace_regex /[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}/<archived>/
 SELECT * FROM h_history ORDER BY id;
+
+--echo #
+--echo # 6. archived_at (17d-3): when each row was archived, in the session
+--echo #    time zone as MySQL shows a TIMESTAMP; NULL for a live row
+--echo #
+SET time_zone = '+00:00';
+SET @before = NOW(6);
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 3;
+SET gtid_next = 'AUTOMATIC';
+SET @after = NOW(6);
+--source ../include/wait_applier.inc
+SELECT id, note, archived_at IS NULL AS live,
+       archived_at BETWEEN @before AND @after AS this_purge
+  FROM h_history ORDER BY id;
+SET @ist_before = CONVERT_TZ(@before, '+00:00', '+05:30');
+SET @ist_after = CONVERT_TZ(@after, '+00:00', '+05:30');
+SET time_zone = '+05:30';
+SELECT id, archived_at BETWEEN @ist_before AND @ist_after AS shifted
+  FROM h_history WHERE id = 3;
+SET @met_before = CONVERT_TZ(@before, '+00:00', 'MET');
+SET @met_after = CONVERT_TZ(@after, '+00:00', 'MET');
+SET time_zone = 'MET';
+SELECT id, archived_at BETWEEN @met_before AND @met_after AS named_zone
+  FROM h_history WHERE id = 3;
+SET time_zone = DEFAULT;
+--echo # in conditions, grouped, aggregated
+SELECT id FROM h_history WHERE archived_at IS NULL ORDER BY id;
+SELECT archived_at IS NULL AS live, COUNT(*) FROM h_history
+  GROUP BY archived_at IS NULL ORDER BY live;
+SELECT COUNT(DISTINCT DATE(archived_at)) AS days FROM h_history
+  WHERE id = 3;
+SELECT id, MAX(archived_at) IS NOT NULL AS archived FROM h_history
+  GROUP BY id ORDER BY id;
+SET time_zone = '+02:00';
+--disable_warnings
+EXPLAIN FORMAT=TREE SELECT id, archived_at FROM h_history WHERE id = 3;
+SHOW WARNINGS LIMIT 1;
+--enable_warnings
+SET time_zone = DEFAULT;
+--echo # refused: ungrouped, the function alone, another CAST
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT id, archived_at FROM h_history GROUP BY id;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT duckdb_archived_at() FROM h_history;
+--error ER_SECONDARY_ENGINE_PLUGIN
+SELECT CAST(duckdb_archived_at() AS DATETIME) FROM h_history;
+--echo # outside a history view MySQL runs it, and it fails
+--error ER_UDF_ERROR
+SELECT CAST(duckdb_archived_at() AS DATETIME(6)) FROM h;
+--echo # the column's name, or none ('')
+SELECT duckdb_history_view('h', 'h_named', 'purged_at') AS result;
+SELECT id, purged_at IS NULL AS live FROM h_named ORDER BY id;
+SELECT duckdb_history_view('h', 'h_plain', '') AS result;
+SHOW CREATE VIEW h_plain;
+--error ER_UDF_ERROR
+SELECT duckdb_history_view('h', 'h_clash', 'note');
+DROP VIEW h_named, h_plain;
 
 DROP VIEW h_history;
 SET SESSION duckdb_unload_history_confirm = ON;

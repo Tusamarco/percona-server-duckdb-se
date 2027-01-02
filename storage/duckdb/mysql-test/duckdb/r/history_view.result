@@ -17,16 +17,16 @@ SET gtid_next = 'AUTOMATIC';
 #
 SELECT duckdb_history_view('h', 'h_history') AS result;
 result
-view test.h_history: the full history of test.h (definer root@localhost)
+view test.h_history: the full history of test.h, archived time in column archived_at (definer root@localhost)
 SHOW CREATE VIEW h_history;
 View	Create View	character_set_client	collation_connection
-h_history	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `h_history` AS select `h`.`id` AS `id`,`h`.`grp` AS `grp`,`h`.`note` AS `note` from `h` where (duckdb_history() = 1) WITH CASCADED CHECK OPTION	utf8mb4	utf8mb4_general_ci
+h_history	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `h_history` AS select `h`.`id` AS `id`,`h`.`grp` AS `grp`,`h`.`note` AS `note`,cast(duckdb_archived_at() as datetime(6)) AS `archived_at` from `h` where (duckdb_history() = 1) WITH CASCADED CHECK OPTION	utf8mb4	utf8mb4_general_ci
 SELECT * FROM h_history ORDER BY id;
-id	grp	note
-1	1	old-a
-2	2	old-b
-3	1	live-c
-4	2	live-d
+id	grp	note	archived_at
+1	1	old-a	<archived>
+2	2	old-b	<archived>
+3	1	live-c	NULL
+4	2	live-d	NULL
 SELECT * FROM h ORDER BY id;
 id	grp	note
 3	1	live-c
@@ -238,20 +238,113 @@ DELETE FROM h WHERE id = 1;
 #
 ALTER TABLE h ADD COLUMN extra INT;
 SELECT * FROM h_history ORDER BY id;
-id	grp	note
-1	1	old-a
-2	2	old-b
-3	1	live-c
-4	2	live-d
-SELECT duckdb_history_view('h', 'h_history') AS result;
-result
-view test.h_history: the full history of test.h (definer root@localhost)
-SELECT * FROM h_history ORDER BY id;
-id	grp	note	extra
-1	1	old-a	NULL
-2	2	old-b	NULL
+id	grp	note	archived_at
+1	1	old-a	<archived>
+2	2	old-b	<archived>
 3	1	live-c	NULL
 4	2	live-d	NULL
+SELECT duckdb_history_view('h', 'h_history') AS result;
+result
+view test.h_history: the full history of test.h, archived time in column archived_at (definer root@localhost)
+SELECT * FROM h_history ORDER BY id;
+id	grp	note	extra	archived_at
+1	1	old-a	NULL	<archived>
+2	2	old-b	NULL	<archived>
+3	1	live-c	NULL	NULL
+4	2	live-d	NULL	NULL
+#
+# 6. archived_at (17d-3): when each row was archived, in the session
+#    time zone as MySQL shows a TIMESTAMP; NULL for a live row
+#
+SET time_zone = '+00:00';
+SET @before = NOW(6);
+SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
+DELETE FROM h WHERE id = 3;
+SET gtid_next = 'AUTOMATIC';
+SET @after = NOW(6);
+SELECT id, note, archived_at IS NULL AS live,
+archived_at BETWEEN @before AND @after AS this_purge
+FROM h_history ORDER BY id;
+id	note	live	this_purge
+1	old-a	0	0
+2	old-b	0	0
+3	live-c	0	1
+4	live-d	1	NULL
+SET @ist_before = CONVERT_TZ(@before, '+00:00', '+05:30');
+SET @ist_after = CONVERT_TZ(@after, '+00:00', '+05:30');
+SET time_zone = '+05:30';
+SELECT id, archived_at BETWEEN @ist_before AND @ist_after AS shifted
+FROM h_history WHERE id = 3;
+id	shifted
+3	1
+SET @met_before = CONVERT_TZ(@before, '+00:00', 'MET');
+SET @met_after = CONVERT_TZ(@after, '+00:00', 'MET');
+SET time_zone = 'MET';
+SELECT id, archived_at BETWEEN @met_before AND @met_after AS named_zone
+FROM h_history WHERE id = 3;
+id	named_zone
+3	1
+SET time_zone = DEFAULT;
+# in conditions, grouped, aggregated
+SELECT id FROM h_history WHERE archived_at IS NULL ORDER BY id;
+id
+4
+SELECT archived_at IS NULL AS live, COUNT(*) FROM h_history
+GROUP BY archived_at IS NULL ORDER BY live;
+live	COUNT(*)
+0	3
+1	1
+SELECT COUNT(DISTINCT DATE(archived_at)) AS days FROM h_history
+WHERE id = 3;
+days
+1
+SELECT id, MAX(archived_at) IS NOT NULL AS archived FROM h_history
+GROUP BY id ORDER BY id;
+id	archived
+1	1
+2	1
+3	1
+4	0
+SET time_zone = '+02:00';
+EXPLAIN FORMAT=TREE SELECT id, archived_at FROM h_history WHERE id = 3;
+EXPLAIN
+-> Filter: ((h.id = 3) and (duckdb_history() = 1))  (cost=0.6 rows=1)
+    -> Table scan on h in secondary engine DUCKDB  (cost=0.6 rows=1)
+
+SHOW WARNINGS LIMIT 1;
+Level	Code	Message
+Note	3877	DuckDB SQL:
+SELECT CAST(t0."id" AS BIGINT), CAST((t0."__archived_at" + INTERVAL (7200) SECOND) AS TIMESTAMP) FROM lake."test"."h" AS t0 WHERE (t0."id" = 3) AND TRUE
+SET time_zone = DEFAULT;
+# refused: ungrouped, the function alone, another CAST
+SELECT id, archived_at FROM h_history GROUP BY id;
+ERROR HY000: the DuckDB secondary engine cannot run this query: ungrouped_column:archived_at
+SELECT duckdb_archived_at() FROM h_history;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_archived_at_cast
+SELECT CAST(duckdb_archived_at() AS DATETIME) FROM h_history;
+ERROR HY000: the DuckDB secondary engine cannot run this query: history_archived_at_cast
+# outside a history view MySQL runs it, and it fails
+SELECT CAST(duckdb_archived_at() AS DATETIME(6)) FROM h;
+ERROR HY000: duckdb_archived_at UDF failed; a history view's archived_at column can be read only in DuckDB, with a SELECT on the view: this statement runs in MySQL (see duckdb_offload_last_refusal)
+# the column's name, or none ('')
+SELECT duckdb_history_view('h', 'h_named', 'purged_at') AS result;
+result
+view test.h_named: the full history of test.h, archived time in column purged_at (definer root@localhost)
+SELECT id, purged_at IS NULL AS live FROM h_named ORDER BY id;
+id	live
+1	0
+2	0
+3	0
+4	1
+SELECT duckdb_history_view('h', 'h_plain', '') AS result;
+result
+view test.h_plain: the full history of test.h (definer root@localhost)
+SHOW CREATE VIEW h_plain;
+View	Create View	character_set_client	collation_connection
+h_plain	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `h_plain` AS select `h`.`id` AS `id`,`h`.`grp` AS `grp`,`h`.`note` AS `note`,`h`.`extra` AS `extra` from `h` where (duckdb_history() = 1) WITH CASCADED CHECK OPTION	utf8mb4	utf8mb4_general_ci
+SELECT duckdb_history_view('h', 'h_clash', 'note');
+ERROR HY000: duckdb_history_view UDF failed; Duplicate column name 'note' (error 1060)
+DROP VIEW h_named, h_plain;
 DROP VIEW h_history;
 SET SESSION duckdb_unload_history_confirm = ON;
 ALTER TABLE h SECONDARY_UNLOAD;

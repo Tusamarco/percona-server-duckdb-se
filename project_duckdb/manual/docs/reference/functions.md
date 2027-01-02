@@ -1,6 +1,6 @@
 # Functions
 
-The plugin registers sixteen loadable functions when it is loaded, and removes
+The plugin registers seventeen loadable functions when it is loaded, and removes
 them when it is unloaded. There is no `CREATE FUNCTION` to run. This page
 gives the syntax, arguments, result, privileges and errors of each.
 
@@ -15,6 +15,7 @@ gives the syntax, arguments, result, privileges and errors of each.
 | [`duckdb_import`](#duckdb_import) | string | Insert the live rows of Parquet, CSV or JSON files into InnoDB tables. |
 | [`duckdb_history_view`](#duckdb_history_view) | string | Create a history view: a second name for the full history of a table. |
 | [`duckdb_history`](#duckdb_history) | integer | The marker of a history view; never evaluated by MySQL. |
+| [`duckdb_archived_at`](#duckdb_archived_at) | string | The `archived_at` column of a history view; never evaluated by MySQL. |
 | [`duckdb_history_count`](#duckdb_history_count) | integer | Count the rows a history DELETE or UPDATE would change. |
 | [`duckdb_history_delete`](#duckdb_history_delete) | string | Delete archived rows of a history table. |
 | [`duckdb_history_update`](#duckdb_history_update) | string | Update archived rows of a history table. |
@@ -418,7 +419,7 @@ SELECT duckdb_import('{"dir": "2026-12-24"}');
 ## duckdb_history_view
 
 ```sql
-duckdb_history_view(table, view)
+duckdb_history_view(table, view [, column])
 ```
 
 Creates a history view of `table` (`'db.t'` or `'t'` in the current
@@ -426,15 +427,21 @@ database), named `view` (`'db.v'` or `'v'` in the table's database):
 
 ```sql
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW db.v AS
-  SELECT * FROM db.t WHERE duckdb_history() = 1 WITH CHECK OPTION
+  SELECT *, CAST(duckdb_archived_at() AS DATETIME(6)) AS archived_at
+    FROM db.t WHERE duckdb_history() = 1 WITH CHECK OPTION
 ```
+
+`column` names the archived time column (default `archived_at`); `''`
+creates the view without it.
 
 Reading the view
 returns the live and the archived rows of `t`, under LIVE scope and next to
 the table itself in one query. How it works and its rules: [History
 views](../using/history.md#history-views).
 
-- **Result**: `view db.v: the full history of db.t (definer user@host)`.
+- **Result**: `view db.v: the full history of db.t, archived time in
+  column archived_at (definer user@host)` (without the column part for
+  `''`).
   Calling it again replaces the view (after `ALTER TABLE ... ADD COLUMN`,
   to add the new columns).
 - **Privileges**: `DUCKDB_HISTORY_READER`, because the caller becomes the
@@ -445,7 +452,9 @@ views](../using/history.md#history-views).
   becomes the view's definer, whose privilege the view needs)`; `<db.t>
   has no DuckDB copy`; `<db.t> does not keep history (retain_history)`; `a
   history view requires the duckdb_guard plugin, which is not active`;
-  `not accepted inside a transaction`; the server's `CREATE VIEW` errors.
+  `not accepted inside a transaction`; the server's `CREATE VIEW` errors
+  (`Duplicate column name` when the table has a column of the archived
+  time column's name: we pass another name, or `''`).
 
 ## duckdb_history
 
@@ -464,6 +473,19 @@ query: when it does (the query was not sent to DuckDB), it fails with
 SELECT ...`, so the query never returns live rows in place of the history.
 Where it is accepted, and the refusals: [History
 views](../using/history.md#history-views).
+
+## duckdb_archived_at
+
+```sql
+CAST(duckdb_archived_at() AS DATETIME(6))   -- in a history view
+```
+
+The archived time column of a history view. The offload translator
+writes the view's table's `__archived_at` in the session's `time_zone`
+(`NULL` for a live row). Anywhere else, or cast otherwise, the query is
+refused (`history_archived_at_cast`). MySQL never evaluates it for a valid
+query: when it does, it fails with `a history view's archived_at column
+can be read only in DuckDB, with a SELECT on the view ...`.
 
 ## History maintenance functions
 

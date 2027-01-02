@@ -50,6 +50,10 @@ extern const char kHistoryMarker[];
 /** Whether item is a call of the marker function. */
 bool is_history_marker(const Item *item);
 
+/** Whether item is a call of duckdb_archived_at(), a history view's
+    archived_at column (DWL#17 17d-3). */
+bool is_archived_at_call(const Item *item);
+
 /** How many times a text (a view's definition, a statement) calls the
     marker: "duckdb_history(" in any letter case. */
 size_t count_history_markers(const char *text, size_t length);

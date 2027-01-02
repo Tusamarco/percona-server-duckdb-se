@@ -46,6 +46,7 @@ const char kHistoryMarker[] = "duckdb_history";
 namespace {
 
 constexpr const char *kCreateView = "duckdb_history_view";
+constexpr const char *kArchivedAtName = "duckdb_archived_at";
 // An array, not a pointer: STRING_WITH_LEN takes its length with sizeof.
 constexpr char kReader[] = "DUCKDB_HISTORY_READER";
 
@@ -129,6 +130,38 @@ long long marker_main(UDF_INIT *, UDF_ARGS *, unsigned char *is_null,
   return 0;
 }
 
+// ------------------------------------------------- duckdb_archived_at()
+// A history view's column: CAST(duckdb_archived_at() AS DATETIME(6)), when
+// the row was archived, NULL for a live row. The translator reads it from
+// the view's table instance (__archived_at, in the session time zone); run
+// by MySQL it fails, as the marker does. No argument, for the marker's
+// reason: a column argument could be moved to an equal column.
+
+bool archived_at_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
+  if (args->arg_count != 0) {
+    snprintf(message, MYSQL_ERRMSG_SIZE,
+             "%s(): no argument, in a history view's column list",
+             kArchivedAtName);
+    return true;
+  }
+  initid->maybe_null = true;
+  initid->const_item = false;
+  return false;
+}
+
+char *archived_at_main(UDF_INIT *, UDF_ARGS *, char *, unsigned long *,
+                       unsigned char *is_null, unsigned char *error) {
+  THD *thd = current_thd;
+  if (thd != nullptr && !thd->is_error())
+    my_error(ER_UDF_ERROR, MYF(0), kArchivedAtName,
+             "a history view's archived_at column can be read only in "
+             "DuckDB, with a SELECT on the view: this statement runs in "
+             "MySQL (see duckdb_offload_last_refusal)");
+  *is_null = 1;
+  *error = 1;
+  return nullptr;
+}
+
 // ------------------------------------------------ duckdb_history_view()
 
 struct CallState {
@@ -138,8 +171,8 @@ struct CallState {
 };
 
 bool create_view(THD *thd, const std::string &table_spec,
-                 const std::string &view_spec, std::string *text,
-                 std::string *err) {
+                 const std::string &view_spec, const std::string &column,
+                 std::string *text, std::string *err) {
   if (thd->in_active_multi_stmt_transaction()) {
     *err = "not accepted inside a transaction";
     return true;
@@ -175,12 +208,18 @@ bool create_view(THD *thd, const std::string &table_spec,
     return true;
   }
   // The marker without argument: the view reads one table, which is the
-  // instance (find_history_markers() in the translator).
+  // instance (find_history_markers() in the translator). The table's
+  // columns, then when each row was archived (DWL#17 17d-3) under the
+  // name asked for ('' = no such column).
   const std::string qtable = mysql_ident(db) + "." + mysql_ident(table);
+  const std::string archived =
+      column.empty() ? std::string()
+                     : std::string(", CAST(") + kArchivedAtName +
+                           "() AS DATETIME(6)) AS " + mysql_ident(column);
   const std::string sql =
       "CREATE OR REPLACE SQL SECURITY DEFINER VIEW " + mysql_ident(vdb) + "." +
-      mysql_ident(view) + " AS SELECT * FROM " + qtable + " WHERE " +
-      kHistoryMarker + "() = 1 WITH CHECK OPTION";
+      mysql_ident(view) + " AS SELECT *" + archived + " FROM " + qtable +
+      " WHERE " + kHistoryMarker + "() = 1 WITH CHECK OPTION";
   // The caller's account (MySQL checks CREATE VIEW, SELECT, DROP for a
   // replacement) and the caller's sql_log_bin: the view replicates as the
   // caller's own DDL would.
@@ -195,22 +234,28 @@ bool create_view(THD *thd, const std::string &table_spec,
   session.close();
   const Security_context *sctx = thd->security_context();
   *text = "view " + vdb + "." + view + ": the full history of " + db + "." +
-          table + " (definer " + sctx->priv_user().str + "@" +
-          sctx->priv_host().str + ")";
+          table +
+          (column.empty() ? std::string()
+                          : ", archived time in column " + column) +
+          " (definer " + sctx->priv_user().str + "@" + sctx->priv_host().str +
+          ")";
   DUCKDB_LOG_INFO("history %s", text->c_str());
   return false;
 }
 
 bool view_init(UDF_INIT *initid, UDF_ARGS *args, char *message) {
   udf_result_text(initid);
-  if (args->arg_count != 2 || args->args[0] == nullptr ||
-      args->args[1] == nullptr) {
+  if (args->arg_count < 2 || args->arg_count > 3 ||
+      args->args[0] == nullptr || args->args[1] == nullptr ||
+      (args->arg_count == 3 && args->args[2] == nullptr)) {
     snprintf(message, MYSQL_ERRMSG_SIZE,
-             "%s('db.table', 'view'): two constant arguments", kCreateView);
+             "%s('db.table', 'view' [, 'archived_at column']): constant "
+             "arguments",
+             kCreateView);
     return true;
   }
-  args->arg_type[0] = STRING_RESULT;
-  args->arg_type[1] = STRING_RESULT;
+  for (unsigned i = 0; i < args->arg_count; i++)
+    args->arg_type[i] = STRING_RESULT;
   initid->maybe_null = false;
   initid->const_item = false;
   try {
@@ -238,8 +283,11 @@ char *view_main(UDF_INIT *initid, UDF_ARGS *args, char *,
     try {
       st->failed =
           create_view(thd, std::string(args->args[0], args->lengths[0]),
-                      std::string(args->args[1], args->lengths[1]), &st->text,
-                      &err);
+                      std::string(args->args[1], args->lengths[1]),
+                      args->arg_count == 3
+                          ? std::string(args->args[2], args->lengths[2])
+                          : std::string("archived_at"),
+                      &st->text, &err);
     } catch (const std::exception &e) {
       st->failed = true;
       err = std::string("internal error: ") + e.what();
@@ -288,17 +336,28 @@ bool is_history_marker(const Item *item) {
          strcmp(f->func_name(), kHistoryMarker) == 0;
 }
 
+bool is_archived_at_call(const Item *item) {
+  if (item == nullptr || item->type() != Item::FUNC_ITEM) return false;
+  const auto *f = down_cast<const Item_func *>(item);
+  return f->functype() == Item_func::UDF_FUNC &&
+         strcmp(f->func_name(), kArchivedAtName) == 0;
+}
+
 bool register_history_view_functions(SERVICE_TYPE(registry) * reg) {
   UdfRegistrator udf("udf_registration", reg);
   if (!udf.is_valid()) return true;
   if (udf->udf_register(kHistoryMarker, INT_RESULT,
                         reinterpret_cast<Udf_func_any>(marker_main),
                         marker_init, nullptr) ||
+      udf->udf_register(kArchivedAtName, STRING_RESULT,
+                        reinterpret_cast<Udf_func_any>(archived_at_main),
+                        archived_at_init, nullptr) ||
       udf->udf_register(kCreateView, STRING_RESULT,
                         reinterpret_cast<Udf_func_any>(view_main), view_init,
                         view_deinit)) {
     int was_present = 0;
     udf->udf_unregister(kHistoryMarker, &was_present);
+    udf->udf_unregister(kArchivedAtName, &was_present);
     return true;
   }
   return false;
@@ -309,6 +368,7 @@ void unregister_history_view_functions(SERVICE_TYPE(registry) * reg) {
   if (!udf.is_valid()) return;
   int was_present = 0;
   udf->udf_unregister(kHistoryMarker, &was_present);
+  udf->udf_unregister(kArchivedAtName, &was_present);
   udf->udf_unregister(kCreateView, &was_present);
 }
 

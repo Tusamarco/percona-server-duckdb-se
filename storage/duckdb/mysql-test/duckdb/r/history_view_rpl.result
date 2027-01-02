@@ -13,12 +13,12 @@ DELETE FROM h WHERE id = 1;
 SET gtid_next = 'AUTOMATIC';
 SELECT duckdb_history_view('h', 'h_history') AS result;
 result
-view test.h_history: the full history of test.h (definer root@localhost)
+view test.h_history: the full history of test.h, archived time in column archived_at (definer root@localhost)
 # a view only on the source
 SET SESSION sql_log_bin = 0;
 SELECT duckdb_history_view('h', 'h_local') AS result;
 result
-view test.h_local: the full history of test.h (definer root@localhost)
+view test.h_local: the full history of test.h, archived time in column archived_at (definer root@localhost)
 SET SESSION sql_log_bin = 1;
 include/rpl/sync_to_replica.inc
 # the replica: the replicated view reads its own history copy
@@ -26,11 +26,11 @@ SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = 'test'
   ORDER BY TABLE_NAME;
 TABLE_NAME
 h_history
-SELECT * FROM h_history ORDER BY id;
-id	note
-1	old-a
-2	live-b
-3	live-c
+SELECT id, note, archived_at IS NOT NULL AS archived FROM h_history ORDER BY id;
+id	note	archived
+1	old-a	1
+2	live-b	0
+3	live-c	0
 SELECT * FROM h ORDER BY id;
 id	note
 2	live-b
@@ -46,11 +46,11 @@ SET gtid_next = 'AUTOMATIC:duckdb_avoid_purge';
 DELETE FROM h WHERE id = 2;
 SET gtid_next = 'AUTOMATIC';
 include/rpl/sync_to_replica.inc
-SELECT * FROM h_history ORDER BY id;
-id	note
-1	old-a
-2	live-b
-3	live-c
+SELECT id, note, archived_at IS NOT NULL AS archived FROM h_history ORDER BY id;
+id	note	archived
+1	old-a	1
+2	live-b	1
+3	live-c	0
 SELECT * FROM h ORDER BY id;
 id	note
 3	live-c

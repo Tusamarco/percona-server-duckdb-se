@@ -44,7 +44,7 @@ SELECT duckdb_history_view('h', 'h_history') AS result;
 SELECT id, note FROM h GROUP BY id ORDER BY id;
 
 --echo # 2. With archived rows id 1 has two rows: no single note per group
-SELECT * FROM h_history ORDER BY id, note;
+SELECT id, grp, note, archived_at IS NOT NULL AS archived FROM h_history ORDER BY id, note;
 --error ER_SECONDARY_ENGINE_PLUGIN
 SELECT id, note FROM h_history GROUP BY id;
 --echo # its weight alone (ORDER BY): refused as well

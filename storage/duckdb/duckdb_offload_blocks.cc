@@ -328,6 +328,19 @@ Item *Generator::temp_table_source(const Item_field *f) {
 }
 
 bool Generator::expr(Item *item, std::string *out) {
+  // A history view's column reaches us as a reference to the view
+  // (Item_view_ref): which view, for its archived_at column (17d-3).
+  const Table_ref *hview = nullptr;
+  if (!m_history_views.empty())
+    for (Item *r = item; r != nullptr && r->type() == Item::REF_ITEM;
+         r = down_cast<Item_ref *>(r)->ref_item()) {
+      auto *ref = down_cast<Item_ref *>(r);
+      if (ref->ref_type() == Item_ref::VIEW_REF &&
+          m_history_views.count(ref->m_table_ref) != 0) {
+        hview = ref->m_table_ref;
+        break;
+      }
+    }
   item = item->real_item();
   // A history view's marker (DWL#17 17d): its condition is TRUE here (the
   // table instance it names has its archived rows); anywhere else it is
@@ -337,6 +350,36 @@ bool Generator::expr(Item *item, std::string *out) {
     return false;
   }
   if (is_history_marker(item)) return refuse("history_marker_misplaced");
+  // After GROUP BY, an expression that is itself a GROUP BY key has one
+  // value per group, whatever its columns: any_value() of it, translated
+  // as the key is. Needed where a column alone cannot stand for its group:
+  // a history instance, whose key may be there twice (the column is then
+  // refused, history_key_not_unique). Other blocks keep their translation.
+  if (m_block->post_group && m_block->agg_depth == 0 && !m_block->rollup &&
+      item->type() == Item::FUNC_ITEM && m_block->qb != nullptr &&
+      block_reads_history()) {
+    for (ORDER *o = m_block->qb->group_list.first; o != nullptr; o = o->next) {
+      Item *g = (*o->item)->real_item();
+      if (g->type() == Item::FIELD_ITEM || (g != item && !g->eq(item)))
+        continue;
+      m_block->post_group = false;
+      std::string e;
+      const bool failed = expr(item, &e);
+      m_block->post_group = true;
+      if (failed) return true;
+      *out = "any_value(" + e + ")";
+      return false;
+    }
+  }
+  if (is_archived_at_call(item)) return refuse("history_archived_at_cast");
+  if (item->type() == Item::FUNC_ITEM &&
+      down_cast<Item_func *>(item)->functype() == Item_func::TYPECAST_FUNC &&
+      strcmp(down_cast<Item_func *>(item)->func_name(), "cast_as_datetime") ==
+          0 &&
+      down_cast<Item_func *>(item)->argument_count() == 1 &&
+      is_archived_at_call(
+          down_cast<Item_func *>(item)->arguments()[0]->real_item()))
+    return archived_at(hview, item, out);
   if (!m_block->marker_sql.empty()) {
     const auto m = m_block->marker_sql.find(item);
     if (m != m_block->marker_sql.end()) {
@@ -2240,6 +2283,45 @@ bool Generator::history_conjuncts(Item *cond) {
   return false;
 }
 
+// A history view's archived_at column (DWL#17 17d-3):
+// CAST(duckdb_archived_at() AS DATETIME(6)), the view's table instance's
+// __archived_at (a UTC instant) in the session time zone, as MySQL shows a
+// TIMESTAMP; NULL for a live row. The view comes from the column reference;
+// an expression the server copied elsewhere (a temporary table) has lost
+// it: then the statement's only history view, else refused.
+bool Generator::archived_at(const Table_ref *view, Item *cast,
+                            std::string *out) {
+  if (cast->decimals != 6) return refuse("history_archived_at_cast");
+  if (view == nullptr) {
+    if (m_history_views.size() != 1)
+      return refuse("history_archived_at_view");
+    view = m_history_views.begin()->first;
+  }
+  const TABLE *table = m_history_views.at(view);
+  const Block *owner = m_block;
+  while (owner != nullptr && owner->tables.count(table) == 0)
+    owner = owner->parent;
+  const auto info = m_info.find(table);
+  if (owner == nullptr || info == m_info.end() || !info->second.history)
+    return refuse("history_archived_at_view");
+  // After GROUP BY, outside an aggregate and not inside a GROUP BY key
+  // (those are translated before the group, expr()): the group holds
+  // several rows' times.
+  if (owner == m_block && m_block->post_group && m_block->agg_depth == 0)
+    return refuse("ungrouped_column:archived_at");
+  return local_timestamp_sql(info->second.alias + ".\"__archived_at\"", out);
+}
+
+// Whether the block being printed reads a history instance (archived
+// rows, a key that may be there twice).
+bool Generator::block_reads_history() const {
+  for (const TABLE *t : m_block->tables) {
+    const auto info = m_info.find(t);
+    if (info != m_info.end() && info->second.history) return true;
+  }
+  return false;
+}
+
 bool Generator::history_nest(const mem_root_deque<Table_ref *> &nest) {
   for (Table_ref *tr : nest) {
     if (history_conjuncts(tr->join_cond())) return true;
@@ -2305,6 +2387,7 @@ bool Generator::find_history_markers(LEX *lex) {
     if (!reader(v->find_view_security_context(m_thd)))
       return refuse("history_view_without_privilege:" + name);
     m_history_tables.insert(table);
+    m_history_views[v] = table;
   }
   const size_t in_text =
       count_history_markers(m_thd->query().str, m_thd->query().length);

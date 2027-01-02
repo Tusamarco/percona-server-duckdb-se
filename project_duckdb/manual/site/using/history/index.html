@@ -2751,7 +2751,8 @@ separate name such as <code>orders_history</code>, we create a history view:</p>
 creates, in the table's database (or the one named in the second argument,
 <code>'db.view'</code>), the view</p>
 <div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">OR</span><span class="w"> </span><span class="k">REPLACE</span><span class="w"> </span><span class="k">SQL</span><span class="w"> </span><span class="k">SECURITY</span><span class="w"> </span><span class="k">DEFINER</span><span class="w"> </span><span class="k">VIEW</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders_history</span><span class="w"> </span><span class="k">AS</span>
-<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="p">,</span><span class="w"> </span><span class="k">CAST</span><span class="p">(</span><span class="n">duckdb_archived_at</span><span class="p">()</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">DATETIME</span><span class="p">(</span><span class="mi">6</span><span class="p">))</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">archived_at</span>
+<span class="w">    </span><span class="k">FROM</span><span class="w"> </span><span class="n">shop</span><span class="p">.</span><span class="n">orders</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
 <span class="w">  </span><span class="k">WITH</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="k">OPTION</span><span class="p">;</span>
 </code></pre></div>
 <p><code>duckdb_history()</code> is a marker: DuckDB reads every row of the view's table
@@ -2797,12 +2798,29 @@ other references to <code>orders</code> in the query keep the scope of the sessi
   refused (<code>history_key_not_unique</code>), and a statement that reads a history
   view runs without semi-joins, so a subquery on the key never repeats
   outer rows.</li>
-<li><code>SELECT *</code> is expanded when the view is created: after <code>ALTER TABLE ...
+<li>
+<p><code>archived_at</code> is when the row was archived: the commit time of the
+  purge, <code>NULL</code> for a live row. It is shown in the session's <code>time_zone</code>,
+  as MySQL shows a <code>TIMESTAMP</code> (a <code>DATETIME(6)</code> column, because MySQL has
+  no cast to <code>TIMESTAMP</code>). A third argument of <code>duckdb_history_view</code> gives
+  the column another name (<code>'purged_at'</code>), or leaves it out (<code>''</code>), for a
+  table that has a column of that name. We use it like any column:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">archived_at</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span>
+<span class="w">  </span><span class="k">WHERE</span><span class="w"> </span><span class="n">archived_at</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="s1">'2026-12-01'</span><span class="p">;</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="nb">DATE</span><span class="p">(</span><span class="n">archived_at</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="k">day</span><span class="p">,</span><span class="w"> </span><span class="k">COUNT</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">orders_history</span>
+<span class="w">  </span><span class="k">WHERE</span><span class="w"> </span><span class="n">archived_at</span><span class="w"> </span><span class="k">IS</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="nb">DATE</span><span class="p">(</span><span class="n">archived_at</span><span class="p">);</span>
+</code></pre></div>
+<p>After <code>GROUP BY</code> it is shown only grouped or in an aggregate
+(<code>ungrouped_column:archived_at</code>). <code>duckdb_archived_at()</code> works only in
+the view, inside that cast (<code>history_archived_at_cast</code>); MySQL never
+runs it: a query that is not sent to DuckDB fails.
+- <code>SELECT *</code> is expanded when the view is created: after <code>ALTER TABLE ...
   ADD COLUMN</code> the view keeps its columns until we call
   <code>duckdb_history_view</code> again, which replaces it. A <code>RENAME</code> or <code>DROP</code> of
-  the table breaks the view, as for any view.</li>
-<li><code>duckdb_history_view</code> requires the <code>duckdb_guard</code> plugin active, as
-  <code>FULL</code> does, and is refused inside a transaction.</li>
+  the table breaks the view, as for any view.
+- <code>duckdb_history_view</code> requires the <code>duckdb_guard</code> plugin active, as
+  <code>FULL</code> does, and is refused inside a transaction.</p>
+</li>
 </ul>
 <div class="admonition warning">
 <p class="admonition-title">Replicas</p>

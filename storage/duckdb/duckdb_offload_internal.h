@@ -188,6 +188,9 @@ class Generator {
                       int f2, int round_to, int a_digits, std::string *out);
   bool temporal_arg(Item *item, std::string *out);
   bool local_timestamp(Item *a, std::string *out);
+  bool local_timestamp_sql(const std::string &utc, std::string *out);
+  bool archived_at(const Table_ref *view, Item *cast, std::string *out);
+  bool block_reads_history() const;
   bool cast(Item_func *fn, std::string *out);
   bool order_key(Item *item, std::string *out);
   bool enum_index(Item *item, std::string *out);
@@ -332,6 +335,9 @@ class Generator {
   // The marker conditions found (condition, marker call), before the
   // instances are decided (find_history_markers()).
   std::vector<std::pair<Item *, Item *>> m_history_found;
+  // The statement's history views and their one table (17d-3: a view's
+  // archived_at column is read from it).
+  std::map<const Table_ref *, TABLE *> m_history_views;
   bool find_history_markers(LEX *lex);
   bool history_conjuncts(Item *cond);
   bool history_nest(const mem_root_deque<Table_ref *> &nest);

@@ -65,7 +65,7 @@ back), and we say so in the error log and a status counter.
   definition is gone after the DDL. The rows are found by comparison
   (17a below).
 - History name: a history view with a marker function (17d, 17d-2 done
-  2027-01-01).
+  2027-01-01), with the archived time as a column (17d-3 done 2027-01-01).
 
 ## Low Level Design
 
@@ -76,7 +76,7 @@ Design note for Marco's review (2026-12-31). Steps:
 | 17a | Tagged row-removing DDL archives the rows it removes (done 2026-12-31) | code, MTR |
 | 17b | Durability of history copies enforced, not only checked at load (done 2026-12-31) | code, MTR |
 | 17c | Erasure procedure with DWL#8, request log redaction (done 2027-01-01) | code, docs, MTR |
-| 17d | Separate history name: investigation (note 2027-01-01; Marco chose option C). 17d-2 history views done 2027-01-01; 17d-3 `archived_at` column next | design note, code, docs, MTR |
+| 17d | Separate history name: investigation (note 2027-01-01; Marco chose option C). 17d-2 history views and 17d-3 `archived_at` column done 2027-01-01 | design note, code, docs, MTR |
 | 17e | Point-in-time reads and every row change (requirement 5) | design note, measurement |
 
 Requirement 4 (automatic retention, archived rows removed after N days)
@@ -377,6 +377,30 @@ non-deterministic) and the instance is the view's one table, found from
 refused when an equality links it to another table
 (`history_marker_ambiguous`), and every such marker must be found.
 
+17d-3 done (2027-01-01): a history view has the column `archived_at`
+(the third argument of `duckdb_history_view` names it; `''` leaves it
+out): `CAST(duckdb_archived_at() AS DATETIME(6))` in the view. The
+function has no argument (the same lesson as the marker: MySQL moves a
+column argument), and MySQL never runs it: it errors there. The
+translator finds the cast, takes the instance from the view the column
+comes from (`Item_view_ref`; the statement's one history view when MySQL
+has lost the reference) and writes `__archived_at` as MySQL shows a
+TIMESTAMP in the session time zone (a fixed offset as an interval, a
+named zone through `mysql_local_time`). NULL for live rows. A DATETIME(6)
+value, not TIMESTAMP: MySQL's CAST has no TIMESTAMP type (measured), and
+DATETIME in the session zone shows the same text. Refused:
+the function outside that cast or with other decimals
+(`history_archived_at_cast`), a column the translator cannot tie to one
+view (`history_archived_at_view`), and the column after GROUP BY outside
+an aggregate or a grouped expression (`ungrouped_column:archived_at`).
+
+Regression from the key-not-unique fix, fixed in 17d-3: in a block that
+reads archived rows, a grouped expression shown in the select list
+(`SELECT c DIV 10 ... GROUP BY c DIV 10`) reached the dependency check
+and was refused `history_key_not_unique`. Now a select-list expression
+equal to a GROUP BY key is written `any_value(<expression>)` (the group
+has one value of it by definition).
+
 ### 17e
 
 Design note when we reach it.
@@ -385,7 +409,8 @@ Design note when we reach it.
 
 - MTR `history_ddl_archive`, `history_ddl_archive_rpl` (17a),
   `history_durability` (17b), `history_erasure_rpl` (17c), `history_view`,
-  `history_view_rpl` (17d-2).
+  `history_view_rpl` (17d-2), `history_duplicate_key` (bug fix),
+  `history_view` section 6 (17d-3).
 
 - MTR: tagged DROP PARTITION archives the rows; FULL scope shows them.
 - Erasure procedure: the rows are gone from the copy, no marked rows kept,
@@ -393,4 +418,4 @@ Design note when we reach it.
 
 ## Open points
 
-- 17d-3: the `archived_at` column of a history view.
+- 17e: point-in-time reads.

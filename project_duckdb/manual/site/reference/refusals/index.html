@@ -2871,6 +2871,16 @@ translator does not handle; they are rare, and a report of the query helps.</p>
 <td>Create the view with <code>duckdb_history_view</code> (one table); join it with other tables in the query.</td>
 </tr>
 <tr>
+<td><code>history_archived_at_cast</code></td>
+<td><code>duckdb_archived_at()</code> outside <code>CAST(... AS DATETIME(6))</code>, or cast with other decimals (the view's column written by hand).</td>
+<td>Read the view's <code>archived_at</code> column; create the view with <code>duckdb_history_view</code>.</td>
+</tr>
+<tr>
+<td><code>history_archived_at_view</code></td>
+<td>An <code>archived_at</code> column the translator cannot tie to one history view (MySQL lost the view reference and the statement reads more than one history view).</td>
+<td>Read <code>archived_at</code> from one history view in the statement, and report the query: MySQL normally keeps the reference.</td>
+</tr>
+<tr>
 <td><code>history_marker_not_history:&lt;db&gt;.&lt;table&gt;</code></td>
 <td><code>duckdb_history()</code> names a table without a history copy.</td>
 <td>Use it only on tables with <code>retain_history</code>.</td>
@@ -3299,7 +3309,7 @@ answers the query.</p>
 </tr>
 <tr>
 <td><code>ungrouped_column:&lt;column&gt;</code></td>
-<td>A column shown or sorted without an aggregate and not in GROUP BY (or beside aggregates in a query without GROUP BY), without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows the value of a row its plan chooses), under <a href="../variables/#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a> <code>= REFUSE</code> (the default); with <code>ANY_VALUE</code>, a <code>_ci</code> or PAD SPACE string of a derived table (<code>(no key to choose the row)</code>).</td>
+<td>A column shown or sorted without an aggregate and not in GROUP BY (or beside aggregates in a query without GROUP BY), without <code>ONLY_FULL_GROUP_BY</code> (MySQL shows the value of a row its plan chooses), under <a href="../variables/#duckdb_offload_ungrouped_columns"><code>duckdb_offload_ungrouped_columns</code></a> <code>= REFUSE</code> (the default); with <code>ANY_VALUE</code>, a <code>_ci</code> or PAD SPACE string of a derived table (<code>(no key to choose the row)</code>). <code>ungrouped_column:archived_at</code>: a history view's <code>archived_at</code> after <code>GROUP BY</code>, neither grouped nor in an aggregate.</td>
 </tr>
 <tr>
 <td><code>history_key_not_unique:&lt;column&gt;</code></td>

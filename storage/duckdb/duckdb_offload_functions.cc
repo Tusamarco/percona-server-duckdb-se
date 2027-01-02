@@ -652,17 +652,22 @@ bool session_fixed_offset(THD *thd, long *seconds) {
 // MySQL's own conversion run in DuckDB, mysql_local_time() (DWL#9 item 4,
 // 2026-12-10): its zone tables, not DuckDB's ICU data, which could differ.
 bool Generator::local_timestamp(Item *a, std::string *out) {
-  long offset = 0;
   std::string e;
+  if (expr(a, &e)) return true;
+  return local_timestamp_sql(e, out);
+}
+
+// The same for a UTC instant given as DuckDB SQL (a history view's
+// archived_at column, DWL#17 17d-3).
+bool Generator::local_timestamp_sql(const std::string &e, std::string *out) {
+  long offset = 0;
   if (!session_fixed_offset(m_thd, &offset)) {
     const Time_zone *tz = m_thd->time_zone();
     if (tz == nullptr) return refuse("timestamp_function_time_zone");
-    if (expr(a, &e)) return true;
     *out = "mysql_local_time(" + e + ", " +
            std::to_string(time_zone_id(tz)) + ")";
     return false;
   }
-  if (expr(a, &e)) return true;
   *out = offset == 0 ? e
                      : "(" + e + " + INTERVAL (" + std::to_string(offset) +
                            ") SECOND)";

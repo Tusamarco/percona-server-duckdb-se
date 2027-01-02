@@ -220,7 +220,8 @@ creates, in the table's database (or the one named in the second argument,
 
 ```sql
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW shop.orders_history AS
-  SELECT * FROM shop.orders WHERE duckdb_history() = 1
+  SELECT *, CAST(duckdb_archived_at() AS DATETIME(6)) AS archived_at
+    FROM shop.orders WHERE duckdb_history() = 1
   WITH CHECK OPTION;
 ```
 
@@ -270,6 +271,24 @@ Rules:
   refused (`history_key_not_unique`), and a statement that reads a history
   view runs without semi-joins, so a subquery on the key never repeats
   outer rows.
+- `archived_at` is when the row was archived: the commit time of the
+  purge, `NULL` for a live row. It is shown in the session's `time_zone`,
+  as MySQL shows a `TIMESTAMP` (a `DATETIME(6)` column, because MySQL has
+  no cast to `TIMESTAMP`). A third argument of `duckdb_history_view` gives
+  the column another name (`'purged_at'`), or leaves it out (`''`), for a
+  table that has a column of that name. We use it like any column:
+
+    ```sql
+    SELECT id, archived_at FROM orders_history
+      WHERE archived_at >= '2026-12-01';
+    SELECT DATE(archived_at) AS day, COUNT(*) FROM orders_history
+      WHERE archived_at IS NOT NULL GROUP BY DATE(archived_at);
+    ```
+
+    After `GROUP BY` it is shown only grouped or in an aggregate
+    (`ungrouped_column:archived_at`). `duckdb_archived_at()` works only in
+    the view, inside that cast (`history_archived_at_cast`); MySQL never
+    runs it: a query that is not sent to DuckDB fails.
 - `SELECT *` is expanded when the view is created: after `ALTER TABLE ...
   ADD COLUMN` the view keeps its columns until we call
   `duckdb_history_view` again, which replaces it. A `RENAME` or `DROP` of

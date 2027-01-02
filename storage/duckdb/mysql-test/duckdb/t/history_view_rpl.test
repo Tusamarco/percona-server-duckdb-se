@@ -46,7 +46,7 @@ SET SESSION sql_log_bin = 1;
 --echo # the replica: the replicated view reads its own history copy
 SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = 'test'
   ORDER BY TABLE_NAME;
-SELECT * FROM h_history ORDER BY id;
+SELECT id, note, archived_at IS NOT NULL AS archived FROM h_history ORDER BY id;
 SELECT * FROM h ORDER BY id;
 SELECT hh.id, l.id IS NOT NULL AS live FROM h_history hh
   LEFT JOIN h l ON l.id = hh.id ORDER BY hh.id;
@@ -58,7 +58,7 @@ DELETE FROM h WHERE id = 2;
 SET gtid_next = 'AUTOMATIC';
 --source include/rpl/sync_to_replica.inc
 --source ../include/wait_applier.inc
-SELECT * FROM h_history ORDER BY id;
+SELECT id, note, archived_at IS NOT NULL AS archived FROM h_history ORDER BY id;
 SELECT * FROM h ORDER BY id;
 
 --echo # cleanup
