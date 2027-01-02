@@ -1947,6 +1947,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_history_view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_archived_at" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_archived_at
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#history-maintenance-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2051,6 +2084,17 @@
     <span class="md-ellipsis">
       
         duckdb_history_undo_purge
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#duckdb_history_redact" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_redact
       
     </span>
   </a>
@@ -2214,6 +2258,8 @@
       
         
       
+        
+      
     
     
     
@@ -2302,6 +2348,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2631,6 +2705,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#duckdb_history_view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#duckdb_archived_at" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_archived_at
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#history-maintenance-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2742,6 +2849,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#duckdb_history_redact" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        duckdb_history_redact
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#duckdb_history_restore" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2800,7 +2918,7 @@
 
 
 <h1 id="functions">Functions<a class="headerlink" href="#functions" title="Permanent link">&para;</a></h1>
-<p>The plugin registers fourteen loadable functions when it is loaded, and removes
+<p>The plugin registers seventeen loadable functions when it is loaded, and removes
 them when it is unloaded. There is no <code>CREATE FUNCTION</code> to run. This page
 gives the syntax, arguments, result, privileges and errors of each.</p>
 <table>
@@ -2848,6 +2966,21 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <td>Insert the live rows of Parquet, CSV or JSON files into InnoDB tables.</td>
 </tr>
 <tr>
+<td><a href="#duckdb_history_view"><code>duckdb_history_view</code></a></td>
+<td>string</td>
+<td>Create a history view: a second name for the full history of a table.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history"><code>duckdb_history</code></a></td>
+<td>integer</td>
+<td>The marker of a history view; never evaluated by MySQL.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_archived_at"><code>duckdb_archived_at</code></a></td>
+<td>string</td>
+<td>The <code>archived_at</code> column of a history view; never evaluated by MySQL.</td>
+</tr>
+<tr>
 <td><a href="#duckdb_history_count"><code>duckdb_history_count</code></a></td>
 <td>integer</td>
 <td>Count the rows a history DELETE or UPDATE would change.</td>
@@ -2871,6 +3004,11 @@ gives the syntax, arguments, result, privileges and errors of each.</p>
 <td><a href="#duckdb_history_undo_purge"><code>duckdb_history_undo_purge</code></a></td>
 <td>string</td>
 <td>Make a history request final now.</td>
+</tr>
+<tr>
+<td><a href="#duckdb_history_redact"><code>duckdb_history_redact</code></a></td>
+<td>string</td>
+<td>Remove a finished request's statement from the request log (erasure).</td>
 </tr>
 <tr>
 <td><a href="#duckdb_history_restore"><code>duckdb_history_restore</code></a></td>
@@ -3258,6 +3396,62 @@ the error gives the call that resumes. <code>KILL</code> is acted on between chu
   would not be written to the binary log, and its DuckDB copy follows the
   binary log ...</code>.</li>
 </ul>
+<h2 id="duckdb_history_view">duckdb_history_view<a class="headerlink" href="#duckdb_history_view" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_history_view</span><span class="p">(</span><span class="k">table</span><span class="p">,</span><span class="w"> </span><span class="k">view</span><span class="w"> </span><span class="p">[,</span><span class="w"> </span><span class="k">column</span><span class="p">])</span>
+</code></pre></div>
+<p>Creates a history view of <code>table</code> (<code>'db.t'</code> or <code>'t'</code> in the current
+database), named <code>view</code> (<code>'db.v'</code> or <code>'v'</code> in the table's database):</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">OR</span><span class="w"> </span><span class="k">REPLACE</span><span class="w"> </span><span class="k">SQL</span><span class="w"> </span><span class="k">SECURITY</span><span class="w"> </span><span class="k">DEFINER</span><span class="w"> </span><span class="k">VIEW</span><span class="w"> </span><span class="n">db</span><span class="p">.</span><span class="n">v</span><span class="w"> </span><span class="k">AS</span>
+<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="p">,</span><span class="w"> </span><span class="k">CAST</span><span class="p">(</span><span class="n">duckdb_archived_at</span><span class="p">()</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">DATETIME</span><span class="p">(</span><span class="mi">6</span><span class="p">))</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">archived_at</span>
+<span class="w">    </span><span class="k">FROM</span><span class="w"> </span><span class="n">db</span><span class="p">.</span><span class="n">t</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">duckdb_history</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="k">CHECK</span><span class="w"> </span><span class="k">OPTION</span>
+</code></pre></div>
+<p><code>column</code> names the archived time column (default <code>archived_at</code>); <code>''</code>
+creates the view without it.</p>
+<p>Reading the view
+returns the live and the archived rows of <code>t</code>, under LIVE scope and next to
+the table itself in one query. How it works and its rules: <a href="../../using/history/#history-views">History
+views</a>.</p>
+<ul>
+<li><strong>Result</strong>: <code>view db.v: the full history of db.t, archived time in
+  column archived_at (definer user@host)</code> (without the column part for
+  <code>''</code>).
+  Calling it again replaces the view (after <code>ALTER TABLE ... ADD COLUMN</code>,
+  to add the new columns).</li>
+<li><strong>Privileges</strong>: <code>DUCKDB_HISTORY_READER</code>, because the caller becomes the
+  view's definer, and what <code>CREATE VIEW</code> needs (<code>CREATE VIEW</code>, <code>SELECT</code> on
+  the table, <code>DROP</code> to replace a view). With <code>sql_log_bin = 0</code> in the
+  session the view is not written to the binary log.</li>
+<li><strong>Errors</strong>: <code>the DUCKDB_HISTORY_READER privilege is required (the caller
+  becomes the view's definer, whose privilege the view needs)</code>; <code>&lt;db.t&gt;
+  has no DuckDB copy</code>; <code>&lt;db.t&gt; does not keep history (retain_history)</code>; <code>a
+  history view requires the duckdb_guard plugin, which is not active</code>;
+  <code>not accepted inside a transaction</code>; the server's <code>CREATE VIEW</code> errors
+  (<code>Duplicate column name</code> when the table has a column of the archived
+  time column's name: we pass another name, or <code>''</code>).</li>
+</ul>
+<h2 id="duckdb_history">duckdb_history<a class="headerlink" href="#duckdb_history" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_history</span><span class="p">()</span><span class="w">          </span><span class="c1">-- in a history view</span>
+<span class="n">duckdb_history</span><span class="p">(</span><span class="k">column</span><span class="p">)</span><span class="w">    </span><span class="c1">-- in a query: a column of the history table</span>
+</code></pre></div>
+<p>The marker of a history view, written as a condition <code>duckdb_history() =
+1</code>. The offload translator reads the view's table reference without the
+archived filter and drops the condition; the guard sends the query to
+DuckDB. Written in a query, its column names the table reference (refused
+when an equality links the column to another table). MySQL never evaluates it for a valid
+query: when it does (the query was not sent to DuckDB), it fails with
+<code>a history view (or duckdb_history()) can be read only in DuckDB, with a
+SELECT ...</code>, so the query never returns live rows in place of the history.
+Where it is accepted, and the refusals: <a href="../../using/history/#history-views">History
+views</a>.</p>
+<h2 id="duckdb_archived_at">duckdb_archived_at<a class="headerlink" href="#duckdb_archived_at" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="k">CAST</span><span class="p">(</span><span class="n">duckdb_archived_at</span><span class="p">()</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">DATETIME</span><span class="p">(</span><span class="mi">6</span><span class="p">))</span><span class="w">   </span><span class="c1">-- in a history view</span>
+</code></pre></div>
+<p>The archived time column of a history view. The offload translator
+writes the view's table's <code>__archived_at</code> in the session's <code>time_zone</code>
+(<code>NULL</code> for a live row). Anywhere else, or cast otherwise, the query is
+refused (<code>history_archived_at_cast</code>). MySQL never evaluates it for a valid
+query: when it does, it fails with <code>a history view's archived_at column
+can be read only in DuckDB, with a SELECT on the view ...</code>.</p>
 <h2 id="history-maintenance-functions">History maintenance functions<a class="headerlink" href="#history-maintenance-functions" title="Permanent link">&para;</a></h2>
 <p>Archived rows of a history table exist only in the DuckDB copy: no DML
 reaches them. These functions delete or update them with MySQL's semantics.
@@ -3319,7 +3513,7 @@ applier's lock in one DuckDB transaction with its record in
 <td><code>DUCKDB_HISTORY_ADMIN</code> and <code>UPDATE</code> on the table</td>
 </tr>
 <tr>
-<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code></td>
+<td><code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code>, <code>duckdb_history_redact</code></td>
 <td><code>DUCKDB_HISTORY_ADMIN</code></td>
 </tr>
 <tr>
@@ -3450,6 +3644,53 @@ hour.</p>
   before-image rows dropped</code> or <code>... &lt;n&gt; undo rows dropped</code> (RESTORE, IMPORT).</li>
 <li><strong>Errors</strong>: as for <code>duckdb_history_undo</code>, except the window check.</li>
 </ul>
+<h3 id="duckdb_history_redact">duckdb_history_redact<a class="headerlink" href="#duckdb_history_redact" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="n">duckdb_history_redact</span><span class="p">(</span><span class="n">request_id</span><span class="p">)</span>
+<span class="n">duckdb_history_redact</span><span class="p">(</span><span class="n">request_id</span><span class="p">,</span><span class="w"> </span><span class="k">TRUE</span><span class="p">)</span><span class="w">   </span><span class="c1">-- replicated</span>
+</code></pre></div>
+<p>Removes a request's statement from the request log. The log keeps the
+statement of every request, with the values an UPDATE wrote and the
+literals of its WHERE, so after an erasure it can still hold the subject's
+data (<a href="../../operations/erasure/">Erasure requests</a>). The redaction
+replaces <code>STATEMENT</code> (and the DuckDB translation the log keeps) with
+<code>(redacted)</code>; the id, kind, table, rows, state, undo mode, who and when
+stay, as the audit trail. The redaction is recorded as a request of kind
+<code>REDACT</code>, whose statement names only the request id.</p>
+<ul>
+<li><code>request_id</code>: the request's id on this server (<code>ID</code> in
+  <a href="../information-schema/#duckdb_history_requests"><code>DUCKDB_HISTORY_REQUESTS</code></a>).</li>
+<li>Second argument <code>TRUE</code>: the request must be a replicated one. Run on the
+  source, the redaction is written to <code>__duckdb.history_requests</code>, which
+  also loses the request's statement and values, and every server's binlog
+  applier redacts its own record of the request (matched by
+  <code>REQUEST_KEY</code>), in binary log order. The function waits for this server's
+  applier, as a replicated request does. Same requirements as replicated
+  requests: the binary log, <code>sql_log_bin = 1</code>, a server that is not
+  read-only.</li>
+<li>Without it, only this server's log changes. A local request is redacted
+  on each server where it ran.</li>
+<li>A request that can still be undone (state <code>done</code> with an undo window) is
+  refused: make it final first with
+  <a href="#duckdb_history_undo_purge"><code>duckdb_history_undo_purge</code></a>, on every
+  server for a replicated request (undo is per server). A server where it
+  is still undoable records the replicated redaction as <code>failed: ...</code> and
+  goes on; redact it there locally once it is final.</li>
+<li><strong>Result</strong>: <code>request &lt;id&gt; redacted: ...; request &lt;n&gt; records the
+  redaction</code>; <code>... was already redacted ...</code> when there is nothing left.
+  Redacting locally a replicated request adds that the other servers and
+  <code>__duckdb.history_requests</code> still keep it.</li>
+<li><strong>Errors</strong>: no such request on this server; a request that can still be
+  undone; a <code>REDACT</code> record; <code>TRUE</code> with a local request; the common errors
+  above.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_undo_purge</span><span class="p">(</span><span class="mi">12</span><span class="p">);</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="n">duckdb_history_redact</span><span class="p">(</span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="k">TRUE</span><span class="p">);</span>
+<span class="c1">-- request 12 redacted (replicated): its statement is no longer kept here,</span>
+<span class="c1">-- on the other servers or in __duckdb.history_requests; request 15 records</span>
+<span class="c1">-- the redaction</span>
+</code></pre></div>
+<p>The binary logs and backups taken before keep the statement until they
+expire: see <a href="../../operations/erasure/#outside-the-lake">Erasure requests</a>.</p>
 <h3 id="duckdb_history_restore">duckdb_history_restore<a class="headerlink" href="#duckdb_history_restore" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="n">duckdb_history_restore</span><span class="p">(</span><span class="s1">'db.table'</span><span class="p">,</span><span class="w"> </span><span class="s1">'file'</span><span class="w"> </span><span class="p">[,</span><span class="w"> </span><span class="s1">'options'</span><span class="p">])</span>
 </code></pre></div>

@@ -1941,6 +1941,8 @@
       
         
       
+        
+      
     
     
     
@@ -2029,6 +2031,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2460,9 +2490,11 @@ four plugins:</p>
 </tbody>
 </table>
 <p>The <code>duckdb</code> plugin also registers loadable functions while it is loaded:
-<code>duckdb_history_delete</code>, <code>duckdb_history_update</code>, <code>duckdb_history_count</code>,
-<code>duckdb_history_undo</code>, <code>duckdb_history_undo_purge</code> and <code>duckdb_check_copy</code>
-(see <a href="../reference/functions/">Functions</a>). <a href="plugin/">Plugin structure</a>
+history maintenance (<code>duckdb_history_delete</code>, <code>_update</code>, <code>_count</code>,
+<code>_undo</code>, <code>_undo_purge</code>, <code>_redact</code>, <code>_restore</code>, <code>_import</code>), copy checks and
+maintenance (<code>duckdb_check_copy</code>, <code>duckdb_rewrite_copy</code>,
+<code>duckdb_compact_lake</code>), backup (<code>duckdb_backup_begin</code>, <code>_end</code>) and files
+(<code>duckdb_export</code>, <code>duckdb_import</code>); see <a href="../reference/functions/">Functions</a>. <a href="plugin/">Plugin structure</a>
 gives the details.</p>
 <h2 id="components">Components<a class="headerlink" href="#components" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart TB

@@ -2354,6 +2354,8 @@
       
         
       
+        
+      
     
     
     
@@ -2442,6 +2444,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -3465,7 +3495,7 @@ notes); <strong>Not supported</strong> (the query runs on InnoDB); <strong>Not a
 <tr>
 <td>Partitioned tables</td>
 <td>Supported</td>
-<td>DROP PARTITION as a way to archive rows is not supported (purge the rows first).</td>
+<td><code>DROP</code> / <code>TRUNCATE PARTITION</code> in a transaction tagged <code>duckdb_avoid_purge</code> archive the rows on history tables (<a href="../history/#archiving-partitions">Archiving partitions</a>); <code>EXCHANGE PARTITION</code> is refused by the server.</td>
 </tr>
 <tr>
 <td>Read your own writes</td>

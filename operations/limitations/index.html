@@ -1938,6 +1938,8 @@
       
         
       
+        
+      
     
     
     
@@ -2029,6 +2031,34 @@
     
   
     Import and export
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../erasure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Erasure requests
   
 
     
@@ -2542,11 +2572,11 @@ operation.</p>
 </ul>
 <h2 id="history-tables">History tables<a class="headerlink" href="#history-tables" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>DROP PARTITION</code> and <code>TRUNCATE PARTITION</code> on a history table do not
-  archive: the copy is refreshed and the partition's rows are gone. Purge
-  the partition first (<code>DELETE ... PARTITION (p)</code> in a tagged transaction),
-  then drop it (see <a href="../../using/history/#purge">History, purge and scope</a>
-  and the <a href="../../tutorial/">Tutorial</a>).</li>
+<li><code>TRUNCATE</code>, <code>DROP PARTITION</code> and <code>TRUNCATE PARTITION</code> archive the
+  rows they remove only in a transaction tagged <code>duckdb_avoid_purge</code>
+  (<a href="../../using/history/#archiving-partitions">Archiving partitions</a>);
+  untagged, the rows are gone from the copy too. <code>EXCHANGE PARTITION</code> is
+  refused by the server for tables with a secondary engine.</li>
 <li>Archived rows can be deleted and updated (<code>duckdb_history_delete</code>,
   <code>duckdb_history_update</code>) with constant values only, locally or on every
   server; undo is per server (see
