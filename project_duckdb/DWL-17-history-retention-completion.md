@@ -1,6 +1,6 @@
 # DWL#17: History retention completion
 
-Affects: Percona Server 9.7 — Status: in progress, design note 2026-12-31 (branch `duckdb-beta-dwl17`) — Target: GA
+Affects: Percona Server 9.7 — Status: 17a-17d done, 17e parked 2027-01-02 (DWL#26 item 7); full suite passed 2027-01-02 (121 tests, 126 runs; unit tests 56), merge into `duckdb-beta` left (branch `duckdb-beta-dwl17`) — Target: GA
 
 Copyright (c) 2026-present, Marco Tusa.
 
@@ -77,7 +77,7 @@ Design note for Marco's review (2026-12-31). Steps:
 | 17b | Durability of history copies enforced, not only checked at load (done 2026-12-31) | code, MTR |
 | 17c | Erasure procedure with DWL#8, request log redaction (done 2027-01-01) | code, docs, MTR |
 | 17d | Separate history name: investigation (note 2027-01-01; Marco chose option C). 17d-2 history views and 17d-3 `archived_at` column done 2027-01-01 | design note, code, docs, MTR |
-| 17e | Point-in-time reads and every row change (requirement 5) | design note, measurement |
+| 17e | Point-in-time reads and every row change (requirement 5) | measured and designed, **parked** 2027-01-02 (DWL#26 item 7) |
 
 Requirement 4 (automatic retention, archived rows removed after N days)
 is out of GA: it deletes history automatically, against the rule above.
@@ -401,9 +401,244 @@ and was refused `history_key_not_unique`. Now a select-list expression
 equal to a GROUP BY key is written `any_value(<expression>)` (the group
 has one value of it by definition).
 
-### 17e
+### 17e (parked)
 
-Design note when we reach it.
+**Parked, not planned (Marco, 2027-01-02).** In a well-designed schema the
+history is already there: a value that matters is stored when it is
+inserted, and linked to the rest by a join (the price on the order line, a
+tariff table with validity dates, a status table). That history is
+explicit, uses business dates instead of commit times, and works in
+InnoDB. What a schema cannot give, the rows after they are purged from
+InnoDB, is what the history copy does already. The item, with the signal
+that would reopen it, is DWL#26 item 7. The design note below stays as the
+record; nothing of it is built, and its decisions were not taken.
+
+Design note (2027-01-02, no code). Direction chosen by Marco before the
+item was parked: the versions stay **in the table** of the copy, not in a
+side table.
+
+**What it gives.** For a history copy that asks for it:
+
+- `AS OF`: a query reads the tables as they were at a past time;
+- row history: every committed version of a row, with when it began, when
+  it ended and why (update, delete, purge).
+
+Undo SQL (requirement 5 names it as a DBTrail feature) is not in 17e: with
+the row history the old values can be read, and writing them back is the
+user's own statement.
+
+#### Measurements
+
+`perf/results-2027-01-02-dwl17-17e-versions.txt`. 2M rows, 2M updates in
+400 batches, DuckDB v2.0.1:
+
+| | Today | Versions in the table | Side table |
+|---|---|---|---|
+| CPU, whole run | 98 s | 156 s (1.6x) | 429-449 s (4.5x) |
+| File before / after compaction | 411 / 194 MB | 411 / 398 MB | 557 / 389-422 MB |
+
+Reads on 2M live rows and 2M closed versions, 4 threads, median of 41:
+
+| Copy | LIVE `SUM` | AS OF `SUM` |
+|---|---|---|
+| No versions | 2.5 ms | n/a |
+| Versions mixed with live rows | 8.3 ms | 14.1 ms |
+| Rewritten, closed versions last, by end time | 3.2 ms | 7.6 ms |
+| The same after 10% more updates | 4.9 ms | 11.2 ms |
+
+- Space grows with the updates, not with the table: one full row per
+  update, about twice the file when every row was updated once.
+- Not measured: a hot row. Today a batch keeps only the last image of a
+  key; with versions, 1000 transactions on one row write 1000 rows.
+
+#### Storage: one end time, not two
+
+The measurement used a new column `__valid_to`. We propose to use
+`__archived_at` as the end time of every closed row instead:
+
+| Column | Live row | Closed row |
+|---|---|---|
+| `__valid_from` (new) | commit time of the insert or update that wrote it; NULL = already there when versions began | the same |
+| `__archived_at` (exists) | NULL | commit time of what ended it |
+| `__ended_by` (new) | not read | `1` purge, `2` update, `3` delete |
+
+Why: about 30 places in the code say "live" as `__archived_at IS NULL`
+(LIVE scope, applier, load, resync, import, rewrite). They stay right
+without a change. With `__valid_to`, one place forgotten would return old
+versions as live rows, silently. Here a forgotten place can only show a
+version among the archived rows; those places are fewer and listed below.
+`duckdb_rewrite_copy` already writes the closed rows last, ordered by
+`__archived_at`: the fastest layout of the table above, without a change
+(a `cluster_by` copy orders them by that column).
+
+Cost of this layout: closing a row updates two columns instead of one.
+1M rows, 500,000 updates: 8.1 s of apply time against 6.0 s with
+`__valid_to`, and 4.0 s today (two rounds, within 5%). To avoid it, a row
+can be inserted with `__ended_by = 2` already set (it has no meaning while
+`__archived_at` is NULL), so an update closes it with one column, as an
+archive mark does today. To measure in 17e-1.
+
+Places that mean "archived" and must now say which closed rows they want:
+the FULL filter and history views, history requests (count, delete,
+update, undo), `duckdb_export` / `duckdb_history_import` /
+`duckdb_history_restore` (a manifest field and two columns more), the
+archived-row counters, the resync report.
+
+#### Turning it on
+
+Per table, off by default, only with `retain_history`:
+
+```sql
+SECONDARY_ENGINE_ATTRIBUTE '{"retain_history": true, "retain_versions": true}'
+```
+
+Off, nothing changes: no new columns, no cost. The registry keeps
+`versions_from`, the commit time where the versions of this copy begin.
+Nothing earlier can be rebuilt: an `AS OF` before it is an error. Turning
+it off stops new versions and keeps the closed ones; turning it on again
+records a gap (below).
+
+#### Applier
+
+- Inside one transaction the changes of a key collapse, as today: the
+  states in between were never committed. Across the transactions of a
+  batch they no longer do (`TableChanges::merge`): each removal closes the
+  row and keeps it.
+- UPDATE: the row is closed (`2`), the new image appended. Plain DELETE:
+  closed (`3`) instead of removed. Tagged purge: closed (`1`), as today.
+  An UPDATE that changes the key closes the old key and starts the new.
+- A transaction applied in pieces must not keep its own intermediate rows:
+  a row whose `__valid_from` is the current transaction's time is deleted,
+  not closed.
+
+**Time.** We use the original commit time, as `__archived_at` does: source
+and replicas give the same answer, and `mysqlbinlog` keeps it in a
+point-in-time recovery. Two things need care:
+
+- It can go back (a clock step, a failover to a server with another
+  clock) or be equal for two transactions. Versions need a strict order,
+  so the applier uses `max(commit time, last time used + 1 microsecond)`
+  for copies with versions, and stores the last time used with the applied
+  position. After a step back the recorded times run ahead of the clock
+  until it catches up; the order is always right. A warning and a status
+  counter say so.
+- A source that does not write the time (before MySQL 8.0.1) gives the
+  time the applier read the event: not reproducible. Loading such a stream
+  into a copy with versions is refused.
+
+#### Gaps
+
+The rule of this worklog is exactness. When the copy misses changes, the
+versions in between are unknown and we must not answer as if nothing
+happened. `lake.__mysql.version_gaps` records `(table, from, to)`, and an
+`AS OF` inside a gap is refused. A gap is recorded by a resync or reattach
+that had to replace rows, by binary logs skipped or purged before they
+were applied, and by versions turned off and on.
+
+#### DDL
+
+A refresh reads InnoDB as it is now, so row changes between the DDL and
+the load would be lost as versions. 17a already reads that part of the
+binary log for purges, and replays it per key when a statement removed
+rows (`DdlReplay`). With versions that replay runs for every refresh and
+keeps every image, and the rebuilt live rows take their `__valid_from`
+from the old copy, or from the replay when they changed in the window.
+This is the largest piece of work in 17e. If the window cannot be read, a
+gap is recorded.
+
+- `AS OF` always shows today's columns: a dropped column is gone from old
+  versions too, and an added one is NULL in them. A live row not changed
+  since shows the value the DDL gave it, also before the DDL.
+- Untagged `TRUNCATE` / `DROP PARTITION` close the rows as deleted (`3`).
+- A changed primary key is refused, as for history copies today.
+
+#### AS OF
+
+A session variable, as `duckdb_history_scope` (MySQL's parser has no `AS
+OF`, and we do not change it):
+
+```sql
+SET SESSION duckdb_as_of = '2027-01-01 18:00:00';   -- '' = now (default)
+SELECT /*+ SET_VAR(duckdb_as_of = '2027-01-01 18:00:00') */ ...;  -- Percona Server
+```
+
+- The time is read in the session `time_zone`, or with its own offset
+  (`'...+00:00'`). A local time that a DST change makes ambiguous is
+  refused: we ask for the offset.
+- Filter: `(__valid_from IS NULL OR __valid_from <= t) AND (__archived_at
+  IS NULL OR __archived_at > t)`.
+- With `LIVE`: the rows InnoDB had at `t`; the key is unique. With `FULL`:
+  those, plus the rows purged up to `t`; the key may repeat, as in FULL
+  today.
+- **Every** table of the query must keep versions, or the query is refused
+  and names the table: past orders joined with today's prices would be a
+  silently wrong answer. History views are refused too.
+- Never on InnoDB: the guard forces DuckDB or stops the statement, writes
+  included, as under FULL.
+- Refused: `t` before `versions_from`, in a gap, or in the future. If `t`
+  is later than the last applied change, the query waits for the applier,
+  as `duckdb_offload_wait_applied` does. **To verify:** the server takes
+  the commit time before the event is in the binary log, so for a `t` of a
+  moment ago "applied to the end of the log" may miss a transaction just
+  being written.
+- Privilege: `DUCKDB_HISTORY_READER`, also with `LIVE`: it shows values
+  that were since changed or deleted.
+
+#### Row history
+
+`duckdb_versions_view('shop.orders', 'orders_versions')`, built on the
+history views of 17d: every version, with `valid_from`, `valid_to` and
+`ended_by` (`'update'`, `'delete'`, `'purge'`, NULL for the live row).
+
+```sql
+SELECT status, valid_from, valid_to, ended_by
+  FROM orders_versions WHERE id = 4242 ORDER BY valid_from;
+```
+
+FULL scope and the existing history views keep their meaning (live and
+purged rows) and **do not** show versions: otherwise turning versions on
+would change the sums of every FULL report.
+
+#### Erasure and space
+
+This changes a promise we make today: a plain `DELETE` removes the row
+from DuckDB too. With versions it stays, closed, and every value an
+`UPDATE` replaced stays as well.
+
+- `duckdb_history_delete` and `_count` match versions too, with a way to
+  select them only. The erasure page gets a step for copies with versions,
+  and `history_erasure_rpl` a case that checks the files byte by byte.
+- `duckdb_history_update` keeps changing purged rows only.
+- Space: `duckdb_versions_purge('db.table', '<time>')`, run by hand,
+  removes the versions (`2`, `3`) that ended before a time and moves
+  `versions_from` there. Purged rows are never touched. Nothing is removed
+  automatically (requirement 4 stays out).
+
+#### Steps
+
+| Step | What |
+|---|---|
+| 17e-1 | Attribute, columns, registry, applier, time order; FULL, views, requests and resync separate purged rows from versions; apply cost measured again, hot row included |
+| 17e-2 | DDL refresh and gaps |
+| 17e-3 | `duckdb_as_of`: translator, guard, waiting, refusals |
+| 17e-4 | `duckdb_versions_view`, `duckdb_versions_purge`, erasure |
+| 17e-5 | Export, import, restore with versions; manual and tutorial |
+
+Until 17e-2 is done, a DDL on a copy with versions records a gap.
+Tests: besides the usual MTR, a comparison that saves the InnoDB table at
+several times under load and checks that `AS OF` returns exactly those
+rows, also after DDL, a crash and a replica.
+
+#### Decisions left open (to take if the item is reopened)
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | End time in `__archived_at` + `__ended_by`, or a new `__valid_to` | `__archived_at`: LIVE stays safe by construction |
+| 2 | Plain `DELETE` with versions on: keep the row as a closed version, or remove it and its versions | Keep: without it `AS OF` is wrong before the delete. Erasure is its own procedure |
+| 3 | FULL scope shows versions | No, only the versions view |
+| 4 | `AS OF` with a table that has no versions | Refuse |
+| 5 | Commit time made strictly increasing, with a warning when the clock went back | Yes |
+| 6 | Release | After the GA items that protect data, since it is new function: 17e-1 to 17e-5 in a worklog of their own, and DWL-17 closes with this note |
 
 ## Test Plan
 
@@ -418,4 +653,4 @@ Design note when we reach it.
 
 ## Open points
 
-- 17e: point-in-time reads.
+- None (17e is parked; its open decisions are at the end of its design note).

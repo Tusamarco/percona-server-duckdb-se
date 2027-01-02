@@ -1,0 +1,122 @@
+select list(id order by dt nulls first) from t 
+   -> [([3, 1, 4, 2],)]
+select list(id) from t where dt < '1900-01-01' 
+   -> [([1, 4],)]
+select list(id) from t where dt = '-infinity' 
+   -> [([1],)]
+select min(dt)::varchar, max(dt)::varchar, count(dt), count(distinct dt) from t 
+   -> [('-infinity', '2026-01-15 10:00:00', 3, 3)]
+select list(x::varchar) from (select dt x from t group by 1 order by 1) 
+   -> [(['-infinity', '0001-01-01 (BC) 00:00:00', '2026-01-15 10:00:00', None],)]
+select year(dt), month(dt), hour(dt), dayofweek(dt), last_day(dt) from t where id=1 
+   -> [(None, None, None, None, None)]
+select (dt::date)::varchar from t where id=1 
+   -> [('-infinity',)]
+select (dt + interval 1 day)::varchar from t where id=1 
+   -> [('-infinity',)]
+select date_diff('day',dt,timestamp '2026-01-01') from t where id=1 
+   -> [(None,)]
+select strftime(dt,'%Y') from t where id=1 
+   -> [('-infinity',)]
+select epoch_us(dt) from t where id=1 
+   -> [(None,)]
+select datediff('day', dt::date, date '2026-01-01') from t where id=1 
+   -> [(None,)]
+select isfinite(dt) from t where id=1 
+   -> [(False,)]
+select ('-infinity'::date)::timestamp::varchar 
+   -> [('-infinity',)]
+select year(date '0000-01-01'), (date '0000-01-01' - interval 1 day)::varchar 
+   -> [(0, '0002-12-31 (BC) 00:00:00')]
+[(1, '-infinity'), (2, '2026-01-15 10:00:00'), (3, None), (4, '0001-01-01 (BC) 00:00:00')]
+inf  < 2020-02 (26.58, '[(2304048,)]')
+flag < 2020-02 (72.23, '[(2304048,)]')
+inf  month group (191.82, '[(datetime.datetime(1, 1, 1, 0, 0), 2002895), (datetime.date')
+flag month group (242.58, '[(True, None, 2002895), (False, datetime.datetime(2020, 1, 1')
+
+#### InnoDB, MySQL 9.7.4 debug build, sql_mode = '' (MTR scratch test)
+SET SESSION sql_mode = '', time_zone = '+00:00';
+CREATE TABLE z (id INT PRIMARY KEY, d DATE NOT NULL, dt DATETIME NOT NULL, ts TIMESTAMP NOT NULL, n DATETIME NULL);
+INSERT INTO z VALUES (1,'0000-00-00','0000-00-00','0000-00-00','0000-00-00'),(2,'2026-01-15','2026-01-15 10:00:00','2026-01-15 10:00:00',NULL),(3,'2026-00-00','2026-05-00 10:00:00','2026-03-01','2026-05-00'),(4,'0000-01-01','0000-01-01','1970-01-01 00:00:01','1000-01-01');
+SELECT id, d, dt, ts, n FROM z ORDER BY dt;
+id	d	dt	ts	n
+1	0000-00-00	0000-00-00 00:00:00	0000-00-00 00:00:00	0000-00-00 00:00:00
+4	0000-01-01	0000-01-01 00:00:00	1970-01-01 00:00:01	1000-01-01 00:00:00
+2	2026-01-15	2026-01-15 10:00:00	2026-01-15 10:00:00	NULL
+3	2026-00-00	2026-05-00 10:00:00	2026-03-01 00:00:00	2026-05-00 00:00:00
+SELECT 'isnull notnull', GROUP_CONCAT(id) FROM z WHERE dt IS NULL;
+isnull notnull	GROUP_CONCAT(id)
+isnull notnull	1
+SELECT 'isnull nullable', GROUP_CONCAT(id) FROM z WHERE n IS NULL;
+isnull nullable	GROUP_CONCAT(id)
+isnull nullable	2
+SELECT 'isnotnull notnull', GROUP_CONCAT(id) FROM z WHERE dt IS NOT NULL;
+isnotnull notnull	GROUP_CONCAT(id)
+isnotnull notnull	1,2,3,4
+SELECT 'isnull select', id, dt IS NULL, n IS NULL, ISNULL(dt), COALESCE(dt,'x'), IFNULL(n,'x') FROM z ORDER BY id;
+isnull select	id	dt IS NULL	n IS NULL	ISNULL(dt)	COALESCE(dt,'x')	IFNULL(n,'x')
+isnull select	1	0	0	0	0000-00-00 00:00:00	0000-00-00 00:00:00
+isnull select	2	0	1	0	2026-01-15 10:00:00	x
+isnull select	3	0	0	0	2026-05-00 10:00:00	2026-05-00 00:00:00
+isnull select	4	0	0	0	0000-01-01 00:00:00	1000-01-01 00:00:00
+SELECT 'outer join null', a.id FROM z a LEFT JOIN z b ON b.id = a.id WHERE b.dt IS NULL ORDER BY a.id;
+outer join null	id
+outer join null	1
+SELECT 'eq zero', GROUP_CONCAT(id) FROM z WHERE dt = '0000-00-00 00:00:00';
+eq zero	GROUP_CONCAT(id)
+eq zero	1
+SELECT 'eq 0', GROUP_CONCAT(id) FROM z WHERE dt = 0;
+eq 0	GROUP_CONCAT(id)
+eq 0	1
+SELECT 'lt', GROUP_CONCAT(id ORDER BY id) FROM z WHERE dt < '1900-01-01';
+lt	GROUP_CONCAT(id ORDER BY id)
+lt	1,4
+SELECT 'between', GROUP_CONCAT(id ORDER BY id) FROM z WHERE dt BETWEEN '0000-00-00' AND '2026-01-31';
+between	GROUP_CONCAT(id ORDER BY id)
+between	1,2,4
+SELECT MIN(d), MAX(d), MIN(dt), MAX(dt), MIN(ts), COUNT(n), COUNT(DISTINCT dt) FROM z;
+MIN(d)	MAX(d)	MIN(dt)	MAX(dt)	MIN(ts)	COUNT(n)	COUNT(DISTINCT dt)
+0000-00-00	2026-01-15	0000-00-00 00:00:00	2026-05-00 10:00:00	0000-00-00 00:00:00	3	4
+SELECT id, YEAR(d), MONTH(d), DAY(d), QUARTER(d), DAYOFWEEK(d), DAYOFYEAR(d), WEEK(d), WEEKDAY(d), YEARWEEK(d) FROM z ORDER BY id;
+id	YEAR(d)	MONTH(d)	DAY(d)	QUARTER(d)	DAYOFWEEK(d)	DAYOFYEAR(d)	WEEK(d)	WEEKDAY(d)	YEARWEEK(d)
+1	0	0	0	0	NULL	NULL	NULL	NULL	NULL
+2	2026	1	15	1	5	15	2	3	202602
+3	2026	0	0	0	NULL	NULL	NULL	NULL	NULL
+4	0	1	1	1	1	1	1	6	1
+SELECT id, HOUR(dt), DATE(dt), TIME(dt), TO_DAYS(dt), LAST_DAY(dt), DAYNAME(dt), MONTHNAME(dt), UNIX_TIMESTAMP(dt), UNIX_TIMESTAMP(ts) FROM z ORDER BY id;
+id	HOUR(dt)	DATE(dt)	TIME(dt)	TO_DAYS(dt)	LAST_DAY(dt)	DAYNAME(dt)	MONTHNAME(dt)	UNIX_TIMESTAMP(dt)	UNIX_TIMESTAMP(ts)
+1	0	0000-00-00	00:00:00	NULL	NULL	NULL	NULL	0	0
+2	10	2026-01-15	10:00:00	739996	2026-01-31	Thursday	January	1768471200	1768471200
+3	10	2026-05-00	10:00:00	NULL	2026-05-31	NULL	May	0	1772323200
+4	0	0000-01-01	00:00:00	1	0000-01-31	Sunday	January	0	1
+Warnings:
+Warning	1292	Truncated incorrect date value: '0000-00-00'
+SELECT id, DATE_FORMAT(dt,'%Y-%m-%d'), DATE_FORMAT(dt,'%Y-%m-%d %H:%i:%s %M'), DATE_FORMAT(dt,'%W'), dt + INTERVAL 1 DAY, DATEDIFF(dt,'2026-01-01'), TIMESTAMPDIFF(DAY,dt,'2026-01-01'), EXTRACT(YEAR_MONTH FROM dt) FROM z ORDER BY id;
+id	DATE_FORMAT(dt,'%Y-%m-%d')	DATE_FORMAT(dt,'%Y-%m-%d %H:%i:%s %M')	DATE_FORMAT(dt,'%W')	dt + INTERVAL 1 DAY	DATEDIFF(dt,'2026-01-01')	TIMESTAMPDIFF(DAY,dt,'2026-01-01')	EXTRACT(YEAR_MONTH FROM dt)
+1	0000-00-00	NULL	NULL	NULL	NULL	NULL	0
+2	2026-01-15	2026-01-15 10:00:00 January	Thursday	2026-01-16 10:00:00	14	-14	202601
+3	2026-05-00	2026-05-00 10:00:00 May	Thursday	NULL	NULL	NULL	202605
+4	0000-01-01	0000-01-01 00:00:00 January	Sunday	0000-01-02 00:00:00	-739981	739981	1
+SELECT id, CAST(dt AS DATE), CAST(d AS DATETIME), CAST(dt AS CHAR), CAST(dt AS SIGNED), d+0, CONCAT(d,'') FROM z ORDER BY id;
+id	CAST(dt AS DATE)	CAST(d AS DATETIME)	CAST(dt AS CHAR)	CAST(dt AS SIGNED)	d+0	CONCAT(d,'')
+1	0000-00-00	0000-00-00 00:00:00	0000-00-00 00:00:00	0	0	0000-00-00
+2	2026-01-15	2026-01-15 00:00:00	2026-01-15 10:00:00	20260115100000	20260115	2026-01-15
+3	2026-05-00	2026-00-00 00:00:00	2026-05-00 10:00:00	20260500100000	20260000	2026-00-00
+4	0000-01-01	0000-01-01 00:00:00	0000-01-01 00:00:00	101000000	101	0000-01-01
+SELECT 'group', dt, COUNT(*) FROM z GROUP BY dt ORDER BY dt;
+group	dt	COUNT(*)
+group	0000-00-00 00:00:00	1
+group	0000-01-01 00:00:00	1
+group	2026-01-15 10:00:00	1
+group	2026-05-00 10:00:00	1
+SET time_zone = '+05:00';
+SELECT 'ts zone', id, ts, CAST(ts AS DATETIME), DATE(ts) FROM z ORDER BY id;
+ts zone	id	ts	CAST(ts AS DATETIME)	DATE(ts)
+ts zone	1	0000-00-00 00:00:00	0000-00-00 00:00:00	0000-00-00
+ts zone	2	2026-01-15 15:00:00	2026-01-15 15:00:00	2026-01-15
+ts zone	3	2026-03-01 05:00:00	2026-03-01 05:00:00	2026-03-01
+ts zone	4	1970-01-01 05:00:01	1970-01-01 05:00:01	1970-01-01
+DROP TABLE z;
+SELECT @@global.sql_mode;
+@@global.sql_mode
+ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION

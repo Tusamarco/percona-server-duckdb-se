@@ -1096,7 +1096,7 @@ here is a summary of `worklog-index.md`, which wins.
 | Backup, restore, provisioning; Parquet import and export | DWL#14 | Beta steps done, merged into `duckdb-beta` 2026-12-26 (130cfeb7d33): quiesced and online backup with XtraBackup, point-in-time recovery, CLONE procedure, restore of one table's history, export, history import, live import; 14e waits for the XtraBackup team, 14h (mydumper) on hold, manual test 53 step 15 (sysbench) not run; `gtid_set` in the export manifest done 2026-12-26 (branch `duckdb-beta-dwl14X`): a server provisioned from an export replicates with `SOURCE_AUTO_POSITION = 1` (MTR `export`, `export_gtid_debug`, hand test 58g) |
 | CI and quality gates | DWL#15 | planned (GA; moved from Beta 2026-12-24) |
 | Target release | DWL#16 | in progress: upstream MySQL 9.7.4 built and tested, SET_VAR difference handled (2026-12-27); 9.7 is the target, the 8.4 port is the last step of GA (decided 2026-12-28) |
-| History retention completion | DWL#17 | planned (GA) |
+| History retention completion | DWL#17 | done 2027-01-02, merge into `duckdb-beta` left: tagged TRUNCATE / DROP / TRUNCATE PARTITION archive, durability enforced, erasure procedure and `duckdb_history_redact`, history views; row versions and AS OF parked (DWL#26) |
 | Table and type coverage | DWL#18 | planned (GA) |
 | Security, encryption | DWL#19 | planned (GA) |
 | Observability completion | DWL#20 | planned (GA); lag per table and the time split already done in DWL#11 |
@@ -1417,8 +1417,9 @@ history)
       BLOB; functions and comparisons refused (2026-11-23, MTR
       `json_geometry`). Still open: VECTOR (exact distance first),
       translating `->>` / `JSON_EXTRACT` with simple paths.
-- [ ] Zero dates (`0000-00-00`): stored as NULL plus a hidden flag, as the
-      `__n_` / `__w_` columns.
+- [ ] Zero dates (`0000-00-00`): design note 2027-01-02 in DWL#18
+      (requirement 5), agreed, not built yet: stored as `-infinity` (was: NULL plus a
+      hidden flag).
 - [ ] Tables without a primary key: design first (no row identity in the
       binary log).
 - [ ] From MariaDB's DuckDB engine mapping (reviewed 2026-11-23, HOWTO
